@@ -3,7 +3,7 @@ import test from "node:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { factoryUpdates, missingSteps, repoName, settingsNeedAttention, setupLine, shouldOpenSetup } from "./setup.js";
+import { missingSteps, repoName, settingsNeedAttention, setupLine, shouldOpenSetup } from "./setup.js";
 
 const checks = (...states) => ({ checks: states.map(([name, ok, required = true]) => ({ name, ok, required })) });
 
@@ -35,23 +35,21 @@ test("a new install opens on setup, but a deep link stays where it points", () =
   assert.equal(shouldOpenSetup(checks(["Runner", true]), ""), false);
 });
 
-test("out-of-date factory files mark Settings as needing attention without hijacking the start page", () => {
-  const ready = { ...checks(["Runner", true]), factory_updates: [{ path: "scripts/publish.sh", status: "outdated" }] };
-  assert.equal(factoryUpdates(ready).length, 1);
-  assert.equal(settingsNeedAttention(ready), true);
-  assert.equal(shouldOpenSetup(ready, "#/dashboard"), false);
+test("Settings needs attention only while a required step is missing", () => {
   assert.equal(settingsNeedAttention(checks(["Runner", true])), false);
+  assert.equal(settingsNeedAttention(checks(["Runner", false])), true);
+  assert.equal(settingsNeedAttention(checks(["Runner", false, false])), false);
 });
 
-test("OverviewPage and ProjectsPage render immediately from initial setup and show layout-matched skeletons on cold load", async context => {
-  const { OverviewPage, ProjectsPage } = await loadSetupPage(context);
+test("OverviewPage and RepositoriesPage render immediately from initial setup and show layout-matched skeletons on cold load", async context => {
+  const { OverviewPage, RepositoriesPage } = await loadSetupPage(context);
   const initialSetup = {
     ready: true,
     checks: [
       { name: "GitHub", ok: true, required: true, detail: "Connected as machinist-bot" },
       { name: "Runner", ok: true, required: true, detail: "1 runner online" },
     ],
-    projects: [{ repo: "owner/web", source: "app", added_by: "alice" }],
+    repositories: [{ repo: "owner/web", source: "app", added_by: "alice" }],
     install_url: "https://github.com/apps/machinistagent/installations/new",
   };
 
@@ -62,18 +60,18 @@ test("OverviewPage and ProjectsPage render immediately from initial setup and sh
   assert.match(coldOverview, /<span class="sr-only">Checking setup<\/span>/);
   assert.doesNotMatch(coldOverview, /<p class="page-note" role="status">/);
 
-  const coldProjects = renderToStaticMarkup(React.createElement(ProjectsPage, { onSignedOut: () => {} }));
+  const coldProjects = renderToStaticMarkup(React.createElement(RepositoriesPage, { onSignedOut: () => {} }));
   assert.match(coldProjects, /class="page-sub"[^>]*><span class="skeleton skeleton-sub"/);
-  assert.match(coldProjects, /class="settings-skeleton setup-projects" role="status" aria-busy="true"/);
-  assert.match(coldProjects, /<span class="sr-only">Loading projects<\/span>/);
+  assert.match(coldProjects, /class="settings-skeleton setup-repositories" role="status" aria-busy="true"/);
+  assert.match(coldProjects, /<span class="sr-only">Loading repositories<\/span>/);
   assert.doesNotMatch(coldProjects, /<p class="page-note" role="status">/);
 
-  // Warm loads with initial setup render checklist and projects immediately without skeletons.
+  // Warm loads with initial setup render checklist and repositories immediately without skeletons.
   const warmOverview = renderToStaticMarkup(React.createElement(OverviewPage, { setup: initialSetup, onSignedOut: () => {} }));
   assert.match(warmOverview, /Machinist is ready to take jobs\./);
   assert.match(warmOverview, /Connected as machinist-bot/);
   assert.match(warmOverview, /class="panel setup-ready"/);
-  assert.match(warmOverview, /href="#\/new"[^>]*>.*Start your first job/);
+  assert.match(warmOverview, /href="#\/projects"[^>]*>.*Start your first job/);
   assert.doesNotMatch(warmOverview, /settings-skeleton/);
   assert.doesNotMatch(warmOverview, /Checking setup/);
 
@@ -85,16 +83,16 @@ test("OverviewPage and ProjectsPage render immediately from initial setup and sh
         { name: "GitHub", ok: false, required: true, detail: "Neither a GitHub App nor GH_TOKEN is configured." },
         { name: "Runner", ok: false, required: true, detail: "No runner has connected yet." },
       ],
-      projects: [],
+      repositories: [],
     },
     onSignedOut: () => {},
   }));
   assert.doesNotMatch(unreadyOverview, /setup-ready/);
   assert.doesNotMatch(unreadyOverview, /Start your first job/);
 
-  const warmProjects = renderToStaticMarkup(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {} }));
+  const warmProjects = renderToStaticMarkup(React.createElement(RepositoriesPage, { setup: initialSetup, onSignedOut: () => {} }));
   assert.match(warmProjects, /1 repository connected\./);
   assert.match(warmProjects, /owner\/web/);
   assert.doesNotMatch(warmProjects, /settings-skeleton/);
-  assert.doesNotMatch(warmProjects, /Loading projects/);
+  assert.doesNotMatch(warmProjects, /Loading repositories/);
 });

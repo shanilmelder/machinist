@@ -1,15 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, factoryUpdateLine, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
-  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "projects", "github", "linear", "tokens", "team", "pipelines", "account"]);
+  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "repositories", "github", "linear", "tokens", "team", "pipelines", "account"]);
 });
 
 test("a setup check links to the page that holds more about it", () => {
   assert.deepEqual(checkLink("GitHub"), ["#/settings/github", "Open GitHub settings"]);
   assert.deepEqual(checkLink("GitHub Issues"), ["#/settings/github", "Open GitHub settings"]);
-  assert.deepEqual(checkLink("Projects"), ["#/settings/projects", "Open Projects settings"]);
+  assert.deepEqual(checkLink("Repositories"), ["#/settings/repositories", "Open Repositories settings"]);
+  assert.deepEqual(checkLink("Projects"), ["#/projects", "Open Projects"], "projects have a page of their own");
   assert.deepEqual(checkLink("Agents"), ["#/settings/pipelines", "Open Agents settings"]);
   assert.deepEqual(checkLink("Factory"), ["#/settings/pipelines", "Open Pipelines and agents"]);
   assert.deepEqual(checkLink("Runner"), ["#/runners", "Open Runners"], "runners have a page of their own");
@@ -63,11 +64,6 @@ test("the GitHub page says how runs reach GitHub", () => {
   assert.equal(githubLine({ app: { id: 1 }, repositories: [{ warnings: ["x"] }] }), "Runs use short-lived tokens from the GitHub App. 1 repository needs a look.");
 });
 
-test("factory updates read as a sentence", () => {
-  assert.equal(factoryUpdateLine([]), "");
-  assert.equal(factoryUpdateLine([{ path: "scripts/publish.sh", status: "outdated" }]), "1 factory file is out of date.");
-  assert.equal(factoryUpdateLine([{ path: "a", status: "outdated" }, { path: "b", status: "missing" }]), "2 factory files are out of date.");
-});
 
 test("preset steps distinguish gate, trigger, direct agent, script+agent, and shell steps", () => {
   const shell = { name: "checkout", run: "checkout.sh\n# comment", agents: [] };

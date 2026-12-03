@@ -10,8 +10,9 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
   -H "Authorization: Bearer $MACHINIST_TOKEN" \
   -d '{
     "key": "linear:ENG-142",
+    "project": "storefront",
     "pipeline": "deploy",
-    "vars": {"repo": "owner/name", "environment": "staging"},
+    "vars": {"environment": "staging"},
     "prompt": "Deploy the latest release to staging."
   }'
 ```
@@ -19,13 +20,19 @@ curl -sS -X POST "$MACHINIST_URL/machinist/run" \
 | Field | Meaning |
 | --- | --- |
 | `key` | Your ID for the request, at most 200 bytes. The same key returns the same job, so retries are safe |
-| `pipeline` | Optional (legacy alias: `preset`). A pipeline in the factory. Without one, the job uses `default_pipeline`, which clones the repository, implements the change, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
-| `base_branch` | Optional. Target base branch (for example `develop`, `staging`, or `release/1.2`) to fork `machinist/<job-id>` from and target with the pull request. Omit or leave empty to target the repository's default branch (`origin/HEAD`). Invalid git branch names, leading `-`, `..`, control characters, or whitespace return `400` |
-| `vars` | String key-value map. `vars.repo` is always required and must be a connected repository (in `github.repositories` or added on Settings → Projects). Pass any [pipeline inputs](factory.md#pipeline-inputs) declared by `pipeline` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
+| `project` | The [project](projects.md) the job belongs to, by ID. Optional when `vars.repo` is given: the job then belongs to that repository's project |
+| `pipeline` | Optional (legacy alias: `preset`). A pipeline's name. Without one, the job uses the default pipeline, which as shipped clones the repository, implements the change, opens one pull request, runs `merge-gate`, and merges when `github.auto_merge` is `true` |
+| `base_branch` | Optional. Target base branch (for example `develop`, `staging`, or `release/1.2`) to fork the job's branch from and target with the pull request. Omit or leave empty to target the repository's default branch (`origin/HEAD`). Invalid git branch names, leading `-`, `..`, control characters, or whitespace return `400` |
+| `kind` | Optional. `feature` (the default) or `bug`. Names the job's branch `feature/<title>-<id>` or `bug-fix/<title>-<id>`. Anything else returns `400` |
+| `vars` | String key-value map. `vars.repo` is the job's repository. It is required without `project`, and must be a connected repository (in `github.repositories` or added on Settings → Repositories). With `project`, leave it out or give the project's repository. Pass any [pipeline inputs](factory.md#pipeline-inputs) declared by `pipeline` alongside `repo` (missing required inputs, undeclared names, or values over 1024 bytes return `400`) |
 | `runs_on` | Optional. List of runner labels (e.g. `["macos", "arm64"]`) a runner must advertise to claim the job. Overrides the pipeline's `runs_on` when set |
 | `prompt` | The work. Its first line is the job's title |
 
 The reply is the job, with `201` when it was created and `200` when the key already had one.
+
+Every job belongs to a project, so a request that finds none returns `400`: `project is required`,
+`owner/repo has no project; create one for it first`, `project "x" does not exist`, or
+`project "x" works on owner/a, not owner/b`. See [Projects](projects.md).
 
 ## Follow and decide a job
 
@@ -52,6 +59,7 @@ A job looks like this:
 {
   "id": "t_cc205867de0efc0e",
   "key": "on_merge:t_aa104756cd9deb0d:0:deploy",
+  "project": "storefront",
   "source": "trigger",
   "pipeline": "deploy",
   "preset": "deploy",
@@ -79,6 +87,7 @@ A job looks like this:
 | --- | --- |
 | `id` | Machinist's ID for the job. Use it in the routes above |
 | `key` | The key the job was started with. A job that came from somewhere else, such as a schedule or trigger, shows that source's key |
+| `project` | The ID of the [project](projects.md) the job belongs to |
 | `source` | Where the job came from: `web` for the web app, `api` for a call with a token such as `curl`, `mcp` for a bot calling the [MCP endpoint](mcp.md), `schedule` for an automation, `trigger` for a child job started by a [`trigger:` step or `on_merge`](factory.md#triggers-and-on_merge), or an issue tracker such as `github` ([GitHub Issues](github-issues.md)) or `linear` ([Linear](linear.md)). See [job sources](designs/issue-sources.md) |
 | `source_url` | The original issue, parent job, or message, such as a GitHub issue, Linear issue, or parent Machinist job link. Left out when there is none, as for a job started with `curl` |
 | `pipeline`, `vars`, `title` | What the job runs, as in the request (`vars` includes `repo` plus resolved pipeline inputs; `preset` is also returned as a backwards-compatible alias of `pipeline`) |
@@ -114,3 +123,79 @@ pipeline. Calling `approve` or `deny` on a job that is not `waiting` returns `40
 job that has ended returns `409`, and running a job again while it is `queued`, `running`, or
 `waiting` returns `409`. Calling a write route (`run`, `approve`, `deny`, `cancel`, `rerun`)
 with a `read`-scoped token or `viewer` session returns `403`. A missing job returns `404`.
+
+## Pipelines, agents, scripts and prompts
+
+These routes read and change what jobs run. See [Pipelines and agents](factory.md) for what each
+field means. Reads take any token. Writes need an admin user or a `full` operator token; other
+users and scoped tokens get `403`. Request bodies are JSON.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/pipelines` | Lists the pipelines, resolved as jobs run them. For admins, each also has `definition`: `{spec, version, updated_by, updated_at, used_by}` |
+| `POST /api/v1/pipelines` | Creates a pipeline from `{"name", "spec"}`. Returns `201` and `{"name"}` |
+| `PUT /api/v1/pipelines/{name}` | Saves a pipeline from `{"name", "version", "spec"}`. A different `name` renames it. Returns `200` and `{"name"}` |
+| `DELETE /api/v1/pipelines/{name}` | Deletes a pipeline. Returns `204` |
+| `PUT /api/v1/settings/default-pipeline` | Makes `{"name"}` the default pipeline |
+| `GET /api/v1/agents` | Lists the agents, each with `mentions` (scripts and commands that run it by name), `version`, `updated_by` and `updated_at` |
+| `POST /api/v1/agents` | Creates an agent from `{"name", "harness", "model", "command", "prompt"}` |
+| `PUT /api/v1/agents/{name}` | Saves an agent from the same fields plus `version`. A different `name` renames it |
+| `DELETE /api/v1/agents/{name}` | Deletes an agent |
+| `GET /api/v1/factory-files` | Lists scripts and prompts: `{"files": [{path, body, used_by, version, updated_by, updated_at}]}` |
+| `POST /api/v1/factory-files` | Creates a script or prompt from `{"path", "body"}` |
+| `PUT /api/v1/factory-files/{path}` | Saves one from `{"path", "version", "body"}`. A different `path` renames it |
+| `DELETE /api/v1/factory-files/{path}` | Deletes one |
+
+A script's path is `scripts/<name>` and a prompt's is `prompts/<name>.md`. Each must be under
+1 MiB, and agents, scripts and prompts together under 4 MiB.
+
+`spec` is a pipeline with the same keys as the YAML in [Pipelines and agents](factory.md#pipelines):
+
+```sh
+curl -sS -X POST "$MACHINIST_URL/api/v1/pipelines" \
+  -H "Authorization: Bearer $MACHINIST_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "deploy",
+    "spec": {
+      "description": "Deploy to staging, then to production after approval.",
+      "timeout": "60m",
+      "runs_on": ["deploy"],
+      "inputs": {"environment": {"description": "Where to deploy first", "default": "staging"}},
+      "steps": [
+        {"name": "checkout", "run": "checkout.sh"},
+        {"name": "deploy-staging", "run": "deploy.sh \"$MACHINIST_INPUT_ENVIRONMENT\""},
+        {"name": "approve-production", "gate": {"message": "Promote to production?", "timeout": "24h"}},
+        {"name": "deploy-production", "run": "deploy.sh production"}
+      ]
+    }
+  }'
+```
+
+| Key | Meaning |
+| --- | --- |
+| `description`, `extends`, `timeout`, `harness`, `model`, `runs_on` | The pipeline's own settings |
+| `inputs` | A map of input name to `{description, default}`. Leave `default` out to make the input required |
+| `on_merge` | A list of `{pipeline, vars}` to start when the job's pull request merges |
+| `steps` | A list of steps, in order. Each has a `name` and one of `agent`, `run`, `gate` (`{message, timeout, details}`) or `trigger` (`{pipeline, vars}`), and optionally `timeout`, `idle_timeout`, `harness`, `model`, and `before` or `after` in a pipeline that extends another |
+
+The control plane checks the whole pipeline, as a job would run it, before it saves anything.
+A pipeline a job could not run returns `400` with the reason.
+
+To change something, send back the `version` you read. If someone saved it since, the save
+returns `409`; read it again and retry. A name that is already taken also returns `409`.
+
+Deleting or renaming something still in use returns `409` with what uses it:
+
+- A pipeline that is the default, that an automation runs, that `linear.pipeline` or
+  `github_issues.pipeline` in `config.yaml` names, or that another pipeline extends or starts.
+  Renaming a pipeline updates the default, automations and other pipelines; it is refused only
+  when `config.yaml` names it.
+- An agent that a step runs, or that a script or command names with `machinist agent <name>`.
+  Renaming an agent updates the steps that run it; it is refused while a script or command names
+  it.
+- A script or prompt that a step's command, another script or prompt, or an agent's prompt names.
+
+Each change is in the audit log: `pipeline.created`, `pipeline.updated`, `pipeline.renamed`,
+`pipeline.deleted`, `pipeline.default_set`, `agent.created`, `agent.updated`, `agent.renamed`,
+`agent.deleted`, `factory_file.created`, `factory_file.updated` and `factory_file.deleted`.

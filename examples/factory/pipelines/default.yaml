@@ -10,9 +10,12 @@ description: Clone the repository, have an agent make the change, open a pull re
 timeout: 60m
 
 steps:
+  # Checks out the job's branch (feature/<title>-<id>, or bug-fix/... for a
+  # bug) as a worktree of a copy of the repository the runner keeps, so it
+  # fetches only what changed. Sandboxed runners clone with checkout.sh.
   - name: checkout
     timeout: 5m
-    run: checkout.sh
+    run: checkout-worktree.sh
 
   - name: implement
     agent: implement
@@ -29,10 +32,11 @@ steps:
     timeout: 10m
     run: merge-gate.sh
 
-  # Posts the merge gate judgment on the pull request and hands it to the
-  # control plane, which merges it only when github.auto_merge is on, the merge
-  # gate approved it as low risk, and every check passed. This is code, not an
-  # agent. It ends at once, so the runner never waits on CI.
+  # Runs scripts/merge.sh: posts the merge gate judgment on the pull request
+  # and hands it to the control plane, which merges it only when
+  # github.auto_merge is on, the merge gate approved it as low risk, and every
+  # check passed. This is code, not an agent. It ends at once, so the runner
+  # never waits on CI.
   - name: merge
     timeout: 5m
-    run: machinist merge --without-review --require-gate
+    run: merge.sh

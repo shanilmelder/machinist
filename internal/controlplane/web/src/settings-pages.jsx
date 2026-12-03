@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, CirclePause, Copy, ExternalLink, FileCode2, GitFork, LoaderCircle, Plus, RefreshCw, ShieldCheck, ShieldOff, Terminal, Trash2, X, Zap } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, CirclePause, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -11,8 +11,11 @@ import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, dayLabel, durationShort, factoryUpdateLine, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
+import { AgentDialog, ConfirmDialog, FileDialog } from "./factory-dialogs.jsx";
+import { PipelineEditor } from "./pipeline-editor-page.jsx";
+import { copyName, fileKind, newPipelineHref, pipelineEditHref } from "./pipeline-editor.js";
 
 // resourceCache keeps the last loaded response per API key so switching
 // Settings tabs renders immediately while revalidating in the background.
@@ -278,7 +281,7 @@ export function GitHubPage({ onSignedOut }) {
         <p className="page-note">Branch protection is what stops a pull request merging before its checks pass. Machinist does not change it.</p>
         {settings.repositories.length
           ? <ul className="list">{settings.repositories.map(repo => <BranchRow key={repo.repo} repo={repo} />)}</ul>
-          : <p className="empty">No projects yet. Add one on the <a href="#/settings/projects">Projects</a> page.</p>}
+          : <p className="empty">No repositories yet. Connect one on the <a href="#/settings/repositories">Repositories</a> page.</p>}
       </section>
     </>}
   </>;
@@ -594,7 +597,7 @@ function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate,
   </li>;
 }
 
-function PipelineCard({ pipeline, isDefault, agentsByName }) {
+function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
   const [selectedIndex, setSelectedIndex] = useState(null);
   const selectedStep = selectedIndex !== null ? pipeline.steps[selectedIndex] : null;
   const timeout = durationShort(pipeline.timeout_millis);
@@ -621,6 +624,7 @@ function PipelineCard({ pipeline, isDefault, agentsByName }) {
         </span>}
       </div>
       {pipeline.description && <p className="ticket-meta">{pipeline.description}</p>}
+      {actions && <div className="preset-card-actions">{actions}</div>}
     </div>
     <section className="pipeline preset-pipeline" aria-label={`Pipeline for ${pipeline.name}`}>
       <ol className="preset-step-list" aria-label={`Steps of ${pipeline.name}`}>{pipeline.steps.map((step, index) => {
@@ -745,7 +749,7 @@ function StepInspector({ step, index, agentsByName, onClose }) {
       <pre className="inspector-code">{step.run}</pre>
     </div>}
     {scripts.map(script => <div key={script.path} className="inspector-block">
-      <h3 className="inspector-file-label"><FileCode2 className="size-3.5" aria-hidden="true" /><code>factory/{script.path}</code></h3>
+      <h3 className="inspector-file-label"><FileCode2 className="size-3.5" aria-hidden="true" /><code>{script.path}</code></h3>
       <pre className="inspector-code">{script.content.replace(/\n$/, "")}</pre>
     </div>)}
     {uniqueAgents.map((stepAgent, agentIndex) => {
@@ -754,10 +758,10 @@ function StepInspector({ step, index, agentsByName, onClose }) {
       const frontMatter = agentFrontMatter(fileAgent);
       return <div key={`${stepAgent.name}-${agentIndex}`} className="inspector-agent">
         <div className="inspector-agent-head">
-          <span className="inspector-file-label"><code>factory/agents/{stepAgent.name}.md</code></span>
+          <span className="inspector-file-label"><code>{stepAgent.name}</code></span>
           <AgentBadge agent={stepAgent} />
           {overridden && <span className="pill pill-info">Overridden</span>}
-          {overridden && fileAgent && <span className="ticket-meta">File default: {harnessLabel(fileAgent.harness)}{fileAgent.model ? ` · ${fileAgent.model}` : " default"}</span>}
+          {overridden && fileAgent && <span className="ticket-meta">Agent default: {harnessLabel(fileAgent.harness)}{fileAgent.model ? ` · ${fileAgent.model}` : " default"}</span>}
         </div>
         {frontMatter && <div className="inspector-block">
           <h4 className="label">Front matter</h4>
@@ -775,7 +779,7 @@ function StepInspector({ step, index, agentsByName, onClose }) {
   </section>;
 }
 
-function AgentGroupRow({ group, fileAgentsByName }) {
+function AgentGroupRow({ group, fileAgentsByName, agentActions = null }) {
   const [open, setOpen] = useState(false);
   const { primary, variants, pipelines, uses, harnesses, prompt } = group;
   const multi = variants.length > 1;
@@ -817,8 +821,9 @@ function AgentGroupRow({ group, fileAgentsByName }) {
             return <li key={variant.name} className="inspector-variant">
               <div className="inspector-agent-head">
                 <HarnessMark harness={variant.harness} className="size-4" />
-                <code>factory/agents/{variant.name}.md</code>
+                <code>{variant.name}</code>
                 <span className="ticket-meta">{variant.model ? `${harnessLabel(variant.harness)} · ${variant.model}` : agentSummary(variant)}</span>
+                {agentActions?.(variant)}
               </div>
               {frontMatter && <pre className="inspector-code">{`---\n${frontMatter}\n---`}</pre>}
               {variantUses.length > 0 && <ul className="inspector-uses">{variantUses.map((use, idx) => <li key={`${use.pipeline}-${use.step}-${idx}`}>
@@ -831,8 +836,9 @@ function AgentGroupRow({ group, fileAgentsByName }) {
         </div>
         : <>
           <div className="inspector-agent-head">
-            <span className="inspector-file-label"><code>factory/agents/{primary.name}.md</code></span>
+            <span className="inspector-file-label"><code>{primary.name}</code></span>
             <span className="ticket-meta">{harnessLabel(primary.harness)}{primary.model ? ` · ${primary.model}` : " default"}</span>
+            {agentActions?.(primary)}
           </div>
           {agentFrontMatter(primary) && <div className="inspector-block">
             <h3 className="label">Front matter</h3>
@@ -861,54 +867,109 @@ function AgentGroupRow({ group, fileAgentsByName }) {
   </li>;
 }
 
-export function PipelinesPage({ onSignedOut }) {
-  const { data, error, refreshing, retrying, retry } = useResource(["/api/v1/pipelines", "/api/v1/agents"], onSignedOut);
-  const [pipelinesRes, agents] = data || [];
+// PipelinesPage shows the pipelines, agents, scripts and prompts jobs run.
+// Admins make, change and delete them here; everyone else reads them.
+export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
+  const paths = isAdmin ? ["/api/v1/pipelines", "/api/v1/agents", "/api/v1/factory-files"] : ["/api/v1/pipelines", "/api/v1/agents"];
+  const { data, error, refreshing, retrying, retry, reload } = useResource(paths, onSignedOut);
+  const [pipelinesRes, agents, filesRes] = data || [];
   const [showPipelineSpecific, setShowPipelineSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
+  const [dialog, setDialog] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [actionError, setActionError] = useState("");
+  const editing = Boolean(isAdmin && item);
+  const wasEditing = useRef(editing);
+  useEffect(() => {
+    // Coming back from the editor, show what it saved.
+    if (wasEditing.current && !editing) reload();
+    wasEditing.current = editing;
+  }, [editing, reload]);
+
+  if (editing) return <PipelineEditor key={item.isNew ? "new" : `edit:${item.name}`} item={item} onSignedOut={onSignedOut} />;
+
   const pipelineList = pipelinesRes?.pipelines || pipelinesRes?.presets || [];
-  const updates = pipelinesRes?.updates || [];
+  const files = filesRes?.files || [];
   const agentsByName = new Map((agents?.agents || []).map(agent => [agent.name, agent]));
   const grouped = groupAgents(agents?.agents || []);
   const pipelineSpecificCount = grouped.pipelineGroups.reduce((sum, entry) => sum + entry.groups.length, 0);
   const hasActiveAgents = grouped.primary.length > 0 || pipelineSpecificCount > 0;
   const loading = !data && !error;
+  const closeDialog = () => setDialog(null);
+  const saved = () => { setDialog(null); reload(); };
+
+  async function act(key, work) {
+    setBusy(key);
+    setActionError("");
+    try {
+      await work();
+      await reload();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) onSignedOut();
+      else setActionError(sentence(failure.message));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  const makeDefault = name => act(`default:${name}`, () => api("/api/v1/settings/default-pipeline", { method: "PUT", body: { name } }));
+  const duplicate = pipeline => act(`copy:${pipeline.name}`, async () => {
+    const name = copyName(pipeline.name, pipelineList.map(other => other.name));
+    await api("/api/v1/pipelines", { method: "POST", body: { name, spec: pipeline.definition.spec } });
+    window.location.hash = pipelineEditHref(name);
+  });
+
+  const pipelineActions = pipeline => {
+    if (!isAdmin || !pipeline.definition) return null;
+    const isDefault = pipeline.name === pipelinesRes.default;
+    const usedBy = pipeline.definition.used_by || [];
+    return <>
+      <Button asChild variant="outline" size="sm"><a href={pipelineEditHref(pipeline.name)} aria-label={`Edit ${pipeline.name}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</a></Button>
+      <Button type="button" variant="ghost" size="sm" onClick={() => duplicate(pipeline)} disabled={Boolean(busy)} aria-label={`Duplicate ${pipeline.name}`}>{busy === `copy:${pipeline.name}` ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}Duplicate</Button>
+      {!isDefault && <Button type="button" variant="ghost" size="sm" onClick={() => makeDefault(pipeline.name)} disabled={Boolean(busy)} aria-label={`Make ${pipeline.name} the default`}>{busy === `default:${pipeline.name}` ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Star className="size-3.5" aria-hidden="true" />}Make default</Button>}
+      <Button type="button" variant="ghost" size="sm" className="preset-card-delete" onClick={() => setDialog({ type: "delete-pipeline", target: pipeline, usedBy })} disabled={Boolean(busy) || isDefault} title={isDefault ? "Make another pipeline the default first" : undefined} aria-label={`Delete ${pipeline.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+    </>;
+  };
+
+  const agentActions = isAdmin ? agent => {
+    const full = agentsByName.get(agent.name) || agent;
+    return <span className="inspector-agent-actions">
+      <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "agent", target: full })} aria-label={`Edit agent ${agent.name}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
+      <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-agent", target: full })} aria-label={`Delete agent ${agent.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+    </span>;
+  } : null;
+
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const sub = data && `${count(pipelineList.length, "pipeline", "pipelines")} and ${count(agents.agents.length, "agent", "agents")}${isAdmin ? `, ${count(files.length, "script or prompt", "scripts and prompts")}` : ""}.`;
 
   return <>
-    <SettingsHead
-      title="Pipelines and agents"
-      sub={data && `${pipelineList.length} ${pipelineList.length === 1 ? "pipeline" : "pipelines"} and ${agents.agents.length} ${agents.agents.length === 1 ? "agent" : "agents"}.`}
-      loading={loading}
-      refreshing={Boolean(data && refreshing)}
-    />
-    <p className="page-note">These come from <code>factory/pipelines/</code> and <code>factory/agents/</code>. Click any step or agent to inspect its script, front matter, or prompt. Change them in git and run <code>machinist reload</code>.</p>
-    {updates.length > 0 && <div className="page-warning factory-warning" role="status">
-      <p><strong>{factoryUpdateLine(updates)}</strong> Run <code>machinist factory upgrade</code>, then <code>machinist reload</code>.</p>
-      <ul className="factory-warning-files">
-        {updates.map(file => <li key={file.path}>
-          <code>{file.path}</code>
-          {file.status === "edited" && " (edited locally)"}
-          {file.status === "missing" && " (missing)"}
-        </li>)}
-      </ul>
-    </div>}
+    <SettingsHead title="Pipelines and agents" sub={sub} loading={loading} refreshing={Boolean(data && refreshing)}>
+      {isAdmin && data && <Button asChild size="sm"><a href={newPipelineHref}><Plus className="size-3.5" aria-hidden="true" />New pipeline</a></Button>}
+    </SettingsHead>
+    <p className="page-note">{isAdmin
+      ? "Click any step or agent to inspect it. Changes apply to the next job; jobs already running keep the steps they started with."
+      : "Click any step or agent to inspect its script or prompt. An admin can change them."}</p>
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
+    {actionError && <p className="form-error" role="alert">{actionError}</p>}
     {loading && <PipelinesSkeleton />}
     {data && <>
       <section className="settings-section" aria-labelledby="pipelines-title">
         <h2 id="pipelines-title" className="chart-title">Pipelines</h2>
         {pipelineList.length
-          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} agentsByName={agentsByName} />)}</ul>
-          : <p className="empty">No pipelines yet. Add a YAML file under <code>factory/pipelines/</code> and run <code>machinist reload</code>.</p>}
+          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} agentsByName={agentsByName} actions={pipelineActions(pipeline)} />)}</ul>
+          : <p className="empty">No pipelines yet.{isAdmin ? <> <a href={newPipelineHref}>Make one</a>.</> : ""}</p>}
       </section>
       <section className="settings-section" aria-labelledby="agents-title">
-        <h2 id="agents-title" className="chart-title">Agents</h2>
+        <div className="section-head">
+          <h2 id="agents-title" className="chart-title">Agents</h2>
+          {isAdmin && <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "agent" })}><Plus className="size-3.5" aria-hidden="true" />New agent</Button>}
+        </div>
         {agents.agents.length
           ? <>
             {grouped.primary.length > 0 && <div className="agent-section-group">
               {grouped.hasShared && <h3 className="label">Reusable roles</h3>}
               <ul className="list" aria-label={grouped.hasShared ? "Reusable agents" : "Agents"}>
-                {grouped.primary.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
+                {grouped.primary.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} agentActions={agentActions} />)}
               </ul>
             </div>}
             {grouped.pipelineGroups.length > 0 && (grouped.hasShared
@@ -920,14 +981,14 @@ export function PipelinesPage({ onSignedOut }) {
                 {showPipelineSpecific && <div className="agent-preset-groups">{grouped.pipelineGroups.map(({ pipeline, groups }) => <div key={pipeline} className="agent-section-group">
                   <h3 className="label">Only in {pipeline}</h3>
                   <ul className="list" aria-label={`Agents only in ${pipeline}`}>
-                    {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
+                    {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} agentActions={agentActions} />)}
                   </ul>
                 </div>)}</div>}
               </div>
               : <div className="agent-preset-groups">{grouped.pipelineGroups.map(({ pipeline, groups }) => <div key={pipeline} className="agent-section-group">
                 <h3 className="label">{pipeline}</h3>
                 <ul className="list" aria-label={`Agents in ${pipeline}`}>
-                  {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
+                  {groups.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} agentActions={agentActions} />)}
                 </ul>
               </div>)}</div>)}
             {grouped.unused.length > 0 && (hasActiveAgents
@@ -937,15 +998,61 @@ export function PipelinesPage({ onSignedOut }) {
                   {showUnused ? `Hide unused (${grouped.unused.length})` : `Show unused (${grouped.unused.length})`}
                 </Button>
                 {showUnused && <ul className="list" aria-label="Unused agents">
-                  {grouped.unused.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
+                  {grouped.unused.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} agentActions={agentActions} />)}
                 </ul>}
               </div>
               : <ul className="list" aria-label="Unused agents">
-                {grouped.unused.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} />)}
+                {grouped.unused.map(group => <AgentGroupRow key={group.key} group={group} fileAgentsByName={agentsByName} agentActions={agentActions} />)}
               </ul>)}
           </>
-          : <p className="empty">No agents. A step runs one with <code>machinist agent &lt;name&gt;</code>.</p>}
+          : <p className="empty">No agents yet.{isAdmin ? " Make one, then pick it in a pipeline's agent step." : ""}</p>}
       </section>
+      {isAdmin && <section className="settings-section" aria-labelledby="files-title">
+        <div className="section-head">
+          <div>
+            <h2 id="files-title" className="chart-title">Scripts and prompts</h2>
+            <p className="ticket-meta">Scripts are on the PATH of every step. Shared prompts are in <code>prompts/</code> for agents and scripts to read.</p>
+          </div>
+          <div className="inline-actions">
+            <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "file", kind: "script" })}><Plus className="size-3.5" aria-hidden="true" />New script</Button>
+            <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "file", kind: "prompt" })}><Plus className="size-3.5" aria-hidden="true" />New prompt</Button>
+          </div>
+        </div>
+        {files.length
+          ? <ul className="list" aria-label="Scripts and prompts">{files.map(file => {
+            const Icon = fileKind(file.path) === "script" ? FileCode2 : FileText;
+            const usedBy = file.used_by || [];
+            return <li key={file.path} className="factory-file-row">
+              <Icon className="size-4 factory-file-icon" aria-hidden="true" />
+              <span className="factory-file-main">
+                <code>{file.path}</code>
+                <span className="ticket-meta">{usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}` : "Not used by any step"}</span>
+              </span>
+              <span className="inline-actions">
+                <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "file", target: file })} aria-label={`Edit ${file.path}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-file", target: file })} aria-label={`Delete ${file.path}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+              </span>
+            </li>;
+          })}</ul>
+          : <p className="empty">No scripts or prompts.</p>}
+      </section>}
     </>}
+    {dialog?.type === "agent" && <AgentDialog agent={dialog.target || null} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
+    {dialog?.type === "file" && <FileDialog file={dialog.target || null} kind={dialog.kind} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
+    {dialog?.type === "delete-pipeline" && <ConfirmDialog id="delete-pipeline-title" title={`Delete ${dialog.target.name}?`} confirmLabel="Delete pipeline" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/pipelines/${encodeURIComponent(dialog.target.name)}`, { method: "DELETE" }); reload(); }}>
+      {dialog.usedBy.length
+        ? <p className="page-warning">It is still used by {dialog.usedBy.join(", ")}. Change those first; deleting it now will be refused.</p>
+        : <p>New jobs can no longer use it. Jobs already running on it finish as they started.</p>}
+    </ConfirmDialog>}
+    {dialog?.type === "delete-agent" && <ConfirmDialog id="delete-agent-title" title={`Delete agent ${dialog.target.name}?`} confirmLabel="Delete agent" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/agents/${encodeURIComponent(dialog.target.name)}`, { method: "DELETE" }); reload(); }}>
+      {(dialog.target.uses?.length || dialog.target.mentions?.length)
+        ? <p className="page-warning">Steps still run it: {[...(dialog.target.uses || []).map(use => `${use.pipeline || use.preset} → ${use.step}`), ...(dialog.target.mentions || [])].join(", ")}. Change those first; deleting it now will be refused.</p>
+        : <p>No step runs it, so nothing else changes.</p>}
+    </ConfirmDialog>}
+    {dialog?.type === "delete-file" && <ConfirmDialog id="delete-file-title" title={`Delete ${dialog.target.path}?`} confirmLabel="Delete" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/factory-files/${dialog.target.path.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }); reload(); }}>
+      {dialog.target.used_by?.length
+        ? <p className="page-warning">It is still used by {dialog.target.used_by.join(", ")}. Change those first; deleting it now will be refused.</p>
+        : <p>No step, script or agent names it.</p>}
+    </ConfirmDialog>}
   </>;
 }

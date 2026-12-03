@@ -533,11 +533,16 @@ func TestPostgresMigrationV10AddsPendingTriggersTable(t *testing.T) {
 }
 
 func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 11 {
-		t.Fatalf("latest postgres migration = v%d, want v11", last.version)
+	var v11 *postgresMigration
+	for i := range postgresMigrations {
+		if postgresMigrations[i].version == 11 {
+			v11 = &postgresMigrations[i]
+		}
 	}
-	joined := strings.Join(last.statements, "\n")
+	if v11 == nil {
+		t.Fatal("v11 migration missing")
+	}
+	joined := strings.Join(v11.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
@@ -548,6 +553,58 @@ func TestPostgresMigrationV11AddsBaseBranchColumns(t *testing.T) {
 	}
 }
 
+func TestPostgresMigrationV12RenamesRepositoriesAndAddsProjects(t *testing.T) {
+	last := postgresMigrations[11]
+	if last.version != 12 {
+		t.Fatalf("postgres migration 12 = v%d", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE projects RENAME TO repositories`,
+		`ALTER INDEX idx_projects_repo_lower RENAME TO idx_repositories_repo_lower`,
+		`CREATE TABLE projects (`,
+		`CREATE UNIQUE INDEX idx_projects_repo_lower ON projects(LOWER(repo))`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS project_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v12 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV13AddsTheFactory(t *testing.T) {
+	last := postgresMigrations[12]
+	if last.version != 13 {
+		t.Fatalf("postgres migration [12] = v%d, want v13", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS factory_items (`,
+		`PRIMARY KEY (kind, name)`,
+		`CREATE TABLE IF NOT EXISTS factory_state (`,
+		`VALUES('revision','0') ON CONFLICT(key) DO NOTHING`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v13 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV14NamesBranchesByKind(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 14 {
+		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v14 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
 func TestConcurrentAddInputDuplicateSourceKey(t *testing.T) {
 	store := openStore(t)
 	ctx := t.Context()

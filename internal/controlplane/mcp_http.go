@@ -120,13 +120,15 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "run_job",
-		Description: "Start a Machinist job either by automation name, or as a custom job with a connected repository and prompt.",
+		Description: "Start a Machinist job either by automation name, or as a custom job with a project (or a repository that has one) and a prompt. Every job belongs to a project.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"automation":  map[string]any{"type": "string", "description": "Name of an automation to run now. Mutually exclusive with repo/prompt."},
-				"repo":        map[string]any{"type": "string", "description": "Connected repository (owner/name) for a custom job."},
+				"automation":  map[string]any{"type": "string", "description": "Name of an automation to run now. Mutually exclusive with project/repo/prompt."},
+				"project":     map[string]any{"type": "string", "description": "Project ID for a custom job. The job works on the project's repository."},
+				"repo":        map[string]any{"type": "string", "description": "Repository (owner/name) for a custom job, instead of project: the job belongs to the repository's project."},
 				"base_branch": map[string]any{"type": "string", "description": "Optional target base branch (e.g. develop or release/1.2) to fork from and target with the pull request. Defaults to the repository's default branch."},
+				"kind":        map[string]any{"type": "string", "enum": []string{"feature", "bug"}, "description": "Optional for a custom job: feature (default) or bug. Names the job's branch feature/<title>-<id> or bug-fix/<title>-<id>."},
 				"prompt":      map[string]any{"type": "string", "description": "Work instructions for a custom job."},
 				"pipeline":    map[string]any{"type": "string", "description": "Optional factory pipeline name for a custom job (defaults to the configured default pipeline)."},
 				"preset":      map[string]any{"type": "string", "description": "Legacy alias for pipeline."},
@@ -817,8 +819,10 @@ func newMCPKey() (string, error) {
 func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) (any, error) {
 	var args struct {
 		Automation string            `json:"automation"`
+		Project    string            `json:"project"`
 		Repo       string            `json:"repo"`
 		BaseBranch string            `json:"base_branch"`
+		Kind       string            `json:"kind"`
 		Prompt     string            `json:"prompt"`
 		Pipeline   string            `json:"pipeline"`
 		Preset     string            `json:"preset"`
@@ -834,6 +838,7 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 		return nil, err
 	}
 	automation := strings.TrimSpace(args.Automation)
+	project := strings.TrimSpace(args.Project)
 	repo := strings.TrimSpace(args.Repo)
 	prompt := strings.TrimSpace(args.Prompt)
 	pipeline, err := sources.ResolvePipelineAlias(args.Pipeline, args.Preset)
@@ -848,8 +853,8 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 	var ticket tickets.Ticket
 	var created bool
 	if automation != "" {
-		if repo != "" || prompt != "" || pipeline != "" || key != "" || len(args.Vars) > 0 {
-			return nil, errors.New("specify either automation, or repo and prompt, not both")
+		if project != "" || repo != "" || prompt != "" || pipeline != "" || key != "" || len(args.Vars) > 0 {
+			return nil, errors.New("specify either automation, or a project and prompt, not both")
 		}
 		var overrides sources.RunOverrides
 		if args.BaseBranch != "" {
@@ -875,8 +880,8 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 			return nil, err
 		}
 	} else {
-		if repo == "" || prompt == "" {
-			return nil, errors.New("provide either automation, or both repo and prompt")
+		if (project == "" && repo == "") || prompt == "" {
+			return nil, errors.New("provide either automation, or a project (or repo) and a prompt")
 		}
 		if _, hasRepo := args.Vars["repo"]; hasRepo {
 			return nil, errors.New("vars must not include reserved key \"repo\"; pass repo as a top-level argument")
@@ -888,11 +893,15 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 		}
 		vars := make(map[string]string, len(args.Vars)+1)
 		maps.Copy(vars, args.Vars)
-		vars["repo"] = repo
+		if repo != "" {
+			vars["repo"] = repo
+		}
 		ticket, created, err = s.intake.Run(ctx, sources.RunRequest{
 			Key:        key,
+			Project:    project,
 			Pipeline:   pipeline,
 			BaseBranch: args.BaseBranch,
+			Kind:       args.Kind,
 			Vars:       vars,
 			Prompt:     prompt,
 			Harness:    harnessName,

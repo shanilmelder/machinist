@@ -41,17 +41,18 @@ func multiPipelineFactory() *factory.Factory {
 	}
 }
 
-func (f *fixture) useMultiPipelineFactory() {
+func (f *fixture) useMultiPipelineFactory(t *testing.T) {
 	fac := multiPipelineFactory()
 	f.server.factory = fac
 	f.server.presets = presetViews(fac)
 	f.server.engine.Factory = fac
 	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+	f.project(t, "owner/repo")
 }
 
 func TestPipelinesEndpointMatchesPresetsAndExposesTriggerPipelines(t *testing.T) {
 	f := newFixture(t)
-	f.useMultiPipelineFactory()
+	f.useMultiPipelineFactory(t)
 
 	respPipelines, bodyPipelines := f.call(t, http.MethodGet, "/api/v1/pipelines", f.token, nil)
 	if respPipelines.StatusCode != http.StatusOK {
@@ -87,7 +88,7 @@ func TestPipelinesEndpointMatchesPresetsAndExposesTriggerPipelines(t *testing.T)
 
 func TestRunAndJobsEndpointsPipelineAliasesAndConflicts(t *testing.T) {
 	f := newFixture(t)
-	f.useMultiPipelineFactory()
+	f.useMultiPipelineFactory(t)
 
 	// POST /machinist/run with primary `pipeline` parameter.
 	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
@@ -153,7 +154,7 @@ func TestRunAndJobsEndpointsPipelineAliasesAndConflicts(t *testing.T) {
 
 func TestTicketsEndpointPipelineAliasesConflictsAndChildPipeline(t *testing.T) {
 	f := newFixture(t)
-	f.useMultiPipelineFactory()
+	f.useMultiPipelineFactory(t)
 
 	// POST /api/v1/tickets with `pipeline`.
 	resp, body := f.call(t, http.MethodPost, "/api/v1/tickets", f.token, map[string]any{
@@ -256,7 +257,7 @@ func TestTicketsEndpointPipelineAliasesConflictsAndChildPipeline(t *testing.T) {
 
 func TestAutomationsEndpointsPipelineAliasesConflictsAndViews(t *testing.T) {
 	f := newFixture(t)
-	f.useMultiPipelineFactory()
+	f.useMultiPipelineFactory(t)
 
 	// POST /api/v1/automations with `pipeline`.
 	resp, body := f.call(t, http.MethodPost, "/api/v1/automations", f.token, map[string]any{
@@ -352,7 +353,7 @@ func TestAutomationsEndpointsPipelineAliasesConflictsAndViews(t *testing.T) {
 
 func TestMCPPipelineAliasesConflictsAndViews(t *testing.T) {
 	f := newFixture(t)
-	f.useMultiPipelineFactory()
+	f.useMultiPipelineFactory(t)
 
 	// Seed an automation for list_automations.
 	if _, err := f.store.CreateAutomation(t.Context(), tickets.Automation{

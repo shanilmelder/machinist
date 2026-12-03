@@ -228,6 +228,10 @@ func startWith(t *testing.T, chosen options) *system {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every job belongs to a project; setup makes one for the repository.
+	if _, err := store.CreateProject(t.Context(), tickets.NewProject{Name: "Repo", Repo: "owner/repo", CreatedBy: "e2e"}); err != nil {
+		t.Fatal(err)
+	}
 	log := &lockedBuffer{}
 	server, err := controlplane.New(machinistConfig, store, loaded, "test", log)
 	if err != nil {

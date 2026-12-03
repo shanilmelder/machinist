@@ -125,8 +125,8 @@ test("Automations page lists file and UI automations, creates/edits/deletes, and
 
   globalThis.fetch = async (url, options = {}) => {
     const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-    if (url === "/api/v1/repositories") {
-      return reply(200, { repositories: ["owner/app", "owner/api"] });
+    if (url === "/api/v1/projects") {
+      return reply(200, { projects: [{ id: "app", name: "App", repo: "owner/app" }, { id: "api", name: "API", repo: "owner/api" }] });
     }
     if (url === "/api/v1/pipelines") {
       return reply(200, { default: "default", pipelines: [{ name: "default" }, { name: "neon" }] });
@@ -324,7 +324,7 @@ test("Automations dialogs edit and override pipeline vars when the selected pipe
   const runBodies = [];
   globalThis.fetch = async (url, options = {}) => {
     const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-    if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/app"] });
+    if (url === "/api/v1/projects") return reply(200, { projects: [{ id: "app", name: "App", repo: "owner/app" }] });
     if (url === "/api/v1/pipelines") {
       return reply(200, {
         default: "default",
@@ -419,7 +419,7 @@ test("Editing an automation preserves saved vars when saved before pipeline meta
 
   globalThis.fetch = async (url, options = {}) => {
     const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-    if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/app"] });
+    if (url === "/api/v1/projects") return reply(200, { projects: [{ id: "app", name: "App", repo: "owner/app" }] });
     if (url === "/api/v1/pipelines") return pipelinesPending;
     if (url === "/api/v1/automations" && (!options.method || options.method === "GET")) {
       return reply(200, { automations });

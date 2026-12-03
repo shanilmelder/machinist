@@ -125,7 +125,7 @@ func TestGitHubSettingsCachesLookupsUntilTTLAndInvalidatesOnProjectChanges(t *te
 	app := newCountingApp("owner/repo")
 	f.server.app = app
 
-	if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "owner/repo"}); status != http.StatusOK {
+	if status, _ := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "owner/repo"}); status != http.StatusOK {
 		t.Fatalf("add project status = %d", status)
 	}
 
@@ -204,7 +204,7 @@ func TestGitHubSettingsCachesLookupsUntilTTLAndInvalidatesOnProjectChanges(t *te
 	}
 
 	// Removing and re-adding the project invalidates its cached entries immediately.
-	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/projects/owner/repo", nil); status != http.StatusOK {
+	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/repo", nil); status != http.StatusOK {
 		t.Fatalf("remove project status = %d", status)
 	}
 	if ok, _ := f.server.githubCache.getInstalled("owner/repo", clock.Now()); ok {
@@ -214,7 +214,7 @@ func TestGitHubSettingsCachesLookupsUntilTTLAndInvalidatesOnProjectChanges(t *te
 		t.Fatal("expected removeProject to invalidate access cache immediately")
 	}
 	f.github.SetAccess(true, false)
-	if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "owner/repo"}); status != http.StatusOK {
+	if status, _ := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "owner/repo"}); status != http.StatusOK {
 		t.Fatalf("re-add project status = %d", status)
 	}
 	status, body = f.get(t, "/api/v1/settings/github")

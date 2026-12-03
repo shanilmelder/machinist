@@ -36,18 +36,15 @@ func TestInitInstallsDefaultConfiguration(t *testing.T) {
 	installed := regularFiles(t, directory)
 	for _, name := range []string{
 		"config.yaml", "runner.yaml", ".machinist/runner.token", ".gitignore",
-		"factory/pipelines/default.yaml", "factory/prompts/rules.md", "factory/prompts/merge-policy.md", "factory/agents/implement.md", "factory/agents/review.md", "factory/agents/revise.md", "factory/agents/publish.md", "factory/agents/merge-gate.md", "factory/scripts/checkout.sh", "factory/scripts/review.sh", "factory/scripts/revise.sh", "factory/scripts/publish.sh", "factory/scripts/merge-gate.sh",
 	} {
 		if !slices.Contains(installed, name) {
 			t.Fatalf("%s is missing from %q", name, installed)
 		}
 	}
+	// Pipelines and agents live in the database, so init writes no factory.
 	for _, name := range installed {
-		if strings.HasPrefix(name, "factory/pipelines/") && name != "factory/pipelines/default.yaml" {
-			t.Fatalf("init installed a pipeline besides default: %s", name)
-		}
-		if strings.HasPrefix(name, "factory/presets/") {
-			t.Fatalf("fresh init should not create legacy factory/presets file: %s", name)
+		if strings.HasPrefix(name, "factory/") {
+			t.Fatalf("init wrote a factory file: %s", name)
 		}
 	}
 	assertStarterFactoryAndTokenWork(t, directory)
@@ -275,7 +272,7 @@ func TestInitKeepsExistingFilesAndRestoresMissingDefaults(t *testing.T) {
 
 func assertStarterFactoryAndTokenWork(t *testing.T, directory string) {
 	t.Helper()
-	loaded, err := factory.Load(filepath.Join(directory, "factory"))
+	loaded, err := factory.Build(mustRead(factory.ReadFS(factory.Shipped())))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -551,4 +548,11 @@ func TestUpdateCommandFlagsAndUpgradeAlias(t *testing.T) {
 			}
 		})
 	}
+}
+
+func mustRead(source factory.Source, err error) factory.Source {
+	if err != nil {
+		panic(err)
+	}
+	return source
 }

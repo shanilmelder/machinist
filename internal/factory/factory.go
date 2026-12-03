@@ -1,12 +1,14 @@
-// Package factory loads a team's presets and automations from files.
+// Package factory checks a team's pipelines, agents, scripts and prompts and
+// builds what jobs run on. They live in the database; a factory folder is read
+// only to import it, and the starter factory ships inside the binary.
 package factory
 
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -317,115 +319,185 @@ type Automation struct {
 }
 
 type Factory struct {
-	Presets     map[string]Preset
+	Presets map[string]Preset
+	// Automations come from an automations folder a factory was read from.
+	// Automations made in the web app live in the database instead.
 	Automations []Automation
-	// Agents are agents/*.md by name. A step with agent: <name> runs one.
+	// Agents are the agents by name. A step with agent: <name> runs one.
 	Agents map[string]harness.Agent
-	// Files are agents/*.md, prompts/*.md and scripts/*, by path. Every run
-	// carries them into its control directory, where steps read them.
+	// Files are the agents as agents/<name>.md, and the shared prompts/*.md
+	// and scripts/*, by path. Every run carries them into its control
+	// directory, where steps read them.
 	Files map[string]string
-	// Updates lists shipped factory files that are out of date, edited against
-	// an older shipped version, or missing from the factory directory.
-	Updates []FileUpdate
 }
 
 // Every run carries the factory's files, so they share one size limit.
 const maxFactoryFiles = 4 << 20
 
-// Load reads and validates a factory directory.
-func Load(directory string) (*Factory, error) {
-	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}}
-	if err := eachFile(filepath.Join(directory, "agents"), "*.md", func(name, body string) error {
+// Source is everything a factory is built from: what the database holds, or
+// what a factory folder held before it was imported.
+type Source struct {
+	Pipelines map[string]PipelineSpec
+	Agents    map[string]AgentSpec
+	// Files are the scripts/* and prompts/*.md, by path.
+	Files       map[string]string
+	Automations []Automation
+}
+
+// Build checks a source and makes the factory jobs run on.
+func Build(source Source) (*Factory, error) {
+	factory := &Factory{Presets: map[string]Preset{}, Agents: map[string]harness.Agent{}, Files: map[string]string{}}
+	total := 0
+	for _, name := range slices.Sorted(maps.Keys(source.Agents)) {
+		if !validName.MatchString(name) {
+			return nil, fmt.Errorf("agent: invalid name %q", name)
+		}
+		body := source.Agents[name].File()
 		agent, err := harness.ParseAgent(name, body)
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("agent: %s: %w", name, err)
 		}
 		factory.Agents[name] = agent
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("agent: %w", err)
+		factory.Files["agents/"+name+".md"] = body
+		total += len(body)
 	}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if old, _ := filepath.Glob(filepath.Join(directory, subdir, "*.toml")); len(old) > 0 {
-			return nil, fmt.Errorf("pipeline: %s is TOML, and Machinist now reads YAML. Rewrite it as %s", old[0], strings.TrimSuffix(old[0], ".toml")+".yaml")
+	for _, path := range slices.Sorted(maps.Keys(source.Files)) {
+		if err := ValidFilePath(path); err != nil {
+			return nil, err
 		}
+		body := source.Files[path]
+		if len(body) > maxFileBytes {
+			return nil, fmt.Errorf("%s must be under 1 MiB", path)
+		}
+		factory.Files[path] = body
+		total += len(body)
+	}
+	if total > maxFactoryFiles {
+		return nil, fmt.Errorf("agents, prompts and scripts must add up to less than %d MiB", maxFactoryFiles>>20)
 	}
 	rawPresets := map[string]rawPreset{}
-	pipelineSources := map[string]string{}
-	for _, subdir := range []string{"pipelines", "presets"} {
-		if err := eachFile(filepath.Join(directory, subdir), "*.yaml", func(name, body string) error {
-			relPath := subdir + "/" + name + ".yaml"
-			if prev, exists := pipelineSources[name]; exists {
-				return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
-			}
-			preset, err := parsePreset(name, body, factory.Agents)
-			if err != nil {
-				return err
-			}
-			rawPresets[name] = preset
-			pipelineSources[name] = relPath
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("pipeline: %w", err)
+	for _, name := range slices.Sorted(maps.Keys(source.Pipelines)) {
+		if !validName.MatchString(name) {
+			return nil, fmt.Errorf("pipeline: invalid name %q", name)
 		}
+		body, err := source.Pipelines[name].YAML()
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
+		}
+		preset, err := parsePreset(name, body, factory.Agents)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
+		}
+		rawPresets[name] = preset
 	}
 	if len(rawPresets) == 0 {
-		return nil, fmt.Errorf("factory %s has no pipelines", directory)
+		return nil, errors.New("there are no pipelines")
 	}
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: %w", err)
 	}
 	factory.Presets = presets
-	files, err := loadFiles(directory)
+	factory.Automations = slices.Clone(source.Automations)
+	return factory, nil
+}
+
+// ValidFilePath checks the path of a script or shared prompt.
+func ValidFilePath(path string) error {
+	if !runner.FilePath.MatchString(path) || strings.Contains(path, "..") || strings.HasPrefix(path, "agents/") {
+		return fmt.Errorf("%q must be scripts/<name> or prompts/<name>.md", path)
+	}
+	if strings.HasPrefix(path, "prompts/") && !strings.HasSuffix(path, ".md") {
+		return fmt.Errorf("%q: a prompt's name ends in .md", path)
+	}
+	return nil
+}
+
+// Load reads and checks a factory folder.
+func Load(directory string) (*Factory, error) {
+	source, err := ReadDir(directory)
 	if err != nil {
 		return nil, err
 	}
-	factory.Files = files
-	if err := eachFile(filepath.Join(directory, "automations"), "*.md", func(name, body string) error {
+	return Build(source)
+}
+
+// ReadDir reads a factory folder. See ReadFS.
+func ReadDir(directory string) (Source, error) {
+	return ReadFS(os.DirFS(directory))
+}
+
+// ReadFS reads a factory laid out as files: pipelines/*.yaml (or the older
+// presets/), agents/*.md, scripts/*, prompts/*.md and automations/*.md. Only
+// regular files are read, so a link cannot carry another file into runs.
+func ReadFS(fsys fs.FS) (Source, error) {
+	source := Source{Pipelines: map[string]PipelineSpec{}, Agents: map[string]AgentSpec{}, Files: map[string]string{}}
+	if err := eachFile(fsys, "agents", ".md", func(name, body string) error {
+		agent, err := harness.ParseAgent(name, body)
+		if err != nil {
+			return err
+		}
+		source.Agents[name] = AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Prompt: agent.Prompt}
+		return nil
+	}); err != nil {
+		return Source{}, fmt.Errorf("agent: %w", err)
+	}
+	for _, subdir := range []string{"pipelines", "presets"} {
+		if err := eachFile(fsys, subdir, ".toml", func(name, _ string) error {
+			return fmt.Errorf("%s/%s.toml is TOML, and Machinist now reads YAML. Rewrite it as %s/%s.yaml", subdir, name, subdir, name)
+		}); err != nil {
+			return Source{}, fmt.Errorf("pipeline: %w", err)
+		}
+	}
+	pipelineSources := map[string]string{}
+	for _, subdir := range []string{"pipelines", "presets"} {
+		if err := eachFile(fsys, subdir, ".yaml", func(name, body string) error {
+			relPath := subdir + "/" + name + ".yaml"
+			if prev, exists := pipelineSources[name]; exists {
+				return fmt.Errorf("duplicate pipeline %q defined in both %s and %s", name, prev, relPath)
+			}
+			spec, err := ParsePipelineSpec(name, body)
+			if err != nil {
+				return err
+			}
+			source.Pipelines[name] = spec
+			pipelineSources[name] = relPath
+			return nil
+		}); err != nil {
+			return Source{}, fmt.Errorf("pipeline: %w", err)
+		}
+	}
+	for _, kind := range []struct{ directory, suffix string }{{"prompts", ".md"}, {"scripts", ""}} {
+		entries, err := regularFiles(fsys, kind.directory)
+		if err != nil {
+			return Source{}, err
+		}
+		for _, entry := range entries {
+			if !strings.HasSuffix(entry, kind.suffix) {
+				continue
+			}
+			relative := kind.directory + "/" + entry
+			if !runner.FilePath.MatchString(relative) {
+				return Source{}, fmt.Errorf("%s: invalid file name", relative)
+			}
+			body, err := readFile(fsys, relative)
+			if err != nil {
+				return Source{}, fmt.Errorf("%s: %w", relative, err)
+			}
+			source.Files[relative] = body
+		}
+	}
+	if err := eachFile(fsys, "automations", ".md", func(name, body string) error {
 		automation, err := parseAutomation(name, body)
 		if err != nil {
 			return err
 		}
-		factory.Automations = append(factory.Automations, automation)
+		source.Automations = append(source.Automations, automation)
 		return nil
 	}); err != nil {
-		return nil, fmt.Errorf("automation: %w", err)
+		return Source{}, fmt.Errorf("automation: %w", err)
 	}
-	updates, err := Check(directory)
-	if err != nil {
-		return nil, fmt.Errorf("manifest: %w", err)
-	}
-	factory.Updates = updates
-	return factory, nil
-}
-
-// loadFiles reads the agents, prompts and scripts that steps use.
-func loadFiles(directory string) (map[string]string, error) {
-	files := map[string]string{}
-	total := 0
-	for _, kind := range []struct{ directory, pattern string }{{"agents", "*.md"}, {"prompts", "*.md"}, {"scripts", "*"}} {
-		paths, err := filepath.Glob(filepath.Join(directory, kind.directory, kind.pattern))
-		if err != nil {
-			return nil, err
-		}
-		for _, path := range paths {
-			relative := kind.directory + "/" + filepath.Base(path)
-			if !runner.FilePath.MatchString(relative) {
-				return nil, fmt.Errorf("%s: invalid file name", relative)
-			}
-			body, err := readFile(path)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", relative, err)
-			}
-			total += len(body)
-			if total > maxFactoryFiles {
-				return nil, fmt.Errorf("agents, prompts and scripts must add up to less than %d MiB", maxFactoryFiles>>20)
-			}
-			files[relative] = body
-		}
-	}
-	return files, nil
+	return source, nil
 }
 
 // Preset finds a pipeline by name.
@@ -1556,31 +1628,54 @@ func (f *Factory) Validate(defaultPipeline string, repositories []string) error 
 	return nil
 }
 
-func readFile(path string) (string, error) {
-	info, err := os.Lstat(path)
+// regularFiles lists the regular files in a folder, in name order. A missing
+// folder has none.
+func regularFiles(fsys fs.FS, directory string) ([]string, error) {
+	entries, err := fs.ReadDir(fsys, directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			return nil, fmt.Errorf("%s/%s must be a regular file under 1 MiB", directory, entry.Name())
+		}
+		names = append(names, entry.Name())
+	}
+	sort.Strings(names)
+	return names, nil
+}
+
+func readFile(fsys fs.FS, path string) (string, error) {
+	body, err := fs.ReadFile(fsys, path)
 	if err != nil {
 		return "", err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxFileBytes {
-		return "", fmt.Errorf("%s must be a regular file under 1 MiB", path)
+	if len(body) > maxFileBytes {
+		return "", fmt.Errorf("%s must be under 1 MiB", path)
 	}
-	body, err := os.ReadFile(path)
-	return string(body), err
+	return string(body), nil
 }
 
-// eachFile visits matching files in name order. A missing directory has none.
-func eachFile(directory, pattern string, visit func(name, body string) error) error {
-	paths, err := filepath.Glob(filepath.Join(directory, pattern))
+// eachFile visits the regular files in a folder whose names end in suffix,
+// in name order, by their name without it.
+func eachFile(fsys fs.FS, directory, suffix string, visit func(name, body string) error) error {
+	names, err := regularFiles(fsys, directory)
 	if err != nil {
 		return err
 	}
-	sort.Strings(paths)
-	for _, path := range paths {
-		name := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-		if !validName.MatchString(name) {
-			return fmt.Errorf("invalid file name %q", filepath.Base(path))
+	for _, file := range names {
+		name, ok := strings.CutSuffix(file, suffix)
+		if !ok {
+			continue
 		}
-		body, err := readFile(path)
+		if !validName.MatchString(name) {
+			return fmt.Errorf("invalid file name %q", file)
+		}
+		body, err := readFile(fsys, directory+"/"+file)
 		if err != nil {
 			return err
 		}

@@ -6,12 +6,13 @@ Start with the [quick start](../README.md#quick-start).
 
 | Guide | Use it to |
 | --- | --- |
+| [Projects](projects.md) | Group jobs by project, one repository each, and start jobs from them |
 | [Run API](run-api.md) | Start and follow jobs from any system |
 | [MCP](mcp.md) | Let a bot run and watch jobs over Model Context Protocol |
 | [GitHub Issues](github-issues.md) | Start a job by labeling a GitHub issue |
 | [Linear](linear.md) | Start a job by assigning a Linear issue to Machinist |
-| [Factory files](factory.md) | Write pipelines, configure gates, triggers, merge gate and PR Steward, and add automations |
-| [Pipeline recipes](pipelines.md) | Copy-paste pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
+| [Pipelines and agents](factory.md) | Edit pipelines, agents and scripts in the web app or API; configure gates, triggers, merge gate and PR Steward; add automations |
+| [Pipeline recipes](pipelines.md) | Starter pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](merge-policies.md) | Configure risk-based auto-merge and starter policies |
 
 ## Run it

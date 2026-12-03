@@ -1,0 +1,224 @@
+package factory
+
+import (
+	"fmt"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/owainlewis/machinist/internal/config"
+)
+
+// PipelineSpec is a pipeline as it is stored and edited: the keys of a
+// pipeline file, in their one long form. A pointer or a nil list is a key that
+// is not set, which matters to a pipeline that extends another: an unset key
+// keeps the base pipeline's value, and a set but empty one clears it.
+type PipelineSpec struct {
+	Description string               `json:"description,omitempty" yaml:"description,omitempty"`
+	Extends     string               `json:"extends,omitempty" yaml:"extends,omitempty"`
+	Timeout     string               `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Harness     string               `json:"harness,omitempty" yaml:"harness,omitempty"`
+	Model       string               `json:"model,omitempty" yaml:"model,omitempty"`
+	RunsOn      *[]string            `json:"runs_on,omitempty" yaml:"runs_on,omitempty"`
+	Inputs      map[string]InputSpec `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	OnMerge     *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
+	Steps       []StepSpec           `json:"steps,omitempty" yaml:"steps,omitempty"`
+}
+
+// InputSpec is one named input a pipeline takes. With no default, it is
+// required.
+type InputSpec struct {
+	Description string  `json:"description,omitempty" yaml:"description,omitempty"`
+	Default     *string `json:"default,omitempty" yaml:"default,omitempty"`
+}
+
+// OnMergeSpec is the pipelines a job starts once its pull request merges. An
+// empty, set list clears what a base pipeline started.
+type OnMergeSpec []TargetSpec
+
+// TargetSpec names a pipeline to start, with the inputs to give it. On a
+// trigger that changes a base pipeline's, a set but empty Vars clears the base
+// trigger's vars.
+type TargetSpec struct {
+	Pipeline string             `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
+	Vars     *map[string]string `json:"vars,omitempty" yaml:"vars,omitempty"`
+}
+
+// StepSpec is one step. It does one of four things: runs an agent, runs a
+// shell command, waits at a gate for a person, or starts another pipeline. In
+// a pipeline that extends another, a step with none of them changes the base
+// step of the same name.
+type StepSpec struct {
+	Name        string      `json:"name" yaml:"name"`
+	Before      string      `json:"before,omitempty" yaml:"before,omitempty"`
+	After       string      `json:"after,omitempty" yaml:"after,omitempty"`
+	Agent       string      `json:"agent,omitempty" yaml:"agent,omitempty"`
+	Run         string      `json:"run,omitempty" yaml:"run,omitempty"`
+	Gate        *GateSpec   `json:"gate,omitempty" yaml:"gate,omitempty"`
+	Trigger     *TargetSpec `json:"trigger,omitempty" yaml:"trigger,omitempty"`
+	Timeout     string      `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	IdleTimeout string      `json:"idle_timeout,omitempty" yaml:"idle_timeout,omitempty"`
+	Harness     string      `json:"harness,omitempty" yaml:"harness,omitempty"`
+	Model       string      `json:"model,omitempty" yaml:"model,omitempty"`
+}
+
+// GateSpec stops the job until a person approves it. Its fields are pointers
+// so a step that changes a base pipeline's gate can set just one of them.
+type GateSpec struct {
+	Message *string `json:"message,omitempty" yaml:"message,omitempty"`
+	Timeout *string `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Details *string `json:"details,omitempty" yaml:"details,omitempty"`
+}
+
+// AgentSpec is an agent as it is stored and edited.
+type AgentSpec struct {
+	Harness string `json:"harness"`
+	Model   string `json:"model,omitempty"`
+	Command string `json:"command,omitempty"`
+	Prompt  string `json:"prompt"`
+}
+
+// File is the agent as an agents/<name>.md file, which steps read from the
+// run's control directory.
+func (a AgentSpec) File() string {
+	front := struct {
+		Harness string `yaml:"harness"`
+		Model   string `yaml:"model,omitempty"`
+		Command string `yaml:"command,omitempty"`
+	}{a.Harness, a.Model, a.Command}
+	body, err := yaml.Marshal(front)
+	if err != nil {
+		// Three strings always encode.
+		panic(err)
+	}
+	return "---\n" + string(body) + "---\n" + strings.TrimSpace(strings.ReplaceAll(a.Prompt, "\r\n", "\n")) + "\n"
+}
+
+// YAML is the pipeline as a pipeline file.
+func (p PipelineSpec) YAML() (string, error) {
+	body, err := yaml.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return string(body), nil
+}
+
+// ParsePipelineSpec reads a pipeline file, in any of the forms it may take,
+// into its one long form.
+func ParsePipelineSpec(name, body string) (PipelineSpec, error) {
+	var spec PipelineSpec
+	if err := config.DecodeStrict(name, []byte(body), &spec); err != nil {
+		return PipelineSpec{}, err
+	}
+	// A null on_merge clears what a base pipeline started, but YAML leaves a
+	// null pointer unset, so look for it.
+	if spec.OnMerge == nil {
+		var document yaml.Node
+		if yaml.Unmarshal([]byte(body), &document) == nil && len(document.Content) == 1 {
+			top := document.Content[0]
+			for i := 0; i+1 < len(top.Content); i += 2 {
+				if top.Content[i].Value == "on_merge" && top.Content[i+1].Tag == "!!null" {
+					spec.OnMerge = &OnMergeSpec{}
+				}
+			}
+		}
+	}
+	return spec, nil
+}
+
+// UnmarshalYAML reads a gate given as its message alone, or as a mapping. A
+// null timeout or details is kept as set and empty, which clears a base
+// pipeline's.
+func (g *GateSpec) UnmarshalYAML(value *yaml.Node) error {
+	var raw rawGateYAML
+	if err := raw.UnmarshalYAML(value); err != nil {
+		return err
+	}
+	*g = GateSpec{}
+	if raw.hasMessage {
+		g.Message = &raw.message
+	}
+	if raw.hasTimeout {
+		g.Timeout = &raw.timeout
+	}
+	if raw.hasDetails {
+		g.Details = &raw.details
+	}
+	return nil
+}
+
+// UnmarshalYAML reads a step's trigger, given as a pipeline name alone or as
+// a mapping, where the older key preset may stand for pipeline.
+func (t *TargetSpec) UnmarshalYAML(value *yaml.Node) error {
+	var raw rawTriggerYAML
+	if err := raw.UnmarshalYAML(value); err != nil {
+		return err
+	}
+	*t = TargetSpec{Pipeline: raw.preset}
+	switch {
+	case raw.hasVars && raw.vars == nil:
+		// vars: null clears the vars of the base pipeline's trigger.
+		t.Vars = &map[string]string{}
+	case len(raw.vars) > 0:
+		t.Vars = &raw.vars
+	}
+	return nil
+}
+
+// MarshalYAML writes a set but empty Vars as vars: null, which clears the
+// vars of the base pipeline's trigger.
+func (t TargetSpec) MarshalYAML() (any, error) {
+	type plain TargetSpec
+	if t.Vars == nil || len(*t.Vars) > 0 {
+		return plain(t), nil
+	}
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	if t.Pipeline != "" {
+		node.Content = append(node.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: "pipeline"},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: t.Pipeline})
+	}
+	node.Content = append(node.Content,
+		&yaml.Node{Kind: yaml.ScalarNode, Value: "vars"},
+		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!null", Value: "null"})
+	return node, nil
+}
+
+// UnmarshalYAML reads on_merge given as one mapping, or as a list of them.
+func (o *OnMergeSpec) UnmarshalYAML(value *yaml.Node) error {
+	decode := func(node *yaml.Node) (TargetSpec, error) {
+		if node.Kind != yaml.MappingNode {
+			return TargetSpec{}, fmt.Errorf("line %d: on_merge entry must be a mapping", node.Line)
+		}
+		pipeline, _, vars, hasVars, err := unmarshalTriggerMapping(node, "on_merge")
+		if err != nil {
+			return TargetSpec{}, err
+		}
+		target := TargetSpec{Pipeline: pipeline}
+		if hasVars && len(vars) > 0 {
+			target.Vars = &vars
+		}
+		return target, nil
+	}
+	switch value.Kind {
+	case yaml.MappingNode:
+		target, err := decode(value)
+		if err != nil {
+			return err
+		}
+		*o = OnMergeSpec{target}
+		return nil
+	case yaml.SequenceNode:
+		targets := OnMergeSpec{}
+		for _, item := range value.Content {
+			target, err := decode(item)
+			if err != nil {
+				return err
+			}
+			targets = append(targets, target)
+		}
+		*o = targets
+		return nil
+	}
+	return fmt.Errorf("line %d: on_merge must be a mapping or list of mappings", value.Line)
+}

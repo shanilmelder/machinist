@@ -43,7 +43,7 @@ func TestTokensOnlyDoWhatTheirRoleAllows(t *testing.T) {
 		{"runner polls", http.MethodPost, "/api/v1/runners/poll", runner, protocol.PollRequest{}, http.StatusNoContent},
 		{"operator lists jobs", http.MethodGet, "/api/v1/tickets", operator, nil, http.StatusOK},
 		{"runner lists jobs", http.MethodGet, "/api/v1/tickets", runner, nil, http.StatusForbidden},
-		{"runner adds a project", http.MethodPost, "/api/v1/projects", runner, map[string]string{"repository": "owner/other"}, http.StatusForbidden},
+		{"runner connects a repository", http.MethodPost, "/api/v1/repositories", runner, map[string]string{"repository": "owner/other"}, http.StatusForbidden},
 		{"runner signs in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": runner}, http.StatusForbidden},
 		{"operator signs in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": operator}, http.StatusOK},
 		// A token from before roles keeps working for both.
@@ -136,7 +136,7 @@ func TestScopedTokensLimitHTTPRoutes(t *testing.T) {
 		{"run lists jobs", http.MethodGet, "/machinist/jobs", runToken, nil, http.StatusOK},
 		{"run starts job", http.MethodPost, "/machinist/run", runToken, runRequest("k-run"), http.StatusCreated},
 		{"run cannot list tokens", http.MethodGet, "/api/v1/tokens", runToken, nil, http.StatusForbidden},
-		{"run cannot add project", http.MethodPost, "/api/v1/projects", runToken, map[string]string{"repository": "owner/other"}, http.StatusForbidden},
+		{"run cannot connect a repository", http.MethodPost, "/api/v1/repositories", runToken, map[string]string{"repository": "owner/other"}, http.StatusForbidden},
 		{"run cannot sign in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": runToken}, http.StatusForbidden},
 		{"operator lists tokens", http.MethodGet, "/api/v1/tokens", operatorToken, nil, http.StatusOK},
 		{"operator signs in", http.MethodPost, "/api/v1/session", "", map[string]string{"token": operatorToken}, http.StatusOK},

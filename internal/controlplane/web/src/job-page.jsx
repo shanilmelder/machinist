@@ -7,7 +7,8 @@ import { harnessList, labelList, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
-import { jobHref } from "./routes.js";
+import { projectsHref } from "./projects.js";
+import { jobHref, projectHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
@@ -15,6 +16,38 @@ import { ErrorBanner } from "@/components/ui/error-banner";
 
 const pollMillis = 2000;
 const eventPage = 128;
+
+// useProject loads the project a job belongs to: its name once loaded, and
+// whether it has been deleted.
+function useProject(id) {
+  const [project, setProject] = useState({ id, name: "", gone: false });
+  useEffect(() => {
+    if (!id) return undefined;
+    let cancelled = false;
+    api(`/api/v1/projects/${encodeURIComponent(id)}`)
+      .then(found => { if (!cancelled) setProject({ id, name: found.name, gone: false }); })
+      .catch(failure => { if (!cancelled && failure.status === 404) setProject({ id, name: "", gone: true }); });
+    return () => { cancelled = true; };
+  }, [id]);
+  return project.id === id ? project : { id, name: "", gone: false };
+}
+
+// ProjectLink names the project a job belongs to and links to it. It shows the
+// project's ID until the name loads, and stays plain text once the project is
+// deleted.
+function ProjectLink({ project }) {
+  if (project.gone) return <span title="This project was deleted">{project.id}</span>;
+  return <a href={projectHref(project.id)}>{project.name || project.id}</a>;
+}
+
+// BackLink returns to the job's project, where its jobs are listed, or to
+// Projects when the job has none, or its project was deleted.
+function BackLink({ project }) {
+  const home = project?.id && !project.gone;
+  return <a className="back-link" href={home ? projectHref(project.id) : projectsHref}>
+    <ArrowLeft className="size-3.5" aria-hidden="true" />{home ? project.name || "Project" : "Projects"}
+  </a>;
+}
 
 // PullRequest links the job's pull request and says whether it is open,
 // merged or closed, and since when.
@@ -491,8 +524,8 @@ function CancelJob({ ticketID, onDone, onSignedOut }) {
 }
 
 // DeleteJob permanently removes an ended or needs_you job after inline
-// confirmation, then returns to the jobs list.
-function DeleteJob({ ticketID, onSignedOut }) {
+// confirmation, then returns to its project, where its jobs are listed.
+function DeleteJob({ ticketID, back, onSignedOut }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -501,7 +534,7 @@ function DeleteJob({ ticketID, onSignedOut }) {
     setError("");
     try {
       await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}`, { method: "DELETE" });
-      window.location.hash = "#/jobs";
+      window.location.hash = back;
     } catch (failure) {
       if (failure instanceof SignedOutError) {
         onSignedOut?.();
@@ -733,6 +766,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const isAdmin = role === "admin";
   const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
+  const project = useProject(ticket.project_id || "");
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
     .filter(([name, value]) => name !== "repo" && value !== "" && value != null)
@@ -765,7 +799,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
         ? `No online runner has ${labelList(waitingForLabels)}, which this job targets, so it cannot start. Add ${waitingForLabels.length === 1 ? "it" : "them"} to a runner in runner.yaml and restart the runner.`
         : "";
   return <div className="page job-page">
-    <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
+    <BackLink project={project} />
     {error && <ErrorBanner message={error} onRetry={onRetry} retrying={retrying} />}
     <header className="job-head">
       <div className="job-head-title">
@@ -776,13 +810,15 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
         <State value={state} />
         {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
-        {isAdmin && finished && <DeleteJob ticketID={ticket.id} onSignedOut={onSignedOut} />}
+        {isAdmin && finished && <DeleteJob ticketID={ticket.id} back={project.id && !project.gone ? projectHref(project.id) : projectsHref} onSignedOut={onSignedOut} />}
       </div>
     </header>
     <dl className="job-facts">
       <div><dt>Source</dt><dd className="job-source"><Source source={ticket.source} />{original && <a href={original} target="_blank" rel="noreferrer">{sourceLinkText(original)}<ArrowUpRight className="size-3.5" aria-hidden="true" /></a>}</dd></div>
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
+      {ticket.project_id && <div><dt>Project</dt><dd><ProjectLink project={project} /></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
+      {ticket.id && <div><dt>Branch</dt><dd><code>{ticket.branch || `machinist/${ticket.id}`}</code>{ticket.kind === "bug" && <span className="pill job-kind">Bug fix</span>}</dd></div>}
       {ticket.base_branch && <div><dt>Base branch</dt><dd><code>{ticket.base_branch}</code></dd></div>}
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>
       {runsOn.length > 0 && <div><dt>Runs on</dt><dd><span className="runner-labels">{runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}</span></dd></div>}
@@ -903,7 +939,7 @@ export function JobPage({ jobID, role = "admin", onSignedOut }) {
     }
   }, []);
   if (!detail) return <div className="page job-page">
-    <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
+    <BackLink />
     {error ? <ErrorBanner message={error} onRetry={retry} retrying={retrying} /> : <JobDetailSkeleton />}
   </div>;
   return <JobView detail={detail} role={role} error={error} onRetry={retry} retrying={retrying} onChange={refresh} onSignedOut={onSignedOut} />;

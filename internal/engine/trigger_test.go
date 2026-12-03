@@ -24,6 +24,10 @@ func newTriggerTestSetup(t *testing.T) (*tickets.Store, *sources.Intake, *engine
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every job belongs to a project.
+	if _, err := store.CreateProject(t.Context(), tickets.NewProject{Name: "Repo", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { _ = store.Close() })
 
 	fac := &factory.Factory{
@@ -306,6 +310,10 @@ func TestFailedRunDoesNotFireTriggers(t *testing.T) {
 func TestTriggerAuthorizationRejectsForgedUnknownMismatchedAndPostGateTriggers(t *testing.T) {
 	store, err := tickets.Open(filepath.Join(t.TempDir(), "machinist.db"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	// Every job belongs to a project.
+	if _, err := store.CreateProject(t.Context(), tickets.NewProject{Name: "Repo", Repo: "owner/repo"}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })

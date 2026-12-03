@@ -48,6 +48,10 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	// Every job belongs to a project.
+	if _, err := store.CreateProject(t.Context(), tickets.NewProject{Name: "Repo", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
 
 	fac := &factory.Factory{
 		Presets: map[string]factory.Preset{
@@ -708,6 +712,10 @@ func TestOnMergeInheritedNonEmptyDefaultRejectsEmptyAndDeliversDefault(t *testin
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	// Every job belongs to a project.
+	if _, err := store.CreateProject(t.Context(), tickets.NewProject{Name: "Repo", Repo: "owner/repo"}); err != nil {
+		t.Fatal(err)
+	}
 
 	fac := &factory.Factory{
 		Presets: map[string]factory.Preset{

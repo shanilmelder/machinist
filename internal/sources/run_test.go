@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 func TestTitleIsTheFirstLineCutToFit(t *testing.T) {
@@ -79,6 +80,28 @@ func TestRunValidatesAndStoresHarnessAndModel(t *testing.T) {
 	}, "alice")
 	if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "harness must be one of") {
 		t.Fatalf("invalid harness err = %v, want ErrInvalidRequest", err)
+	}
+}
+
+func TestARunSaysWhetherItIsAFeatureOrABug(t *testing.T) {
+	intake, _ := newIntake(t)
+	intake.Presets = func(name string) (factory.Preset, bool) {
+		return factory.Preset{Name: name}, name == "default"
+	}
+	run := func(key, kind string) (tickets.Ticket, error) {
+		ticket, _, err := intake.Run(t.Context(), RunRequest{Key: key, Preset: "default", Vars: map[string]string{"repo": "owner/repo"}, Prompt: "Stop the login crash\nIt crashes on Safari.", Kind: kind}, "alice")
+		return ticket, err
+	}
+	bug, err := run("k-bug", "bug")
+	if err != nil || bug.Kind != tickets.KindBug || bug.Branch() != "bug-fix/stop-the-login-crash-"+bug.ID[2:8] {
+		t.Fatalf("bug = %+v (branch %q), err = %v", bug, bug.Branch(), err)
+	}
+	feature, err := run("k-feature", "")
+	if err != nil || feature.Kind != tickets.KindFeature || feature.Branch() != "feature/stop-the-login-crash-"+feature.ID[2:8] {
+		t.Fatalf("feature = %+v (branch %q), err = %v", feature, feature.Branch(), err)
+	}
+	if _, err := run("k-chore", "chore"); !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "is not feature or bug") {
+		t.Fatalf("unknown kind err = %v, want ErrInvalidRequest", err)
 	}
 }
 

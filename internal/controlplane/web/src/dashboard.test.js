@@ -536,13 +536,14 @@ test("Dashboard renders role-aware empty state for zero jobs, one-click reset fo
     await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
     assert.equal(document.querySelectorAll(".stat-tile").length, 0, `${role} sees no empty stat tiles`);
     assert.equal(document.querySelector('[role="tablist"]'), null);
-    assert.ok(document.querySelector('.dashboard-empty a[href="#/new"]'), `${role} sees New job CTA`);
+    assert.ok(document.querySelector('.dashboard-empty a[href="#/projects"]'), `${role} sees New job CTA`);
   }
 
   // 2. Brand-new workspace: viewer sees empty state without New job CTA.
   await act(async () => root.render(React.createElement(DashboardPage, { key: "ws-viewer", role: "viewer", onSignedOut: () => {} })));
   await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
-  assert.equal(document.querySelector('a[href="#/new"]'), null, "viewer must not see New job CTA");
+  const actions = [...document.querySelectorAll(".dashboard-empty .empty-panel-actions a")].map(link => `${link.textContent.trim()} ${link.getAttribute("href")}`);
+  assert.deepEqual(actions, ["View projects #/projects"], "viewer sees the projects, not New job");
 
   // 3. Filtered empty state (jobs exist older than 14 days) offers one-click Reset filters -> switches to 30 days and shows zero-PR steward copy.
   mode = "active";

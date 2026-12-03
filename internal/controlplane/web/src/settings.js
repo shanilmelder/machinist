@@ -3,7 +3,7 @@
 // settingsPages lists each page by its route and its name in the side nav.
 export const settingsPages = [
   ["overview", "Overview"],
-  ["projects", "Projects"],
+  ["repositories", "Repositories"],
   ["github", "GitHub"],
   ["linear", "Linear"],
   ["tokens", "Tokens"],
@@ -12,7 +12,7 @@ export const settingsPages = [
   ["account", "My Account"],
 ];
 
-const adminOnlySettings = new Set(["overview", "projects", "github", "linear", "tokens", "team"]);
+const adminOnlySettings = new Set(["overview", "repositories", "github", "linear", "tokens", "team"]);
 
 // visibleSettingsPages filters Settings tabs by RBAC role.
 export function visibleSettingsPages(role = "admin") {
@@ -30,7 +30,8 @@ export function defaultSettingsPage(role = "admin") {
 const checkLinks = {
   GitHub: ["#/settings/github", "Open GitHub settings"],
   "GitHub Issues": ["#/settings/github", "Open GitHub settings"],
-  Projects: ["#/settings/projects", "Open Projects settings"],
+  Repositories: ["#/settings/repositories", "Open Repositories settings"],
+  Projects: ["#/projects", "Open Projects"],
   Linear: ["#/settings/linear", "Open Linear settings"],
   Agents: ["#/settings/pipelines", "Open Agents settings"],
   Factory: ["#/settings/pipelines", "Open Pipelines and agents"],
@@ -149,14 +150,6 @@ export function githubLine(settings) {
   const count = githubWarnings(settings);
   if (!count) return how;
   return `${how} ${count} ${count === 1 ? "repository needs" : "repositories need"} a look.`;
-}
-
-// factoryUpdateLine says how many shipped factory files are out of date.
-export function factoryUpdateLine(updates = []) {
-  if (!updates.length) return "";
-  return updates.length === 1
-    ? "1 factory file is out of date."
-    : `${updates.length} factory files are out of date.`;
 }
 
 // stepKind classifies a pipeline step as a gate, a downstream trigger, a direct

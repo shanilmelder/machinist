@@ -55,7 +55,9 @@ You need Docker with Compose v2, a GitHub token for the bot (for your own testin
    docker compose exec control-plane machinist token create admin
    ```
 
-4. Open `http://127.0.0.1:7331`, paste the token, and select **New job**.
+4. Open `http://127.0.0.1:7331` and paste the token. Open **Projects**, select
+   **New project**, and pick your repository. Start a job from the **New job** form on the
+   project's page.
 
 The first `docker compose up` builds the image, which takes a few minutes. After you change
 Machinist's source, rebuild with `docker compose up -d --build`.
@@ -65,7 +67,8 @@ Machinist's source, rebuild with `docker compose up -d --build`.
 | Task | Command |
 | --- | --- |
 | Follow the logs | `docker compose logs -f` |
-| Apply changes to `config.yaml` or `factory/` | `docker compose exec control-plane machinist reload` |
+| Apply changes to `config.yaml` | `docker compose exec control-plane machinist reload` |
+| Edit pipelines, agents, scripts and prompts | Settings → Pipelines and agents in the web app; no command needed |
 | Apply changes to `runner.yaml` or `.env` | `docker compose up -d` |
 | Run any CLI command | `docker compose exec control-plane machinist <command>` |
 | Check the runner can reach a repository | `docker compose exec runner machinist runner check --repo owner/name` |
@@ -112,7 +115,7 @@ Set these in `.env` or the environment:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `MACHINIST_CONFIG_DIR` | `./machinist-config` | Host directory with `config.yaml`, `runner.yaml` and `factory/` |
+| `MACHINIST_CONFIG_DIR` | `./machinist-config` | Host directory with `config.yaml` and `runner.yaml` (and, before the first start only, a `factory/` folder to import) |
 | `MACHINIST_PORT` | `7331` | Host port for the web app |
 | `MACHINIST_BIND` | `127.0.0.1` | Host address the web app is published on; `0.0.0.0` [shares it with your network](#share-it-with-your-team) |
 | `GH_TOKEN` | | GitHub token for both services, unless the control plane has a [GitHub App](github-app.md) |

@@ -43,7 +43,7 @@ use `deploy/systemd/machinist-runner.service` so that a crashed runner's steps s
 ### What steps can use
 
 A step gets `PATH`, `LANG`, `TMPDIR`, the proxy and CA variables, `GH_TOKEN`, the variables
-Machinist sets (see [Factory files](factory.md#what-a-step-gets)) and the variables named in
+Machinist sets (see [Pipelines and agents](factory.md#what-a-step-gets)) and the variables named in
 `env`. Nothing else from the runner's environment reaches a step. The runner refuses to
 start when a variable in `env` is unset.
 
@@ -74,7 +74,7 @@ control_plane: http://10.0.0.5:7331
 labels: [macos, arm64, xcode-16]
 ```
 
-A pipeline (via `runs_on:` in `factory/pipelines/*.yaml`, or legacy `factory/presets/*.yaml`) or a job/automation request (via `runs_on` in the API or automation front matter) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
+A pipeline (via its runner labels, `runs_on`) or a job or automation (via `runs_on` in the API or the automation) can require one or more labels. A runner claims a job only when it advertises **every** label in the job's `runs_on` list. Jobs with no `runs_on` match any runner.
 
 The Runners page shows each runner's harnesses and label pills. When no online runner can run a pipeline,
 the Settings overview says which harness or label is missing. Queued jobs that wait for one are

@@ -2,6 +2,86 @@
 
 Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each new section.
 
+## Unreleased
+
+### Breaking changes
+
+- Every job belongs to a project. Jobs from the web app, the run API, `POST /api/v1/tickets`,
+  MCP `run_job`, automations, triggers, `on_merge`, GitHub Issues and Linear join the project
+  they name, or the project of their repository. A repository with no project starts no job
+  (`owner/repo has no project; create one for it first`). See [Projects](docs/projects.md)
+- Settings → Projects is now Settings → Repositories (`#/settings/repositories`; the old link
+  redirects). It lists connected repositories, as before
+- `/api/v1/projects` now means projects. Connect and remove repositories with
+  `POST /api/v1/repositories` (`{"repo": "owner/name"}`) and
+  `DELETE /api/v1/repositories/{owner}/{name}`. The old repository routes under
+  `/api/v1/projects` are gone. `GET /api/v1/setup` returns `repositories` instead of `projects`
+- Removing a repository that a project works on returns `409`. Delete the project first
+- Saving an automation in the web app or API needs a project for its repository
+- In the web app, jobs start and are listed only on a project's page. The Jobs page is gone:
+  `#/new` and `#/jobs` redirect to `#/projects`, and a job's page links back to its project
+- Pipelines, agents, scripts and shared prompts live in the control plane's database. The
+  factory folder (`server.factory`) is read once, on the first start, and never again: edit
+  them in Settings → Pipelines and agents or with the API. See
+  [Moving from a factory folder](docs/factory.md#moving-from-a-factory-folder)
+- Automations in `factory/automations/` become database automations on that first start. Files
+  added there later do nothing
+- The default pipeline is kept in the database. `server.default_pipeline` in `config.yaml` only
+  sets it on the first start
+- New jobs work on `feature/<title>-<id>`, or `bug-fix/<title>-<id>` for a bug fix, instead of
+  `machinist/<job id>`. Jobs made before keep their branch. Scripts and checks that match
+  `machinist/*` branches need the new prefixes
+- `machinist factory upgrade` is removed, with the "factory files out of date" warnings. A new
+  Machinist version no longer changes your pipelines, agents or scripts
+- `machinist reload` reloads `config.yaml` only. Pipeline changes take effect when you save them
+- `machinist init` no longer writes a `factory/` folder
+- `GET /api/v1/pipelines` no longer returns `updates`
+
+### Features
+
+- A job is a feature or a bug fix: a Type field on the New job form, `kind` in the run API and
+  MCP `run_job`, and a `bug` label on a Linear or GitHub issue. The job page shows its branch
+- The default pipeline checks out with `scripts/checkout-worktree.sh`: a git worktree of a copy
+  of the repository the local runner keeps in `$MACHINIST_CACHE_DIR`, so a job fetches only what
+  changed instead of cloning. Sandboxed runners fall back to `checkout.sh`
+- `scripts/merge.sh` runs the default pipeline's merge step
+- Edit pipelines in the web app. Settings → Pipelines and agents (admins) can create, edit,
+  duplicate, delete and make a pipeline the default. The pipeline editor sets the name,
+  description, base pipeline, timeout, harness, model, runner labels, inputs, merge triggers and
+  steps (agent, shell, gate or trigger), which you reorder by dragging. It checks the pipeline
+  before saving, and the control plane refuses one a job could not run
+- Create, edit and delete agents, scripts and shared prompts in the web app
+- Renaming a pipeline updates the default pipeline, automations and the pipelines that extend or
+  start it. Renaming an agent updates the steps that run it. Deleting anything still in use is
+  refused with what uses it
+- Saving a pipeline takes effect for the next job. Jobs already running keep their steps.
+  Control planes that share a PostgreSQL database pick up each other's changes within about 5
+  seconds
+- Add `POST /api/v1/pipelines`, `PUT` and `DELETE /api/v1/pipelines/{name}`,
+  `PUT /api/v1/settings/default-pipeline`, `POST /api/v1/agents`, `PUT` and
+  `DELETE /api/v1/agents/{name}`, and `GET`, `POST`, `PUT` and `DELETE /api/v1/factory-files`.
+  `GET /api/v1/pipelines` gives admins each pipeline's `definition`. Edits carry a `version` and a
+  stale one gets `409`. See [Run API](docs/run-api.md#pipelines-agents-scripts-and-prompts)
+- Audit pipeline, agent, script and prompt changes (`pipeline.*`, `agent.*`, `factory_file.*`)
+- Store the factory in the `factory_items` and `factory_state` tables (PostgreSQL migration v13)
+- Add projects: a name, one connected repository and an optional description. Create, edit and
+  delete them in the web app (**Projects** in the side nav, and on the Dashboard) or with
+  `/api/v1/projects`. A project's page has a **New job** form and the project's jobs
+- Add `project` to `POST /machinist/run`, `POST /api/v1/tickets` and MCP `run_job`. `repo` is
+  optional when `project` is given. Jobs return their project, and `GET /api/v1/tickets?project=<id>`
+  filters by it
+- Show each job's project on job lists and job pages
+- Add a required **Projects** setup check
+- On upgrade, make one project for each repository that already has jobs or automations, and
+  put its jobs in it. The `projects` table of connected repositories is renamed `repositories`
+  (PostgreSQL migration v12)
+
+### Fixes
+
+- Jobs work on an empty repository: the factory's checkout step pushes an empty `Initial` commit to
+  its default branch first (or uses another job's, if one got there first), instead of the publish
+  step failing on a missing `origin/HEAD`
+
 ## v0.5.0 (2026-11-22)
 
 ### Features

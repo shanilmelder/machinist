@@ -83,11 +83,12 @@ export function initialInputValues(pipeline, saved = null) {
   return values;
 }
 
-// runRequest is the body of POST /machinist/run for what the form holds.
-export function runRequest({ key, pipeline, preset, repo, baseBranch = "", base_branch = "", prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "" }) {
+// runRequest is the body of POST /machinist/run for what the form holds. A job
+// started in a project names the project; the server knows its repository.
+export function runRequest({ key, project = "", pipeline, preset, repo = "", baseBranch = "", base_branch = "", prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "", kind = "" }) {
   const selectedPipeline = pipeline ?? preset;
   const declaredInputs = declared ?? legacyDeclared;
-  const vars = { repo };
+  const vars = repo ? { repo } : {};
   if (Array.isArray(declaredInputs) && declaredInputs.length > 0) {
     for (const item of declaredInputs) {
       const hasValue = inputs && Object.prototype.hasOwnProperty.call(inputs, item.name);
@@ -99,12 +100,14 @@ export function runRequest({ key, pipeline, preset, repo, baseBranch = "", base_
     }
   }
   const body = { key, pipeline: selectedPipeline, vars, prompt: prompt.trim() };
+  if (project) body.project = project;
   const trimmedBaseBranch = String(baseBranch || base_branch || "").trim();
   const trimmedHarness = String(harness ?? "").trim();
   const trimmedModel = String(model ?? "").trim();
   if (trimmedBaseBranch) body.base_branch = trimmedBaseBranch;
   if (trimmedHarness) body.harness = trimmedHarness;
   if (trimmedModel) body.model = trimmedModel;
+  if (kind === "bug") body.kind = "bug";
   return body;
 }
 
@@ -142,4 +145,32 @@ export function titleOf(prompt, limit = 80) {
   const line = prompt.trim().split("\n")[0].trim();
   const characters = Array.from(line);
   return characters.length <= limit ? line : `${characters.slice(0, limit - 1).join("").trim()}…`;
+}
+
+// jobKinds are what a job can be. The kind names its branch.
+export const jobKinds = [
+  ["feature", "Feature"],
+  ["bug", "Bug fix"],
+];
+
+// branchSlug matches the control plane's: lower case letters, digits and
+// single dashes, cut at a word to at most 48 characters.
+export function branchSlug(title = "") {
+  const words = String(title).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  let slug = words.join("-");
+  if (slug.length > 48) {
+    slug = slug.slice(0, 48);
+    const cut = slug.lastIndexOf("-");
+    if (cut > 24) slug = slug.slice(0, cut);
+    slug = slug.replace(/-+$/, "");
+  }
+  return slug;
+}
+
+// branchPreview is the branch a new job will work on, but for the end of its
+// ID, which the control plane picks.
+export function branchPreview(kind, title) {
+  const prefix = kind === "bug" ? "bug-fix/" : "feature/";
+  const slug = branchSlug(title);
+  return `${prefix}${slug ? `${slug}-` : ""}<id>`;
 }

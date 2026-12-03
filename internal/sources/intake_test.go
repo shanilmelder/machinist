@@ -19,7 +19,21 @@ func newIntake(t *testing.T) (*Intake, *fakegh.GitHub) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	giveProject(t, store, "owner/repo")
 	return &Intake{Client: ghclient.New(), Store: store, DefaultPreset: "default", Repositories: []string{"owner/repo"}}, github
+}
+
+// giveProject makes a project for repo, since every job belongs to one.
+func giveProject(t *testing.T, store *tickets.Store, repo string) tickets.Project {
+	t.Helper()
+	if project, err := store.ProjectForRepo(t.Context(), repo); err == nil {
+		return project
+	}
+	project, err := store.CreateProject(t.Context(), tickets.NewProject{Name: repo, Repo: repo, CreatedBy: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
 }
 
 func TestAssignFromTextHasNoIssue(t *testing.T) {
@@ -130,16 +144,21 @@ func TestAssignAcceptsARepositoryAddedInTheApp(t *testing.T) {
 	if _, _, err := intake.Assign(ctx, request, "alice"); !errors.Is(err, ErrInvalidRequest) {
 		t.Fatalf("before adding, err = %v", err)
 	}
-	if err := intake.Store.AddProject(ctx, "owner/added", "alice"); err != nil {
+	if err := intake.Store.AddRepository(ctx, "owner/added", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	// Connected, it still needs a project before it takes jobs.
+	if _, _, err := intake.Assign(ctx, request, "alice"); err == nil || !strings.Contains(err.Error(), "owner/added has no project") {
+		t.Fatalf("without a project, err = %v", err)
+	}
+	giveProject(t, intake.Store, "owner/added")
 	if connected, err := intake.Connected(ctx); err != nil || strings.Join(connected, ",") != "owner/repo,owner/added" {
 		t.Fatalf("connected = %v, err = %v", connected, err)
 	}
 	if ticket, created, err := intake.Assign(ctx, request, "alice"); err != nil || !created || ticket.Repo != "owner/added" {
 		t.Fatalf("ticket = %+v, created = %v, err = %v", ticket, created, err)
 	}
-	if _, err := intake.Store.RemoveProject(ctx, "owner/added"); err != nil {
+	if _, err := intake.Store.RemoveRepository(ctx, "owner/added"); err != nil {
 		t.Fatal(err)
 	}
 	request.RequestID = "r2"

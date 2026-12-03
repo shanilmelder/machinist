@@ -106,7 +106,7 @@ function AutomationsEmpty({ canRun, onNew }) {
       <h2 id="automations-empty-title" className="chart-title">No automations yet</h2>
     </div>
     <p className="page-note">
-      Save reusable agent prompts with a repository, pipeline, optional harness/model, and optional cron schedule — then run them on demand or on a schedule. Every run appears in <a href="#/jobs">Jobs</a>.
+      Save reusable agent prompts with a project, pipeline, optional harness/model, and optional cron schedule — then run them on demand or on a schedule. Every run appears in its <a href="#/projects">project</a>.
     </p>
     {canRun && <div className="automations-empty-actions">
       <Button type="button" onClick={onNew}>
@@ -154,6 +154,14 @@ function AutomationsSkeleton() {
   </div>;
 }
 
+// projectOption labels a repository by the project that works on it. A
+// repository with no project is shown as it is; the server refuses to start
+// jobs there until it has one.
+function projectOption(repo, options) {
+  const name = options?.projectNames?.get(String(repo).toLowerCase());
+  return name ? `${name} · ${repo}` : `${repo} (no project)`;
+}
+
 function useEditorOptions(onSignedOut) {
   const [options, setOptions] = useState(null);
   const [loadError, setLoadError] = useState("");
@@ -166,13 +174,17 @@ function useEditorOptions(onSignedOut) {
   const load = useCallback(async () => {
     const seq = ++seqRef.current;
     try {
-      const [repos, pipelinesRes] = await Promise.all([api("/api/v1/repositories"), api("/api/v1/pipelines")]);
+      const [projectsRes, pipelinesRes] = await Promise.all([api("/api/v1/projects"), api("/api/v1/pipelines")]);
       if (!mountedRef.current || seq !== seqRef.current) return;
       const pipelines = Array.isArray(pipelinesRes?.pipelines)
         ? pipelinesRes.pipelines
         : Array.isArray(pipelinesRes?.presets) ? pipelinesRes.presets : [];
+      // An automation's jobs belong to the project of its repository, so it is
+      // given a project and saved with that project's repository.
+      const projects = Array.isArray(projectsRes?.projects) ? projectsRes.projects : [];
       setOptions({
-        repositories: Array.isArray(repos?.repositories) ? repos.repositories : [],
+        repositories: projects.map(project => project.repo),
+        projectNames: new Map(projects.map(project => [project.repo.toLowerCase(), project.name])),
         pipelines,
         defaultPipeline: pipelinesRes?.default || "",
       });
@@ -327,11 +339,11 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
         </div>}
         <div className="automation-fields-row">
           <div>
-            <label className="field-label" htmlFor="automation-edit-repo">Repository</label>
+            <label className="field-label" htmlFor="automation-edit-repo">Project</label>
             {optionsLoading && !repoOptions.length
               ? <span className="skeleton skeleton-control" aria-hidden="true" />
               : <Select id="automation-edit-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
-                {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
+                {repoOptions.map(item => <option key={item} value={item}>{projectOption(item, options)}</option>)}
               </Select>}
           </div>
           <div>
@@ -345,7 +357,7 @@ function AutomationEditorDialog({ automation, onlineHarnesses, onClose, onSaved,
         </div>
         {optionsLoading && <p className="field-status" role="status" aria-busy="true">
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
-          Loading repositories and pipelines
+          Loading projects and pipelines
         </p>}
         <div>
           <label className="field-label" htmlFor="automation-edit-base-branch">Base branch <span className="field-optional">(optional)</span></label>
@@ -572,11 +584,11 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
         </p>}
         <div className="automation-fields-row">
           <div>
-            <label className="field-label" htmlFor="automation-run-repo">Repository</label>
+            <label className="field-label" htmlFor="automation-run-repo">Project</label>
             {optionsLoading && !repoOptions.length
               ? <span className="skeleton skeleton-control" aria-hidden="true" />
               : <Select id="automation-run-repo" value={repo} onChange={setRepo} disabled={pending || !repoOptions.length}>
-                {repoOptions.map(item => <option key={item} value={item}>{item}</option>)}
+                {repoOptions.map(item => <option key={item} value={item}>{projectOption(item, options)}</option>)}
               </Select>}
           </div>
           <div>
@@ -590,7 +602,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
         </div>
         {optionsLoading && <p className="field-status" role="status" aria-busy="true">
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
-          Loading repositories and pipelines
+          Loading projects and pipelines
         </p>}
         <div>
           <label className="field-label" htmlFor="automation-run-base-branch">Base branch <span className="field-optional">(optional)</span></label>

@@ -26,19 +26,24 @@ type job struct {
 	// Key is the key the job was started with. A job from another source shows
 	// that source's key.
 	Key string `json:"key"`
+	// Project is the ID of the project the job belongs to.
+	Project string `json:"project"`
 	// Source is where the job came from: web, api, schedule, or a tracker
 	// such as linear. SourceURL links to the original issue or message.
-	Source     string            `json:"source"`
-	SourceURL  string            `json:"source_url,omitempty"`
-	Pipeline   string            `json:"pipeline"`
-	Preset     string            `json:"preset"`
-	BaseBranch string            `json:"base_branch,omitempty"`
-	Harness    string            `json:"harness,omitempty"`
-	Model      string            `json:"model,omitempty"`
-	Vars       map[string]string `json:"vars"`
-	RunsOn     []string          `json:"runs_on,omitempty"`
-	Title      string            `json:"title"`
-	State      string            `json:"state"`
+	Source     string `json:"source"`
+	SourceURL  string `json:"source_url,omitempty"`
+	Pipeline   string `json:"pipeline"`
+	Preset     string `json:"preset"`
+	BaseBranch string `json:"base_branch,omitempty"`
+	// Kind is feature or bug, and Branch the branch the job works on.
+	Kind    string            `json:"kind,omitempty"`
+	Branch  string            `json:"branch"`
+	Harness string            `json:"harness,omitempty"`
+	Model   string            `json:"model,omitempty"`
+	Vars    map[string]string `json:"vars"`
+	RunsOn  []string          `json:"runs_on,omitempty"`
+	Title   string            `json:"title"`
+	State   string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
 	Gate     *tickets.Gate  `json:"gate,omitempty"`
@@ -102,12 +107,15 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 	vars["repo"] = ticket.Repo
 	view := job{
 		ID:                ticket.ID,
+		Project:           ticket.ProjectID,
 		Key:               key,
 		Source:            ticket.Origin,
 		SourceURL:         ticket.SourceURL,
 		Pipeline:          ticket.Agent,
 		Preset:            ticket.Agent,
 		BaseBranch:        ticket.BaseBranch,
+		Kind:              ticket.Kind,
+		Branch:            ticket.Branch(),
 		Harness:           ticket.Harness,
 		Model:             ticket.Model,
 		Vars:              vars,

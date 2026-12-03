@@ -64,7 +64,7 @@ func TestSetupListsWhatIsMissingUntilEveryRequiredCheckPasses(t *testing.T) {
 	f := newFixture(t)
 	f.server.app = fakeApp{installed: map[string]bool{"owner/repo": true}}
 	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	if setup.Ready || !check(setup, "GitHub").OK || check(setup, "Runner").OK || check(setup, "Projects").OK || check(setup, "Linear").Required {
+	if setup.Ready || !check(setup, "GitHub").OK || check(setup, "Runner").OK || check(setup, "Repositories").OK || check(setup, "Projects").OK || check(setup, "Linear").Required {
 		t.Fatalf("setup = %+v", setup)
 	}
 	if setup.InstallURL != "https://github.com/apps/machinistagent/installations/new" || !strings.Contains(check(setup, "GitHub").Detail, "machinistagent[bot]") {
@@ -73,27 +73,41 @@ func TestSetupListsWhatIsMissingUntilEveryRequiredCheckPasses(t *testing.T) {
 	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
 		t.Fatal(err)
 	}
-	if status, setup := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "https://github.com/owner/repo/"}); status != http.StatusOK || !setup.Ready || len(setup.Projects) != 1 || setup.Projects[0] != (ProjectView{Repo: "owner/repo", Source: "app", AddedBy: "runner-1"}) {
+	if status, setup := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "https://github.com/owner/repo/"}); status != http.StatusOK || setup.Ready || !check(setup, "Repositories").OK || check(setup, "Projects").OK || len(setup.Repositories) != 1 || setup.Repositories[0] != (RepositoryView{Repo: "owner/repo", Source: "app", AddedBy: "runner-1"}) {
 		t.Fatalf("status = %d, setup = %+v", status, setup)
 	}
 	if _, body := f.call(t, http.MethodGet, "/api/v1/repositories", f.token, nil); !strings.Contains(string(body), "owner/repo") {
 		t.Fatalf("repositories = %s", body)
 	}
-	if status, setup := f.setup(t, http.MethodDelete, "/api/v1/projects/owner/repo", nil); status != http.StatusOK || setup.Ready || len(setup.Projects) != 0 {
+	// Every job belongs to a project, so setup is ready once there is one.
+	if response, body := f.call(t, http.MethodPost, "/api/v1/projects", f.token, map[string]string{"name": "Web", "repo": "owner/repo"}); response.StatusCode != http.StatusCreated {
+		t.Fatalf("create project: status = %d, body = %s", response.StatusCode, body)
+	}
+	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !setup.Ready || check(setup, "Projects").Detail != "1 project." {
+		t.Fatalf("setup = %+v", setup)
+	}
+	// A repository with a project stays connected until the project goes.
+	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/repo", nil); status != http.StatusConflict {
+		t.Fatalf("removing a repository with a project: status = %d", status)
+	}
+	if response, body := f.call(t, http.MethodDelete, "/api/v1/projects/web", f.token, nil); response.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete project: status = %d, body = %s", response.StatusCode, body)
+	}
+	if status, setup := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/repo", nil); status != http.StatusOK || setup.Ready || len(setup.Repositories) != 0 {
 		t.Fatalf("status = %d, setup = %+v", status, setup)
 	}
 }
 
-func TestAddingAProjectNeedsARealNameAndTheAppInstalled(t *testing.T) {
+func TestConnectingARepositoryNeedsARealNameAndTheAppInstalled(t *testing.T) {
 	f := newFixture(t)
 	f.server.app = fakeApp{}
 	for _, repo := range []string{"not a repo", "owner/", "owner/missing"} {
-		if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": repo}); status != http.StatusBadRequest {
+		if status, _ := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": repo}); status != http.StatusBadRequest {
 			t.Fatalf("%q: status = %d", repo, status)
 		}
 	}
-	if projects, _ := f.store.Projects(t.Context()); len(projects) != 0 {
-		t.Fatalf("projects = %+v", projects)
+	if repositories, _ := f.store.Repositories(t.Context()); len(repositories) != 0 {
+		t.Fatalf("repositories = %+v", repositories)
 	}
 }
 
@@ -102,14 +116,14 @@ func TestSetupFlagsConfigReposTheAppCannotReach(t *testing.T) {
 	f.connect(t)
 	f.server.app = fakeApp{}
 	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	projects := check(setup, "Projects")
-	if projects.OK || setup.Projects[0].Source != "config" || !strings.Contains(setup.Projects[0].Problem, "not installed") || projects.Link != setup.InstallURL {
+	repositories := check(setup, "Repositories")
+	if repositories.OK || setup.Repositories[0].Source != "config" || !strings.Contains(setup.Repositories[0].Problem, "not installed") || repositories.Link != setup.InstallURL {
 		t.Fatalf("setup = %+v", setup)
 	}
-	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/projects/owner/repo", nil); status != http.StatusConflict {
+	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/repo", nil); status != http.StatusConflict {
 		t.Fatalf("removing a config repo: status = %d", status)
 	}
-	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/projects/owner/other", nil); status != http.StatusNotFound {
+	if status, _ := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/other", nil); status != http.StatusNotFound {
 		t.Fatalf("removing an unknown repo: status = %d", status)
 	}
 }
@@ -232,58 +246,6 @@ func TestSetupFlagsAPresetNoOnlineRunnerCanRun(t *testing.T) {
 	}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "Agents").OK {
 		t.Fatalf("agents = %+v", check(setup, "Agents"))
-	}
-}
-
-func TestSetupAndPresetsReportOutdatedFactoryFiles(t *testing.T) {
-	t.Setenv("GH_TOKEN", "ghp_testtoken")
-	f := newFixture(t)
-	f.connect(t)
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
-		t.Fatal(err)
-	}
-	// Up-to-date factory reports no Factory check and no updates.
-	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	if !setup.Ready || check(setup, "Factory").Name != "" || len(setup.FactoryUpdates) != 0 {
-		t.Fatalf("setup = %+v", setup)
-	}
-	_, presetsRaw := f.call(t, http.MethodGet, "/api/v1/presets", f.token, nil)
-	if strings.Contains(string(presetsRaw), "updates") {
-		t.Fatalf("unexpected updates in presets: %s", presetsRaw)
-	}
-
-	// Outdated, edited and missing files warn without marking setup unready.
-	f.server.factory.Updates = []factory.FileUpdate{
-		{Path: "agents/publish.md", Status: factory.FileEdited},
-		{Path: "scripts/publish.sh", Status: factory.FileOutdated},
-		{Path: "scripts/revise.sh", Status: factory.FileMissing},
-	}
-	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	factoryCheck := check(setup, "Factory")
-	if !setup.Ready || factoryCheck.OK || factoryCheck.Required || !factoryCheck.Warning {
-		t.Fatalf("setup = %+v, factoryCheck = %+v", setup, factoryCheck)
-	}
-	for _, want := range []string{"3 factory files are out of date", "agents/publish.md (edited)", "scripts/publish.sh", "scripts/revise.sh (missing)"} {
-		if !strings.Contains(factoryCheck.Detail, want) {
-			t.Fatalf("detail = %q, want %q", factoryCheck.Detail, want)
-		}
-	}
-	if !strings.Contains(factoryCheck.Fix, "machinist factory upgrade") || !strings.Contains(factoryCheck.Fix, "machinist reload") || strings.Contains(factoryCheck.Fix, "restart") {
-		t.Fatalf("fix = %q", factoryCheck.Fix)
-	}
-	if len(setup.FactoryUpdates) != 3 {
-		t.Fatalf("factory_updates = %+v", setup.FactoryUpdates)
-	}
-
-	_, presetsRaw = f.call(t, http.MethodGet, "/api/v1/presets", f.token, nil)
-	var presetsBody struct {
-		Updates []factory.FileUpdate `json:"updates"`
-	}
-	if err := json.Unmarshal(presetsRaw, &presetsBody); err != nil {
-		t.Fatal(err)
-	}
-	if len(presetsBody.Updates) != 3 || presetsBody.Updates[0].Path != "agents/publish.md" || presetsBody.Updates[1].Path != "scripts/publish.sh" || presetsBody.Updates[2].Path != "scripts/revise.sh" {
-		t.Fatalf("presets updates = %+v", presetsBody.Updates)
 	}
 }
 
@@ -469,17 +431,17 @@ func TestSetupChecksInstallationsInParallel(t *testing.T) {
 	if !allConcurrent() {
 		t.Fatal("app.Installed was not called concurrently across projects")
 	}
-	if len(setup.Projects) != 3 {
-		t.Fatalf("projects = %+v", setup.Projects)
+	if len(setup.Repositories) != 3 {
+		t.Fatalf("projects = %+v", setup.Repositories)
 	}
-	if setup.Projects[0].Repo != "owner/one" || setup.Projects[0].Problem != "" {
-		t.Fatalf("project 0 = %+v", setup.Projects[0])
+	if setup.Repositories[0].Repo != "owner/one" || setup.Repositories[0].Problem != "" {
+		t.Fatalf("project 0 = %+v", setup.Repositories[0])
 	}
-	if setup.Projects[1].Repo != "owner/two" || !strings.Contains(setup.Projects[1].Problem, "not installed") {
-		t.Fatalf("project 1 = %+v", setup.Projects[1])
+	if setup.Repositories[1].Repo != "owner/two" || !strings.Contains(setup.Repositories[1].Problem, "not installed") {
+		t.Fatalf("project 1 = %+v", setup.Repositories[1])
 	}
-	if setup.Projects[2].Repo != "owner/three" || setup.Projects[2].Problem != "" {
-		t.Fatalf("project 2 = %+v", setup.Projects[2])
+	if setup.Repositories[2].Repo != "owner/three" || setup.Repositories[2].Problem != "" {
+		t.Fatalf("project 2 = %+v", setup.Repositories[2])
 	}
 }
 
@@ -493,7 +455,7 @@ func TestSetupCachesIdentityAndInstallationsUntilTTLAndRefresh(t *testing.T) {
 
 	// First request populates cache for identity and installed repos, but does not cache errors.
 	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	if !check(setup, "GitHub").OK || setup.Projects[0].Problem != "" || setup.Projects[1].Problem == "" {
+	if !check(setup, "GitHub").OK || setup.Repositories[0].Problem != "" || setup.Repositories[1].Problem == "" {
 		t.Fatalf("setup = %+v", setup)
 	}
 	idCalls, repoCalls := app.counts()
@@ -504,7 +466,7 @@ func TestSetupCachesIdentityAndInstallationsUntilTTLAndRefresh(t *testing.T) {
 	// Within TTL: cached identity and positive installation hit cache; failing repo is retried.
 	clock.Advance(githubCacheTTL / 2)
 	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	if setup.Projects[0].Problem != "" || setup.Projects[1].Problem == "" {
+	if setup.Repositories[0].Problem != "" || setup.Repositories[1].Problem == "" {
 		t.Fatalf("within TTL setup = %+v", setup)
 	}
 	idCalls, repoCalls = app.counts()
@@ -515,8 +477,8 @@ func TestSetupCachesIdentityAndInstallationsUntilTTLAndRefresh(t *testing.T) {
 	// Installing the app on the previously missing repo shows up immediately without waiting for TTL.
 	app.setInstalled("owner/missing", true)
 	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
-	if setup.Projects[1].Problem != "" {
-		t.Fatalf("expected immediate recovery: %+v", setup.Projects[1])
+	if setup.Repositories[1].Problem != "" {
+		t.Fatalf("expected immediate recovery: %+v", setup.Repositories[1])
 	}
 	idCalls, repoCalls = app.counts()
 	if idCalls != 1 || repoCalls["owner/ok"] != 1 || repoCalls["owner/missing"] != 3 {
@@ -574,7 +536,7 @@ func TestProjectAddAndRemoveInvalidateGitHubCache(t *testing.T) {
 	}
 
 	// Adding owner/temp checks it live and keeps owner/keep cached.
-	if status, setup := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "owner/temp"}); status != http.StatusOK || len(setup.Projects) != 2 {
+	if status, setup := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "owner/temp"}); status != http.StatusOK || len(setup.Repositories) != 2 {
 		t.Fatalf("add status = %d, setup = %+v", status, setup)
 	}
 	_, repoCalls = app.counts()
@@ -583,7 +545,7 @@ func TestProjectAddAndRemoveInvalidateGitHubCache(t *testing.T) {
 	}
 
 	// Removing owner/temp invalidates its cached entry immediately.
-	if status, setup := f.setup(t, http.MethodDelete, "/api/v1/projects/owner/temp", nil); status != http.StatusOK || len(setup.Projects) != 1 {
+	if status, setup := f.setup(t, http.MethodDelete, "/api/v1/repositories/owner/temp", nil); status != http.StatusOK || len(setup.Repositories) != 1 {
 		t.Fatalf("remove status = %d, setup = %+v", status, setup)
 	}
 	_, repoCalls = app.counts()
@@ -593,7 +555,7 @@ func TestProjectAddAndRemoveInvalidateGitHubCache(t *testing.T) {
 
 	// If owner/temp is no longer installed, re-adding it within TTL must fail immediately.
 	app.setInstalled("owner/temp", false)
-	if status, _ := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "owner/temp"}); status != http.StatusBadRequest {
+	if status, _ := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "owner/temp"}); status != http.StatusBadRequest {
 		t.Fatalf("re-add uninstalled repo status = %d, want 400", status)
 	}
 	_, repoCalls = app.counts()
@@ -603,7 +565,7 @@ func TestProjectAddAndRemoveInvalidateGitHubCache(t *testing.T) {
 
 	// Re-installing and re-adding succeeds and caches the fresh result.
 	app.setInstalled("owner/temp", true)
-	if status, setup := f.setup(t, http.MethodPost, "/api/v1/projects", map[string]string{"repo": "owner/temp"}); status != http.StatusOK || len(setup.Projects) != 2 {
+	if status, setup := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "owner/temp"}); status != http.StatusOK || len(setup.Repositories) != 2 {
 		t.Fatalf("re-add status = %d, setup = %+v", status, setup)
 	}
 	_, _ = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
@@ -632,8 +594,8 @@ func TestSetupAndSettingsCacheRaceFree(t *testing.T) {
 				case 2:
 					f.call(t, http.MethodGet, "/api/v1/settings/github", f.token, nil)
 				case 3:
-					f.call(t, http.MethodPost, "/api/v1/projects", f.token, map[string]string{"repo": "owner/extra"})
-					f.call(t, http.MethodDelete, "/api/v1/projects/owner/extra", f.token, nil)
+					f.call(t, http.MethodPost, "/api/v1/repositories", f.token, map[string]string{"repo": "owner/extra"})
+					f.call(t, http.MethodDelete, "/api/v1/repositories/owner/extra", f.token, nil)
 				}
 			}
 		})

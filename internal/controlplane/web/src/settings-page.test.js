@@ -6,7 +6,7 @@ import { createServer } from "vite";
 
 const check = (name, ok, required = true) => ({ name, ok, required, detail: `${name} detail`, fix: ok ? "" : `Fix ${name}` });
 
-test("Settings: a new install opens on the overview, each page has a route, and projects and tokens change", { timeout: 30000 }, async context => {
+test("Settings: a new install opens on the overview, each page has a route, and repositories and tokens change", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/" });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
@@ -17,7 +17,6 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   let runner = false;
   let linear = false;
   let signedIn = true;
-  let factoryUpdates = [];
   const added = [];
   const created = [];
   const regenerated = [];
@@ -32,20 +31,11 @@ test("Settings: a new install opens on the overview, each page has a route, and 
     checks: [
       check("GitHub", true),
       check("Runner", runner),
-      check("Projects", projects.length > 0),
+      check("Repositories", projects.length > 0),
       check("Linear", false, false),
-      ...(factoryUpdates.length ? [{
-        name: "Factory",
-        ok: false,
-        required: false,
-        warning: true,
-        detail: `${factoryUpdates.length} factory files are out of date: ${factoryUpdates.map(file => file.path).join(", ")}.`,
-        fix: "Run machinist factory upgrade, then machinist reload.",
-      }] : []),
     ],
-    projects,
+    repositories: projects,
     install_url: "https://github.com/apps/machinistagent/installations/new",
-    ...(factoryUpdates.length ? { factory_updates: factoryUpdates } : {}),
   });
   const now = new Date().toISOString();
   let tokens = [
@@ -58,16 +48,16 @@ test("Settings: a new install opens on the overview, each page has a route, and 
     if (url === "/api/v1/auth/status") return reply(200, { authenticated: signedIn, methods: [], token_signin_enabled: true });
     if (!signedIn) return reply(401, { error: "a token is required" });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
-    if (url === "/api/v1/repositories") return reply(200, { repositories: [], name: "alice" });
+    if (url === "/api/v1/repositories" && !options.method) return reply(200, { repositories: [], name: "alice" });
     if (url === "/api/v1/setup") return reply(200, setup());
-    if (url === "/api/v1/projects" && options.method === "POST") {
+    if (url === "/api/v1/repositories" && options.method === "POST") {
       const { repo } = JSON.parse(options.body);
       added.push(repo);
       if (repo === "owner/missing") return reply(400, { error: "the GitHub App is not installed on owner/missing" });
       projects = [{ repo, source: "app", added_by: "alice" }];
       return reply(200, setup());
     }
-    if (url === "/api/v1/projects/owner/web" && options.method === "DELETE") { projects = []; return reply(200, setup()); }
+    if (url === "/api/v1/repositories/owner/web" && options.method === "DELETE") { projects = []; return reply(200, setup()); }
     if (url === "/api/v1/settings/github") return reply(200, {
       handle: "machinist-bot", auto_merge: true, app: { id: 42, name: "machinistagent[bot]", install_url: "https://github.com/apps/machinistagent/installations/new" },
       repositories: [
@@ -136,7 +126,6 @@ test("Settings: a new install opens on the overview, each page has a route, and 
           ],
         },
       ],
-      ...(factoryUpdates.length ? { updates: factoryUpdates } : {}),
     });
     if (url === "/api/v1/agents") return reply(200, {
       agents: [
@@ -192,6 +181,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
     });
     if (url === "/api/v1/tickets") return reply(200, { tickets: [] });
     if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+    if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
     return reply(404, { error: `no route ${url}` });
   };
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
@@ -223,42 +213,42 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   await eventually(() => assert.equal(heading(), "Overview"));
   assert.equal(marked(), "Overview");
   assert.equal(document.querySelector('nav[aria-label="Primary"] a[aria-current="page"]').textContent, "Settings");
-  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(link => link.getAttribute("href")), ["#/settings/overview", "#/settings/projects", "#/settings/github", "#/settings/linear", "#/settings/tokens", "#/settings/team", "#/settings/pipelines", "#/settings/account"]);
+  assert.deepEqual([...document.querySelectorAll(".settings-nav a")].map(link => link.getAttribute("href")), ["#/settings/overview", "#/settings/repositories", "#/settings/github", "#/settings/linear", "#/settings/tokens", "#/settings/team", "#/settings/pipelines", "#/settings/account"]);
   await eventually(() => assert.match(document.querySelector(".page-sub").textContent, /1 of 3 required steps/));
   assert.ok(document.querySelector('[aria-label="Settings need attention"]'));
-  assert.ok(document.querySelector('a[aria-label="Open Projects settings"][href="#/settings/projects"]'));
+  assert.ok(document.querySelector('a[aria-label="Open Repositories settings"][href="#/settings/repositories"]'));
   assert.ok(document.querySelector('a[aria-label="Open Runners"][href="#/runners"]'), "the runner check links to the runners page");
 
   // A runner started elsewhere shows up when the window comes back into focus.
   runner = true;
   await act(async () => window.dispatchEvent(new window.Event("focus")));
   await eventually(() => assert.match(document.querySelector(".page-sub").textContent, /2 of 3 required steps/));
-  assert.match(document.querySelector(".setup-checks").textContent, /Fix Projects/);
+  assert.match(document.querySelector(".setup-checks").textContent, /Fix Repositories/);
 
   // The old setup page redirects to the overview.
-  await go("#/jobs");
-  await eventually(() => assert.equal(heading(), "Jobs"));
+  await go("#/runners");
+  await eventually(() => assert.equal(heading(), "Runners"));
   await go("#/setup");
   await eventually(() => assert.equal(window.location.hash, "#/settings/overview"));
   await eventually(() => assert.equal(heading(), "Overview"));
 
   // Projects: add and remove.
-  await go("#/settings/projects");
-  await eventually(() => assert.equal(heading(), "Projects"));
-  assert.equal(marked(), "Projects");
-  await eventually(() => assert.ok(document.querySelector("#project-repo")));
-  await type("#project-repo", "not a repo");
-  assert.equal(document.querySelector(".project-add button").disabled, true);
-  await type("#project-repo", "owner/missing");
-  await act(async () => document.querySelector(".project-add button").click());
+  await go("#/settings/repositories");
+  await eventually(() => assert.equal(heading(), "Repositories"));
+  assert.equal(marked(), "Repositories");
+  await eventually(() => assert.ok(document.querySelector("#repository-repo")));
+  await type("#repository-repo", "not a repo");
+  assert.equal(document.querySelector(".repository-add button").disabled, true);
+  await type("#repository-repo", "owner/missing");
+  await act(async () => document.querySelector(".repository-add button").click());
   await eventually(() => assert.match(document.querySelector('[role="alert"]').textContent, /not installed on owner\/missing/));
-  await type("#project-repo", "https://github.com/owner/web");
-  await act(async () => document.querySelector(".project-add button").click());
-  await eventually(() => assert.match(document.querySelector(".project-row")?.textContent || "", /owner\/webAdded by alice/));
+  await type("#repository-repo", "https://github.com/owner/web");
+  await act(async () => document.querySelector(".repository-add button").click());
+  await eventually(() => assert.match(document.querySelector(".repository-row")?.textContent || "", /owner\/webAdded by alice/));
   assert.deepEqual(added, ["owner/missing", "owner/web"]);
   assert.equal(document.querySelector('[aria-label="Settings need attention"]'), null);
   await act(async () => document.querySelector('[aria-label="Remove owner/web"]').click());
-  await eventually(() => assert.match(document.querySelector(".empty").textContent, /No projects yet/));
+  await eventually(() => assert.match(document.querySelector(".empty").textContent, /No repositories yet/));
 
   // GitHub: the app, auto-merge and a warning for each unprotected branch.
   await go("#/settings/github");
@@ -288,24 +278,27 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.equal(document.querySelector('[aria-labelledby="teams-title"] .list'), null);
   assert.match(document.querySelector('[aria-labelledby="teams-title"] .empty').textContent, /No projects or teams are mapped/);
 
-  // Pipelines and agents: #/settings/presets redirects cleanly to #/settings/pipelines; horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, and read-only.
+  // Pipelines and agents: #/settings/presets redirects cleanly to #/settings/pipelines; horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, and admin actions.
   await go("#/settings/presets");
   await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
   await eventually(() => assert.equal(heading(), "Pipelines and agents"));
   assert.equal(marked(), "Pipelines and agents");
   await eventually(() => assert.deepEqual([...document.querySelectorAll('[aria-label="Steps of default"] .step-name')].map(name => name.textContent), ["checkout", "implement", "review"]));
-  assert.match(document.querySelector(".page-sub").textContent, /2 pipelines and 5 agents\./);
-  assert.match(document.querySelector(".page-note").textContent, /factory\/pipelines\//);
+  assert.match(document.querySelector(".page-sub").textContent, /2 pipelines and 5 agents, 1 script or prompt\./);
+  assert.match(document.querySelector(".page-note").textContent, /Changes apply to the next job/);
+  assert.ok(document.querySelector('.settings-head-actions a[href="#/settings/pipelines/new"]'), "an admin can make a pipeline");
   assert.equal(document.querySelectorAll(".preset-pipeline").length, 2, "each pipeline renders a horizontal pipeline");
   const neonCard = [...document.querySelectorAll(".preset-card")].find(card => card.textContent.includes("neon"));
   assert.match(neonCard.textContent, /extends default/);
   assert.match(neonCard.textContent, /Antigravity.*gemini-4-neon-high/);
   assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Shell.*checkout\.sh/);
   assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Agent.*overridden/);
+  // The read model in this fixture carries no definitions, so it offers no edits.
+  assert.equal(neonCard.querySelector(".preset-card-actions"), null);
 
   // Clicking a shell step opens its command and script; clicking again closes it.
   await act(async () => neonCard.querySelector('button[aria-label*="checkout"]').click());
-  assert.match(neonCard.querySelector(".step-inspector").textContent, /factory\/scripts\/checkout\.sh/);
+  assert.match(neonCard.querySelector(".step-inspector").textContent, /scripts\/checkout\.sh/);
   assert.match(neonCard.querySelector(".step-inspector").textContent, /git clone repo/);
   await act(async () => neonCard.querySelector('button[aria-label="Close step details"]').click());
   assert.equal(neonCard.querySelector(".step-inspector"), null);
@@ -313,8 +306,8 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   // Clicking an overridden script+agent step shows script, effective model, override indicator, front matter, and prompt.
   await act(async () => neonCard.querySelector('button[aria-label*="review"]').click());
   const reviewInspector = neonCard.querySelector(".step-inspector").textContent;
-  assert.match(reviewInspector, /factory\/scripts\/review\.sh/);
-  assert.match(reviewInspector, /factory\/agents\/review\.md/);
+  assert.match(reviewInspector, /scripts\/review\.sh/);
+  assert.doesNotMatch(reviewInspector, /factory\//);
   assert.match(reviewInspector, /Overridden/);
   assert.match(reviewInspector, /harness: claude/);
   assert.match(reviewInspector, /Review the diff carefully\./);
@@ -326,15 +319,16 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   await act(async () => reusableRows[0].querySelector("button.agent-row-toggle").click());
   const groupedInspector = reusableRows[0].querySelector(".agent-inspector").textContent;
   assert.match(groupedInspector, /Variants sharing this prompt/);
-  assert.match(groupedInspector, /factory\/agents\/implement\.md/);
-  assert.match(groupedInspector, /factory\/agents\/implement-legacy\.md/);
+  assert.match(groupedInspector, /implement-legacy/);
+  assert.ok(reusableRows[0].querySelector('button[aria-label="Edit agent implement-legacy"]'), "an admin edits each variant");
   assert.match(groupedInspector, /neon.*implement.*gemini-4-neon-high.*Overridden/);
   assert.match(groupedInspector, /Implement the requested change with tests\./);
 
   // Expanding a single reusable agent shows its front matter, uses with override status, and prompt.
   await act(async () => reusableRows[1].querySelector("button.agent-row-toggle").click());
   const singleInspector = reusableRows[1].querySelector(".agent-inspector").textContent;
-  assert.match(singleInspector, /factory\/agents\/review\.md/);
+  assert.ok(reusableRows[1].querySelector('button[aria-label="Edit agent review"]'));
+  assert.ok(reusableRows[1].querySelector('button[aria-label="Delete agent review"]'));
   assert.match(singleInspector, /harness: claude/);
   assert.match(singleInspector, /model: sonnet/);
   assert.match(singleInspector, /neon.*review.*opus.*Overridden/);
@@ -352,35 +346,11 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.ok(unusedToggle);
   await act(async () => unusedToggle.click());
   assert.match(document.querySelector('[aria-label="Unused agents"]').textContent, /unused-codex.*Codex default.*No pipeline/);
-  assert.equal(document.querySelector(".settings-body form, .settings-body input, .settings-body textarea"), null, "nothing here edits the factory");
-  assert.equal(document.querySelector(".factory-warning"), null, "no factory warning when up to date");
-
-  // Outdated factory files warn on Settings overview and on Pipelines and agents.
-  factoryUpdates = [
-    { path: "agents/publish.md", status: "edited" },
-    { path: "scripts/publish.sh", status: "outdated" },
-    { path: "scripts/revise.sh", status: "missing" },
-  ];
-  await go("#/settings/overview");
-  await eventually(() => assert.equal(heading(), "Overview"));
-  await eventually(() => assert.match(document.querySelector(".setup-checks")?.textContent || "", /Out of dateFactory/));
-  assert.match(document.querySelector(".setup-checks").textContent, /machinist factory upgrade/);
-  assert.ok(document.querySelector('a[aria-label="Open Pipelines and agents"][href="#/settings/pipelines"]'));
-  assert.ok(document.querySelector('[aria-label="Factory files are out of date"]'));
-  await go("#/settings/pipelines");
-  await eventually(() => assert.equal(heading(), "Pipelines and agents"));
-  await eventually(() => assert.ok(document.querySelector(".factory-warning")));
-  const warningText = document.querySelector(".factory-warning").textContent;
-  assert.match(warningText, /3 factory files are out of date/);
-  assert.match(warningText, /machinist factory upgrade/);
-  assert.match(warningText, /machinist reload/);
-  assert.doesNotMatch(warningText, /restart the control plane/);
-  assert.match(document.querySelector(".page-note").textContent, /machinist reload/);
-  assert.doesNotMatch(document.querySelector(".page-note").textContent, /restart the control plane/);
-  assert.match(warningText, /agents\/publish\.md \(edited locally\)/);
-  assert.match(warningText, /scripts\/publish\.sh/);
-  assert.match(warningText, /scripts\/revise\.sh \(missing\)/);
-  factoryUpdates = [];
+  assert.equal(document.querySelector(".settings-body form, .settings-body input, .settings-body textarea"), null, "the list itself has no form fields");
+  assert.equal(document.querySelector(".factory-warning"), null);
+  const fileRow = document.querySelector('[aria-label="Scripts and prompts"] .factory-file-row');
+  assert.match(fileRow.textContent, /scripts\/checkout\.sh.*Used by default → checkout/);
+  assert.ok(fileRow.querySelector('button[aria-label="Edit scripts/checkout.sh"]'));
 
   // Tokens: revoked tokens are hidden by default, prefixes and "No prefix" show on rows, and tokens can be created, regenerated and revoked.
   await go("#/settings/tokens");
@@ -510,9 +480,9 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     checks: [
       check("GitHub", true),
       check("Runner", true),
-      check("Projects", true),
+      check("Repositories", true),
     ],
-    projects: [{ repo: `owner/web-v${setupVersion}`, source: "app", added_by: "alice" }],
+    repositories: [{ repo: `owner/web-v${setupVersion}`, source: "app", added_by: "alice" }],
     install_url: "https://github.com/apps/machinistagent/installations/new",
   });
   const makeGitHub = () => ({
@@ -548,6 +518,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     if (url === "/api/v1/tokens") return reply(200, makeTokens());
     if (url === "/api/v1/pipelines") return reply(200, makePipelines());
     if (url === "/api/v1/agents") return reply(200, makeAgents());
+    if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -565,7 +536,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     }
     if (!signedIn) return reply(401, { error: "a token is required" });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
-    if (url === "/api/v1/repositories") return reply(200, { repositories: [], name: "alice" });
+    if (url === "/api/v1/repositories" && !options.method) return reply(200, { repositories: [], name: "alice" });
     if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
     if (holdRoutes.has(url)) {
       return new Promise(resolve => {
@@ -614,11 +585,11 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   assert.equal(document.querySelector(".settings-refresh"), null, "no refresh indicator during cold load");
 
   // Cold load on Projects (while setup is still held): shows layout-matched projects skeleton.
-  await go("#/settings/projects");
-  await eventually(() => assert.equal(heading(), "Projects"));
+  await go("#/settings/repositories");
+  await eventually(() => assert.equal(heading(), "Repositories"));
   assert.ok(document.querySelector(".settings-head .page-sub .skeleton-sub"));
-  assert.match(document.querySelector(".settings-skeleton").textContent, /Loading projects/);
-  assert.equal(document.querySelectorAll(".settings-skeleton .project-row").length, 2);
+  assert.match(document.querySelector(".settings-skeleton").textContent, /Loading repositories/);
+  assert.equal(document.querySelectorAll(".settings-skeleton .repository-row").length, 2);
 
   // Cold load on GitHub, Linear, Tokens, Presets: each shows layout-matched skeletons and header action placeholders.
   await go("#/settings/github");
@@ -676,14 +647,14 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   // Now hold requests again and switch between cached tabs: cached data renders immediately with no skeleton flash.
   holdRoutes = new Set(["/api/v1/setup", "/api/v1/settings/github", "/api/v1/settings/linear", "/api/v1/tokens", "/api/v1/pipelines", "/api/v1/agents"]);
   setupVersion = 2;
-  await go("#/settings/projects");
-  assert.equal(heading(), "Projects");
-  assert.equal(document.querySelector(".settings-skeleton"), null, "Projects renders from setup prop immediately");
-  assert.match(document.querySelector(".project-row")?.textContent || "", /owner\/web-v1/);
+  await go("#/settings/repositories");
+  assert.equal(heading(), "Repositories");
+  assert.equal(document.querySelector(".settings-skeleton"), null, "Repositories renders from setup prop immediately");
+  assert.match(document.querySelector(".repository-row")?.textContent || "", /owner\/web-v1/);
   assert.equal(document.querySelector('[aria-label="Remove owner/web-v1"]').disabled, false, "background refresh does not disable actions");
-  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Projects"]'), "shows subtle refresh indicator");
+  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Repositories"]'), "shows subtle refresh indicator");
   await release("/api/v1/setup");
-  await eventually(() => assert.match(document.querySelector(".project-row")?.textContent || "", /owner\/web-v2/));
+  await eventually(() => assert.match(document.querySelector(".repository-row")?.textContent || "", /owner\/web-v2/));
   await eventually(() => assert.equal(document.querySelector(".settings-refresh"), null));
 
   githubHandle = "machinist-bot-v2";
@@ -736,7 +707,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
   assert.ok(document.querySelector(".settings-skeleton"), "setup state was cleared on sign-out");
 });
 
-test("Settings: mutations on cached Projects and Tokens tabs are not overwritten by stale in-flight background GETs", { timeout: 30000 }, async context => {
+test("Settings: mutations on cached Repositories and Tokens tabs are not overwritten by stale in-flight background GETs", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/settings/tokens" });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
@@ -758,9 +729,9 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
     checks: [
       check("GitHub", true),
       check("Runner", true),
-      check("Projects", projects.length > 0),
+      check("Repositories", projects.length > 0),
     ],
-    projects: projects.map(project => ({ ...project })),
+    repositories: projects.map(project => ({ ...project })),
     install_url: "https://github.com/apps/machinistagent/installations/new",
   });
 
@@ -768,7 +739,7 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
     const method = options.method || "GET";
     if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
-    if (url === "/api/v1/repositories") return reply(200, { repositories: [], name: "alice" });
+    if (url === "/api/v1/repositories" && !options.method) return reply(200, { repositories: [], name: "alice" });
     if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
     if (url === "/api/v1/settings/github") return reply(200, {
       handle: "machinist-bot",
@@ -787,13 +758,13 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
       }
       return reply(200, snapshot);
     }
-    if (url === "/api/v1/projects" && method === "POST") {
+    if (url === "/api/v1/repositories" && method === "POST") {
       const { repo } = JSON.parse(options.body);
       projects = [...projects, { repo, source: "app", added_by: "alice" }];
       return reply(200, makeSetup());
     }
-    if (url.startsWith("/api/v1/projects/") && method === "DELETE") {
-      const repo = url.slice("/api/v1/projects/".length).split("/").map(decodeURIComponent).join("/");
+    if (url.startsWith("/api/v1/repositories/") && method === "DELETE") {
+      const repo = url.slice("/api/v1/repositories/".length).split("/").map(decodeURIComponent).join("/");
       projects = projects.filter(project => project.repo !== repo);
       return reply(200, makeSetup());
     }
@@ -815,6 +786,7 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
       tokens = [...tokens, { name, role, prefix, created_at: now }];
       return reply(201, { token: secret, name, role, prefix, tokens: tokens.map(token => ({ ...token })) });
     }
+    if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -880,29 +852,29 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
   await releaseAll("/api/v1/tokens");
 
   // Projects: mount with cached setup while mount-time GET is held, add a project before the GET resolves.
-  await go("#/settings/projects");
-  assert.equal(heading(), "Projects");
-  assert.equal(document.querySelectorAll(".project-row").length, 1);
+  await go("#/settings/repositories");
+  assert.equal(heading(), "Repositories");
+  assert.equal(document.querySelectorAll(".repository-row").length, 1);
   await eventually(() => assert.equal((pending.get("/api/v1/setup") || []).length, 1));
 
-  await type("#project-repo", "owner/api");
-  await act(async () => document.querySelector(".project-add button").click());
-  await eventually(() => assert.equal(document.querySelectorAll(".project-row").length, 2));
-  assert.match(document.querySelector(".setup-projects").textContent, /owner\/api/);
+  await type("#repository-repo", "owner/api");
+  await act(async () => document.querySelector(".repository-add button").click());
+  await eventually(() => assert.equal(document.querySelectorAll(".repository-row").length, 2));
+  assert.match(document.querySelector(".setup-repositories").textContent, /owner\/api/);
 
   // Resolving the stale mount-time GET must not clobber local or App setup state.
   await releaseAll("/api/v1/setup");
   await act(async () => new Promise(resolve => setTimeout(resolve, 40)));
-  assert.equal(document.querySelectorAll(".project-row").length, 2);
-  assert.match(document.querySelector(".setup-projects").textContent, /owner\/api/);
+  assert.equal(document.querySelectorAll(".repository-row").length, 2);
+  assert.match(document.querySelector(".setup-repositories").textContent, /owner\/api/);
 
   // Switching away and back proves App's setup state also retained the mutation.
   await go("#/settings/github");
   await eventually(() => assert.equal(heading(), "GitHub"));
-  await go("#/settings/projects");
-  assert.equal(heading(), "Projects");
-  assert.equal(document.querySelectorAll(".project-row").length, 2, "App setup state kept the added project");
-  assert.match(document.querySelector(".setup-projects").textContent, /owner\/api/);
+  await go("#/settings/repositories");
+  assert.equal(heading(), "Repositories");
+  assert.equal(document.querySelectorAll(".repository-row").length, 2, "App setup state kept the added project");
+  assert.match(document.querySelector(".setup-repositories").textContent, /owner\/api/);
   await releaseAll("/api/v1/setup");
 
   // Projects: trigger a focus refresh() GET, remove a project before it resolves, then resolve the stale refresh().
@@ -910,19 +882,19 @@ test("Settings: mutations on cached Projects and Tokens tabs are not overwritten
   await eventually(() => assert.equal((pending.get("/api/v1/setup") || []).length, 1));
 
   await act(async () => document.querySelector('[aria-label="Remove owner/api"]').click());
-  await eventually(() => assert.equal(document.querySelectorAll(".project-row").length, 1));
-  assert.doesNotMatch(document.querySelector(".setup-projects").textContent, /owner\/api/);
+  await eventually(() => assert.equal(document.querySelectorAll(".repository-row").length, 1));
+  assert.doesNotMatch(document.querySelector(".setup-repositories").textContent, /owner\/api/);
 
   await releaseAll("/api/v1/setup");
   await act(async () => new Promise(resolve => setTimeout(resolve, 40)));
-  assert.equal(document.querySelectorAll(".project-row").length, 1, "stale focus refresh did not re-add removed project");
-  assert.doesNotMatch(document.querySelector(".setup-projects").textContent, /owner\/api/);
+  assert.equal(document.querySelectorAll(".repository-row").length, 1, "stale focus refresh did not re-add removed project");
+  assert.doesNotMatch(document.querySelector(".setup-repositories").textContent, /owner\/api/);
 
   // A subsequent focus refresh started after the mutation still applies newer server state.
   holdRoutes = new Set();
   projects = [...projects, { repo: "owner/mobile", source: "app", added_by: "alice" }];
   await act(async () => window.dispatchEvent(new window.Event("focus")));
-  await eventually(() => assert.match(document.querySelector(".setup-projects").textContent, /owner\/mobile/));
+  await eventually(() => assert.match(document.querySelector(".setup-repositories").textContent, /owner\/mobile/));
 });
 
 test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.projects, github_issues, and reload copy", { timeout: 30000 }, async context => {
@@ -947,13 +919,13 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
       checks: [
         check("GitHub", true),
         check("Runner", true),
-        check("Projects", true),
+        check("Repositories", true),
         { name: "Linear", ok: true, required: false, detail: "On. Issues assigned to the Machinist app start jobs." },
         githubIssuesEnabled
           ? { name: "GitHub Issues", ok: true, required: false, detail: 'On. Open issues labeled "machinist" in 2 watched repositories start jobs.' }
           : { name: "GitHub Issues", ok: false, required: false, detail: "Off. This is optional.", fix: "Add a github_issues section to config.yaml with allowed_users to start jobs from labeled GitHub issues.", link: "https://example.com/github-issues.md#set-it-up" },
       ],
-      projects: [{ repo: "owner/app", source: "config" }],
+      repositories: [{ repo: "owner/app", source: "config" }],
     });
     if (url === "/api/v1/settings/github") return reply(200, {
       handle: "machinist-bot",
@@ -1033,6 +1005,7 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
       ],
     });
     if (url === "/api/v1/agents") return reply(200, { agents: [] });
+    if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
     return reply(404, { error: `no route ${url}` });
   };
 

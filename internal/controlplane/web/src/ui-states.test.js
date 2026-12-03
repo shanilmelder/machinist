@@ -66,26 +66,25 @@ function setValue(element, value) {
   element.dispatchEvent(new window.Event("input", { bubbles: true }));
 }
 
-test("NewJobPage disables all sibling inputs with spinner while starting, and retries failed page load", { timeout: 30000 }, async context => {
+test("NewJobDialog disables all sibling inputs with spinner while starting, and retries failed page load", { timeout: 30000 }, async context => {
   let pipelineCalls = 0;
   const runDeferred = deferred();
   const env = await setupDOM(context, {
-    url: "http://localhost/#/new",
+    url: "http://localhost/#/projects/repo",
     fetchImpl: async (url, options = {}) => {
       if (url === "/api/v1/pipelines") {
         pipelineCalls += 1;
         if (pipelineCalls === 1) return reply(500, { error: "pipelines temporarily unavailable" });
         return reply(200, { default: "ship", pipelines: [{ name: "ship", description: "Ship it", steps: [{ name: "code", agents: [] }] }] });
       }
-      if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
       if (url === "/api/v1/runners") return reply(200, { runners: [] });
       if (url === "/machinist/run" && options.method === "POST") return runDeferred.promise;
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
-  const { NewJobPage } = await env.server.ssrLoadModule("/src/new-job-page.jsx");
-  await env.render(React.createElement(NewJobPage, { onSignedOut: () => {} }));
+  const { NewJobDialog } = await env.server.ssrLoadModule("/src/new-job-dialog.jsx");
+  await env.render(React.createElement("div", { className: "page" }, React.createElement(NewJobDialog, { project: { id: "repo", name: "Repo", repo: "owner/repo" }, onSignedOut: () => {} })));
 
   // Initial fetch failure renders inside styled .page-error banner with Retry button.
   await eventually(() => {
@@ -104,7 +103,6 @@ test("NewJobPage disables all sibling inputs with spinner while starting, and re
   const submitBtn = document.querySelector('form.new-job button[type="submit"]');
   await act(async () => { submitBtn.click(); });
 
-  assert.equal(document.querySelector("#new-job-repo").disabled, true, "repo select disabled while starting");
   assert.equal(document.querySelector("#new-job-pipeline").disabled, true, "pipeline select disabled while starting");
   assert.equal(document.querySelector("#new-job-harness").disabled, true, "harness select disabled while starting");
   assert.equal(document.querySelector("#new-job-model").disabled, true, "model input disabled while starting");
@@ -116,68 +114,67 @@ test("NewJobPage disables all sibling inputs with spinner while starting, and re
   // Rejecting submission re-enables controls and keeps the form usable.
   await act(async () => runDeferred.resolve(reply(500, { error: "runner queue full" })));
   await eventually(() => assert.equal(document.querySelector("#new-job-prompt").disabled, false));
-  assert.equal(document.querySelector("#new-job-repo").disabled, false);
   assert.equal(document.querySelector("#new-job-pipeline").disabled, false);
   assert.match(document.querySelector('[role="alert"]')?.textContent || "", /runner queue full/);
 });
 
-test("ProjectsPage disables sibling inputs with spinners during add/remove and retries failed load", { timeout: 30000 }, async context => {
+test("RepositoriesPage disables sibling inputs with spinners during add/remove and retries failed load", { timeout: 30000 }, async context => {
   let setupCalls = 0;
   const addDeferred = deferred();
   const removeDeferred = deferred();
-  const setupData = { ready: true, checks: [], projects: [{ repo: "owner/app", source: "app", added_by: "alice" }] };
+  const setupData = { ready: true, checks: [], repositories: [{ repo: "owner/app", source: "app", added_by: "alice" }] };
   const env = await setupDOM(context, {
-    url: "http://localhost/#/settings/projects",
+    url: "http://localhost/#/settings/repositories",
     fetchImpl: async (url, options = {}) => {
       if (url === "/api/v1/setup") {
         setupCalls += 1;
         if (setupCalls === 1) return reply(500, { error: "setup unavailable" });
         return reply(200, setupData);
       }
-      if (url === "/api/v1/projects" && options.method === "POST") return addDeferred.promise;
-      if (url === "/api/v1/projects/owner/app" && options.method === "DELETE") return removeDeferred.promise;
+      if (url === "/api/v1/repositories" && options.method === "POST") return addDeferred.promise;
+      if (url === "/api/v1/repositories/owner/app" && options.method === "DELETE") return removeDeferred.promise;
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
-  const { ProjectsPage } = await env.server.ssrLoadModule("/src/setup-page.jsx");
-  await env.render(React.createElement(ProjectsPage, { onSignedOut: () => {} }));
+  const { RepositoriesPage } = await env.server.ssrLoadModule("/src/setup-page.jsx");
+  await env.render(React.createElement(RepositoriesPage, { onSignedOut: () => {} }));
 
   // Failed cold load shows retryable .page-error banner.
   await eventually(() => {
     const banner = document.querySelector('.page-error[role="alert"]');
-    assert.ok(banner, "expected .page-error banner on Projects load failure");
+    assert.ok(banner, "expected .page-error banner on Repositories load failure");
     assert.match(banner.textContent, /Setup unavailable\./);
   });
   await act(async () => document.querySelector(".page-error button").click());
-  await eventually(() => assert.ok(document.querySelector("#project-repo")));
+  await eventually(() => assert.ok(document.querySelector("#repository-repo")));
 
-  // Adding a project disables input + row buttons and shows spinner + Adding.
-  await act(async () => setValue(document.querySelector("#project-repo"), "owner/new"));
-  const addBtn = document.querySelector('form.project-add button[type="submit"]');
+  // Adding a project disables input + row buttons and shows spinner + Connecting.
+  await act(async () => setValue(document.querySelector("#repository-repo"), "owner/new"));
+  const addBtn = document.querySelector('form.repository-add button[type="submit"]');
   await act(async () => { addBtn.click(); });
-  assert.equal(document.querySelector("#project-repo").disabled, true, "repo input disabled while adding");
+  assert.equal(document.querySelector("#repository-repo").disabled, true, "repo input disabled while adding");
   assert.equal(document.querySelector('[aria-label="Remove owner/app"]').disabled, true);
-  assert.match(addBtn.textContent, /Adding/);
+  assert.match(addBtn.textContent, /Connecting/);
   assert.ok(addBtn.querySelector(".state-working"), "expected spinner on Add button");
 
   await act(async () => addDeferred.resolve(reply(200, {
     ...setupData,
-    projects: [...setupData.projects, { repo: "owner/new", source: "app", added_by: "alice" }],
+    repositories: [...setupData.repositories, { repo: "owner/new", source: "app", added_by: "alice" }],
   })));
-  await eventually(() => assert.equal(document.querySelector("#project-repo").disabled, false));
+  await eventually(() => assert.equal(document.querySelector("#repository-repo").disabled, false));
 
   // Removing a project disables input + sibling buttons and shows spinner + Removing on the active row.
   const removeBtn = document.querySelector('[aria-label="Remove owner/app"]');
   await act(async () => { removeBtn.click(); });
-  assert.equal(document.querySelector("#project-repo").disabled, true, "repo input disabled while removing");
+  assert.equal(document.querySelector("#repository-repo").disabled, true, "repo input disabled while removing");
   assert.equal(document.querySelector('[aria-label="Remove owner/new"]').disabled, true);
   assert.match(removeBtn.textContent, /Removing/);
   assert.ok(removeBtn.querySelector(".state-working"), "expected spinner on Remove button");
 
   await act(async () => removeDeferred.resolve(reply(200, {
     ...setupData,
-    projects: [{ repo: "owner/new", source: "app", added_by: "alice" }],
+    repositories: [{ repo: "owner/new", source: "app", added_by: "alice" }],
   })));
   await eventually(() => assert.equal(document.querySelector('[aria-label="Remove owner/app"]'), null));
 });
@@ -439,7 +436,7 @@ test("Sign Out button disables and shows spinner while signing out", { timeout: 
     fetchImpl: async (url, options = {}) => {
       if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
       if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
-      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], repositories: [] });
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
       if (url === "/api/v1/session" && options.method === "DELETE") return signOutDeferred.promise;
       return reply(404, { error: `unexpected ${url}` });
@@ -466,7 +463,7 @@ test("Page-level fetch errors render styled retryable error banners on Jobs, Das
   let jobCalls = 0;
 
   const env = await setupDOM(context, {
-    url: "http://localhost/#/jobs",
+    url: "http://localhost/#/projects/web",
     fetchImpl: async url => {
       if (url.startsWith("/api/v1/tickets?")) {
         jobsCalls += 1;
@@ -488,14 +485,15 @@ test("Page-level fetch errors render styled retryable error banners on Jobs, Das
         if (jobCalls === 1) return reply(500, { error: "job fetch failed" });
         return reply(200, { ticket: { id: "t_42", title: "Demo", repo: "o/r", agent: "ship", state: "done", created_by: "alice", created_at: "2026-11-28T00:00:00Z" }, entries: [], runs: [] });
       }
+      if (url === "/api/v1/projects") return reply(200, { projects: [] });
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
-  // JobsPage
+  // A project's jobs
   const { JobsPage } = await env.server.ssrLoadModule("/src/jobs-page.jsx");
-  let root = await env.render(React.createElement(JobsPage, { runners: [], onSignedOut: () => {} }));
-  await eventually(() => assert.match(document.querySelector('.page .page-error[role="alert"]')?.textContent || "", /jobs fetch failed/));
+  let root = await env.render(React.createElement("div", { className: "page" }, React.createElement(JobsPage, { project: "web", runners: [], onSignedOut: () => {} })));
+  await eventually(() => assert.match(document.querySelector('.project-jobs .page-error[role="alert"]')?.textContent || "", /jobs fetch failed/));
   await act(async () => document.querySelector(".page-error button").click());
   await eventually(() => assert.equal(document.querySelector(".page-error"), null));
   await act(async () => root.unmount());
@@ -657,12 +655,12 @@ test("useResource clears retrying state when setData or clearSettingsCache runs 
 });
 
 test("useSetup clears retrying state when a mutation completes during an in-flight retry", { timeout: 30000 }, async context => {
-  const initialSetup = { ready: true, checks: [], projects: [{ repo: "owner/app", source: "app", added_by: "alice" }] };
+  const initialSetup = { ready: true, checks: [], repositories: [{ repo: "owner/app", source: "app", added_by: "alice" }] };
   const retryDeferred = deferred();
   let setupCalls = 0;
 
   const env = await setupDOM(context, {
-    url: "http://localhost/#/settings/projects",
+    url: "http://localhost/#/settings/repositories",
     fetchImpl: async (url, options = {}) => {
       if (url === "/api/v1/setup") {
         setupCalls += 1;
@@ -670,18 +668,18 @@ test("useSetup clears retrying state when a mutation completes during an in-flig
         if (setupCalls === 2) return retryDeferred.promise;
         return reply(500, { error: "setup still unavailable" });
       }
-      if (url === "/api/v1/projects" && options.method === "POST") {
+      if (url === "/api/v1/repositories" && options.method === "POST") {
         return reply(200, {
           ...initialSetup,
-          projects: [...initialSetup.projects, { repo: "owner/new", source: "app", added_by: "alice" }],
+          repositories: [...initialSetup.repositories, { repo: "owner/new", source: "app", added_by: "alice" }],
         });
       }
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
-  const { ProjectsPage } = await env.server.ssrLoadModule("/src/setup-page.jsx");
-  const root = await env.render(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
+  const { RepositoriesPage } = await env.server.ssrLoadModule("/src/setup-page.jsx");
+  const root = await env.render(React.createElement(RepositoriesPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
 
   // Initial background fetch fails while initialSetup is rendered, showing Retry alongside the form.
   await eventually(() => assert.match(document.querySelector('.page-error[role="alert"]')?.textContent || "", /Setup refresh failed\./));
@@ -693,16 +691,16 @@ test("useSetup clears retrying state when a mutation completes during an in-flig
   assert.match(retryBtn.textContent, /Retrying/);
 
   // Complete a mutation via handle() while retry() is still in flight.
-  await act(async () => setValue(document.querySelector("#project-repo"), "owner/new"));
-  await act(async () => document.querySelector('form.project-add button[type="submit"]').click());
-  await eventually(() => assert.equal(document.querySelectorAll(".project-row").length, 2));
+  await act(async () => setValue(document.querySelector("#repository-repo"), "owner/new"));
+  await act(async () => document.querySelector('form.repository-add button[type="submit"]').click());
+  await eventually(() => assert.equal(document.querySelectorAll(".repository-row").length, 2));
 
   // Settle the superseded retry().
   await act(async () => retryDeferred.resolve(reply(200, initialSetup)));
 
   // Trigger a fresh background setup failure; the ErrorBanner Retry button must not be stuck spinning/disabled.
   await act(async () => {
-    root.render(React.createElement(ProjectsPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
+    root.render(React.createElement(RepositoriesPage, { setup: initialSetup, onSignedOut: () => {}, onChange: () => {} }));
   });
   await eventually(() => assert.match(document.querySelector('.page-error[role="alert"]')?.textContent || "", /Setup still unavailable\./));
   const nextRetryBtn = document.querySelector(".page-error button");

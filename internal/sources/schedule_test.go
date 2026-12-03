@@ -26,6 +26,7 @@ func newSchedule(t *testing.T, expression string) *clockedSchedule {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	giveProject(t, store, "owner/repo")
 	cron, err := triggers.ParseCron(expression, "UTC")
 	if err != nil {
 		t.Fatal(err)
@@ -224,13 +225,15 @@ func TestStoredManualAutomationAndRunOverrides(t *testing.T) {
 
 	// Running without a runs_on override inherits the automation's saved runs_on labels.
 	// Switching harness without specifying model drops the saved model for the old harness.
+	// The job belongs to the project of the repository it runs on.
+	other := giveProject(t, c.store, "owner/other")
 	ticket, created, err := c.schedule.RunNow(t.Context(), "adhoc-audit", "alice", RunOverrides{
 		Repo:    "owner/other",
 		Preset:  "neon",
 		Harness: "codex",
 		Prompt:  "Audit auth only.",
 	})
-	if err != nil || !created {
+	if err != nil || !created || ticket.ProjectID != other.ID {
 		t.Fatalf("run = %+v, %v, %v", ticket, created, err)
 	}
 	if ticket.Repo != "owner/other" || ticket.Agent != "neon" || ticket.Harness != "codex" || ticket.Model != "" || !slices.Equal(ticket.RunsOn, []string{"gpu", "vpc"}) {
@@ -243,7 +246,7 @@ func TestDisconnectedProjectStopsScheduledAndManualRuns(t *testing.T) {
 	c.schedule.Automations = nil
 	c.schedule.Intake = &Intake{Store: c.store}
 
-	if err := c.store.AddProject(t.Context(), "owner/dynamic", "alice"); err != nil {
+	if err := c.store.AddRepository(t.Context(), "owner/dynamic", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.store.CreateAutomation(t.Context(), tickets.Automation{
@@ -260,7 +263,7 @@ func TestDisconnectedProjectStopsScheduledAndManualRuns(t *testing.T) {
 	// First poll seeds the cursor; removing the project before the next due
 	// occurrence must block both scheduled polls and manual runs.
 	c.poll(t)
-	if removed, err := c.store.RemoveProject(t.Context(), "owner/dynamic"); err != nil || !removed {
+	if removed, err := c.store.RemoveRepository(t.Context(), "owner/dynamic"); err != nil || !removed {
 		t.Fatalf("remove project = %v, %v", removed, err)
 	}
 

@@ -189,11 +189,12 @@ func TestStartStartupDiagnostics(t *testing.T) {
 	})
 }
 
-func TestStartRejectsInvalidFactory(t *testing.T) {
+func TestStartRefusesToImportAnInvalidFactory(t *testing.T) {
 	directory := t.TempDir()
-	path := writeConfigFile(t, directory, "config.yaml", "server:\n  factory: missing\n  database: tickets.db\n\ngithub:\n  handle: bot\n")
+	writeConfigFile(t, directory, "factory/pipelines/default.yaml", "description: Broken.\nsteps:\n  - name: work\n    agent: nobody\n")
+	path := writeConfigFile(t, directory, "config.yaml", "server:\n  factory: factory\n  database: tickets.db\n\ngithub:\n  handle: bot\n")
 	var stderr bytes.Buffer
-	if exitCode := Execute(t.Context(), []string{"start", "--config=" + path}, strings.NewReader(""), &bytes.Buffer{}, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "load factory") {
+	if exitCode := Execute(t.Context(), []string{"start", "--config=" + path}, strings.NewReader(""), &bytes.Buffer{}, &stderr, "test"); exitCode != 2 || !strings.Contains(stderr.String(), "import ") || !strings.Contains(stderr.String(), "nobody") {
 		t.Fatalf("exit code = %d, stderr = %q", exitCode, stderr.String())
 	}
 }

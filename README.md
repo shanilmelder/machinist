@@ -18,7 +18,7 @@ early-access, open-source software.
   `on_merge:`. Each step runs an agent (`claude`, `codex`, `pi`, or `agy`, with its own model
   and prompt) or a shell command. A test step is a check an agent cannot skip. See
   [Pipeline recipes](docs/pipelines.md).
-- **Any trigger.** The web app (**New job** and **Automations**),
+- **Any trigger.** The web app (a [project](docs/projects.md)'s **New job** form and **Automations**),
   [GitHub Issues](docs/github-issues.md), [Linear](docs/linear.md), a schedule, an
   [MCP](docs/mcp.md) bot, or `curl` against the [run API](docs/run-api.md).
 
@@ -74,19 +74,17 @@ machinist init --repo owner/name --handle "$(gh api user --jq .login)" --login
 
 Replace `owner/name` with a repository you control. Machinist runs from the directory that holds
 its configuration, so keep that directory in git and run every command below from there (or pass
-`--config`). `machinist init` writes these files, all meant to be committed:
+`--config`). `machinist init` writes these files, both meant to be committed:
 
 ```text
 config.yaml          the control plane
 runner.yaml          a local runner
-factory/pipelines/   the default pipeline, a short list of steps
-factory/agents/      the agents those steps run: harness, model and prompt
-factory/prompts/     rules every agent follows
-factory/scripts/     the shell those steps run
 ```
 
 It also creates `.machinist/`, which holds the database and a token for the local runner, and adds
-it to `.gitignore`.
+it to `.gitignore`. The pipelines, the agents their steps run, and the scripts and prompts they
+share live in the database. The first start fills it with a starter set: the `default` pipeline
+and its agents. Edit them in the web app under **Settings → Pipelines and agents**.
 
 - **Local login vs. API keys:** Passing `--login` sets `env: []` and `login: true` in
   `runner.yaml` so steps reuse an existing CLI login on your own machine. To use API keys instead
@@ -95,8 +93,8 @@ it to `.gitignore`.
   environment. Running `machinist init` with no flags writes starter templates where you can set
   `github.handle`, `github.repositories`, and `env` by hand. See [Credentials](docs/credentials.md).
 - **Other harnesses:** The default starter agents use `claude`. To run `codex`, `pi`, or `agy`
-  instead (or mix harnesses across steps), set `harness` in `factory/agents/*.md` and make sure
-  that CLI is on `PATH`. See [Factory files](docs/factory.md).
+  instead (or mix harnesses across steps), change the agent's harness in **Settings → Pipelines
+  and agents** and make sure that CLI is on `PATH`. See [Pipelines and agents](docs/factory.md).
 
 1.  Create an operator token and print it so you can sign in to the web app (and reuse `$TOKEN`
     from the shell):
@@ -119,14 +117,25 @@ it to `.gitignore`.
     `machinist start` prints the control plane URL (`http://127.0.0.1:7331`), and
     `machinist runner start` logs the harnesses it discovered on `PATH`.
 
-3.  Open `http://127.0.0.1:7331`, paste the printed token to sign in, and select **New job**. Pick
-    the repository, type what you want done, and select **Start job**. The agent does the work,
-    opens a pull request, and merges it once its checks pass. The same from `curl`:
+3.  Open `http://127.0.0.1:7331` and paste the printed token to sign in. `machinist init`
+    already connected your repository (see **Settings → Repositories**). Every job belongs to a
+    [project](docs/projects.md), so open **Projects**, select **New project**, pick the
+    repository and name it. The same from `curl`:
+
+    ```sh
+    curl -sS -X POST http://127.0.0.1:7331/api/v1/projects \
+      -H "Authorization: Bearer $TOKEN" \
+      -d '{"name":"Storefront","repo":"owner/name"}'
+    ```
+
+4.  On the project's page, type what you want done in the **New job** form and select
+    **Start job**. The agent does the work, opens a pull request, and merges it once its checks
+    pass. The same from `curl`, using the project's ID:
 
     ```sh
     curl -sS -X POST http://127.0.0.1:7331/machinist/run \
       -H "Authorization: Bearer $TOKEN" \
-      -d '{"key":"fix-1","vars":{"repo":"owner/name"},"prompt":"Fix the toast position"}'
+      -d '{"key":"fix-1","project":"storefront","prompt":"Fix the toast position"}'
     ```
 
 The pull request comes from whoever owns `GH_TOKEN`. For a team, use a
@@ -140,7 +149,8 @@ with client credentials, so Machinist gets and renews its own Linear token.
 
 ## Using it
 
-Jobs start from the web app (**New job** or **Automations**), the [run API](docs/run-api.md),
+Every job belongs to a [project](docs/projects.md): a named piece of work on one connected
+repository. Jobs start from the web app (a project's **New job** form or **Automations**), the [run API](docs/run-api.md),
 [MCP](docs/mcp.md), a schedule, [GitHub Issues](docs/github-issues.md),
 [Linear](docs/linear.md), or downstream [`trigger:` / `on_merge`](docs/factory.md#triggers-and-on_merge)
 pipelines. Steps run headless; a job pauses only when its pipeline defines an explicit
@@ -149,17 +159,17 @@ under **Assumptions** in the pull request.
 
 | Page | What it does |
 | --- | --- |
-| Dashboard | Three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
-| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
-| Automations | Saved and scheduled jobs from the database or `factory/automations/`. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
-| New job | Pick a repository, choose a pipeline (with fields for any declared pipeline `inputs`), write a prompt, and start a job |
+| Dashboard | Your projects, with a **New project** button, and three views (**Overview**, **Models**, and **Spending**) over 7, 14, or 30 days: time to merge, human touches, waiting gate count, pull requests opened and merged, success rate, run and wait times, per-harness/model comparisons, daily spend, cost per merged pull request, and tokens |
+| Projects | Every project. Create one for a connected repository. A project's page shows its repository and description, a **New job** form (pick a pipeline, fill any declared pipeline `inputs`, write a prompt, and start a job), and the project's jobs as a board or list. Members and admins can edit a project; admins can delete one |
+| Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, project, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
+| Automations | Saved and scheduled jobs. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
 | Job | One job: result, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
 | Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
-| Settings | Setup checks (`Overview`), projects (repositories), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, pipelines and agents, and account |
+| Settings | Setup checks (`Overview`), connected repositories (`Repositories`), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, pipelines and agents (admins create and edit pipelines, agents, scripts and prompts here), and account |
 
 To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job again, call
-`POST /machinist/jobs/{id}/rerun`. After editing `config.yaml` or `factory/`, run
-`machinist reload` to apply changes without restarting the control plane. Set `notify.webhook`
+`POST /machinist/jobs/{id}/rerun`. After editing `config.yaml`, run `machinist reload` to apply
+changes without restarting the control plane. A saved pipeline takes effect for the next job. Set `notify.webhook`
 and `server.public_url` in `config.yaml` to send a Slack-compatible webhook when a job needs a
 person or fails.
 
@@ -172,11 +182,11 @@ requests stay open in **Review** for a person. Auto-merging pull requests waitin
 or a parallel merge causes a conflict, **PR Steward** starts a fix run on the same branch up to
 `github.steward_retries` times (default `2`), without overwriting human commits. Commit
 `.machinist/merge-policy.md` to a repository's default branch to override
-`factory/prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
+the shared `prompts/merge-policy.md`. Set `github.auto_merge: false` for **observe mode**:
 `merge-gate` still comments its verdict on every pull request, and leaves every pull request
 open for a person. See [Merge gate and policy](docs/factory.md#merge-gate-and-policy),
-[Merge policies](docs/merge-policies.md), and [Pipeline recipes](docs/pipelines.md). Add a pipeline to
-`factory/pipelines/` only when a job needs different steps (legacy `factory/presets/` remains supported).
+[Merge policies](docs/merge-policies.md), and [Pipeline recipes](docs/pipelines.md). Add a pipeline
+only when a job needs different steps.
 
 ### Start jobs from GitHub Issues
 
@@ -207,12 +217,12 @@ Git remote. See [Development](docs/development.md).
 The default pipeline implements the change (planning briefly, writing tests, running repo checks,
 and self-reviewing its diff in `implement`), opens one pull request in `publish`, and runs
 `merge-gate` without GitHub credentials to judge risk against `.machinist/merge-policy.md` on the
-default branch (or `factory/prompts/merge-policy.md`). Then `machinist merge --without-review --require-gate`
+default branch (or the shared `prompts/merge-policy.md`). Then `merge.sh` runs `machinist merge --without-review --require-gate`, which
 posts the merge-gate comment and hands the pull request to the control plane, so the runner does
 not wait on CI. The control plane merges it only when `github.auto_merge` is `true`, `merge-gate`
 approved it as `low` risk, and all checks pass (opt-in pipelines such as `cross-model-review.yaml`
 also run `review` and `revise` and enforce `review.json`). That merge rule is Go code, not an agent. How
-the pull request is written is in `factory/agents/publish.md`. Branch protection still decides
+the pull request is written is in the `publish` agent's prompt. Branch protection still decides
 what can merge. See [Security](SECURITY.md).
 
 ## How it fits together
@@ -231,7 +241,7 @@ runs. See [Architecture](ARCHITECTURE.md).
 | [MCP](docs/mcp.md) | Letting bots list, run, watch and cancel jobs over MCP |
 | [GitHub Issues](docs/github-issues.md) | Starting jobs by labeling GitHub issues |
 | [Linear](docs/linear.md) | Starting jobs by delegating or assigning Linear issues |
-| [Factory files](docs/factory.md) | Pipelines, agents, gates, triggers, merge gate, PR Steward and automations |
+| [Pipelines and agents](docs/factory.md) | Editing pipelines and agents, gates, triggers, merge gate, PR Steward and automations |
 | [Pipeline recipes](docs/pipelines.md) | Copy-paste pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](docs/merge-policies.md) | Risk-based merge policies and starter templates |
 | [Runners](docs/runners.md) | Adding local, Docker (with optional gVisor), and Kubernetes runners |

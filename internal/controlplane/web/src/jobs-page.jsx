@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, Plus, RefreshCw, Rows3 } from "lucide-react";
+import { ChevronLeft, ChevronRight, CirclePause, Columns3, List, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -222,31 +222,12 @@ function JobsSkeleton({ view }) {
 }
 
 function JobsEmpty({ canRun }) {
-  return <section className="panel empty-panel jobs-empty" aria-labelledby="jobs-empty-title">
-    <div className="empty-panel-head">
-      <Rows3 className="size-5" aria-hidden="true" />
-      <h2 id="jobs-empty-title" className="chart-title">No jobs yet</h2>
-    </div>
-    <p className="page-note">
-      {canRun
-        ? <>Start a one-off job from a prompt, set up recurring runs on <a href="#/automations">Automations</a>, or trigger jobs via the API with <code>POST /machinist/run</code>.</>
-        : <>Jobs started from the web app, <a href="#/automations">Automations</a>, trackers, or <code>POST /machinist/run</code> will appear here.</>}
-    </p>
-    {canRun && <div className="empty-panel-actions">
-      <Button asChild>
-        <a href="#/new">
-          <Plus className="size-4" aria-hidden="true" />
-          New job
-        </a>
-      </Button>
-      <Button asChild variant="outline">
-        <a href="#/automations">Automations</a>
-      </Button>
-    </div>}
-  </section>;
+  return <p className="empty jobs-empty">{canRun ? "No jobs in this project yet. Start one with New job." : "No jobs in this project yet."}</p>;
 }
 
-export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", onSignedOut, onRetry, pageSize = listPageSize }) {
+// JobsPage lists a project's jobs as a board or a list, as a section of the
+// project's page. Jobs have no page of their own: every job is in a project.
+export function JobsPage({ tickets, runners = [], loaded, error, role = "admin", project = "", onSignedOut, onRetry, pageSize = listPageSize }) {
   const controlled = tickets !== undefined;
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
@@ -263,7 +244,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const fetchedLoadedRef = useRef(false);
   const viewCacheRef = useRef(new Map());
 
-  const queryKey = `${view}|${source}|${quick}|${page}|${pageSize}`;
+  const queryKey = `${project}|${view}|${source}|${quick}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -280,7 +261,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     let stopped = false;
     let timer;
     let initialDone = false;
-    const path = ticketsPath({ view, source, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const path = ticketsPath({ view, project, source, quick, page, pageSize, doneLimit: boardDoneLimit });
     const cached = viewCacheRef.current.get(queryKey);
     if (cached) setFetched(cached);
     if (fetchedLoadedRef.current) setRefreshing(true);
@@ -330,7 +311,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, queryKey, view, source, quick, page, pageSize]);
+  }, [controlled, queryKey, view, project, source, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
   const running = new Set(progress.keys());
@@ -413,10 +394,10 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const shownCount = view === "board" ? boardTickets.length : listJobs.length;
   const coldLoading = !isLoaded && !pageError;
 
-  return <div className="page jobs-page">
-    <header className="page-head">
+  return <section className="project-jobs" aria-labelledby="project-jobs-title">
+    <header className="section-head">
       <div className="page-head-title">
-        <h1>Jobs</h1>
+        <h2 id="project-jobs-title" className="section-title">Jobs</h2>
         {showRefreshing && <span className="page-refresh" role="status" aria-label="Refreshing Jobs" title="Refreshing"><RefreshCw className="size-3.5 state-working" aria-hidden="true" /></span>}
       </div>
       <div className="page-actions">
@@ -424,7 +405,6 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
           <button type="button" aria-pressed={view === "board"} onClick={() => choose("board")}><Columns3 className="size-3.5" aria-hidden="true" />Board</button>
           <button type="button" aria-pressed={view === "list"} onClick={() => choose("list")}><List className="size-3.5" aria-hidden="true" />List</button>
         </div>
-        {canRun && <Button asChild><a href="#/new" title="New job (n)"><Plus className="size-4" aria-hidden="true" />New job</a></Button>}
       </div>
     </header>
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
@@ -437,5 +417,5 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
         ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
         : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}
     </div>}
-  </div>;
+  </section>;
 }

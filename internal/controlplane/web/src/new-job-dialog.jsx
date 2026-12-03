@@ -1,18 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, FolderGit2, LoaderCircle, Play, Plus } from "lucide-react";
+import { FolderGit2, LoaderCircle, Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { api, SignedOutError } from "./api.js";
 import { onlineHarnessSet } from "./automations.js";
-import { canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPipeline, keyFor, modelPlaceholder, pipelineInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
+import { branchPreview, canStart, harnessOptionLabel, hasOnlineRunner, initialInputValues, initialPipeline, jobKinds, keyFor, modelPlaceholder, pipelineInputs, runRequest, supportedHarnesses, titleOf } from "./new-job.js";
 import { jobHref } from "./routes.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineAgents } from "./agents.js";
 
 function NewJobSkeleton() {
-  return <div className="new-job page-skeleton new-job-skeleton" role="status" aria-busy="true">
+  return <div className="modal-body new-job-skeleton" role="status" aria-busy="true">
     <span className="sr-only">Loading pipelines</span>
     <div aria-hidden="true">
       <span className="skeleton skeleton-label skeleton-field-label" style={{ width: "76px" }} />
@@ -45,44 +46,22 @@ function NewJobSkeleton() {
       <span className="skeleton skeleton-textarea" />
       <span className="skeleton skeleton-meta" style={{ width: "210px", marginTop: "6px" }} />
     </div>
-    <div className="new-job-actions" aria-hidden="true">
-      <span className="skeleton skeleton-button" style={{ width: "108px", height: "36px" }} />
+    <div className="modal-foot" aria-hidden="true">
       <span className="skeleton skeleton-meta" style={{ width: "96px" }} />
+      <span className="skeleton skeleton-button" style={{ width: "108px", height: "36px" }} />
     </div>
   </div>;
 }
 
-function NewJobNoRepos({ isAdmin }) {
-  return <section className="panel empty-panel new-job-empty" aria-labelledby="new-job-empty-title">
-    <div className="empty-panel-head">
-      <FolderGit2 className="size-5" aria-hidden="true" />
-      <h2 id="new-job-empty-title" className="chart-title">No repositories connected</h2>
-    </div>
-    <p className="page-note">
-      {isAdmin
-        ? "Connect at least one GitHub repository before starting a job."
-        : "No repositories are connected yet. Ask an admin to connect a repository before starting a job."}
-    </p>
-    <div className="empty-panel-actions">
-      {isAdmin && <Button asChild>
-        <a href="#/settings/projects">
-          <Plus className="size-4" aria-hidden="true" />
-          Connect a repository
-        </a>
-      </Button>}
-      <Button asChild variant="outline">
-        <a href="#/jobs">Back to Jobs</a>
-      </Button>
-    </div>
-  </section>;
-}
-
-// NewJobPage starts a job through the run API, like curl or a tracker would.
-export function NewJobPage({ role = "admin", onSignedOut }) {
+// NewJobDialog starts a job in a project through the run API, like curl or a
+// tracker would. The job works on the project's repository, and once it
+// starts its page opens.
+export function NewJobDialog({ project, onClose, onSignedOut }) {
   const [options, setOptions] = useState(null);
   const [pipeline, setPipeline] = useState("");
-  const [repo, setRepo] = useState("");
+  const repo = project.repo;
   const [baseBranch, setBaseBranch] = useState("");
+  const [kind, setKind] = useState("feature");
   const [inputs, setInputs] = useState({});
   const [harness, setHarness] = useState("");
   const [model, setModel] = useState("");
@@ -94,7 +73,11 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
   const lastKey = useRef(null);
   const loadSeq = useRef(0);
   const mounted = useRef(true);
+  const promptRef = useRef(null);
   useEffect(() => () => { mounted.current = false; }, []);
+  // The prompt is what needs writing, so it has focus once the form is there.
+  const loaded = Boolean(options);
+  useEffect(() => { if (loaded) promptRef.current?.focus(); }, [loaded]);
 
   const loadOptions = useCallback(async () => {
     const seq = ++loadSeq.current;
@@ -105,20 +88,18 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
         return { loaded: false, runners: [] };
       });
     try {
-      const [pipelinesRes, repositories, runners] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/repositories"), loadRunners]);
+      const [pipelinesRes, runners] = await Promise.all([api("/api/v1/pipelines"), loadRunners]);
       if (!mounted.current || seq !== loadSeq.current) return;
       const pipelineList = pipelinesRes.pipelines || pipelinesRes.presets || [];
       const firstPipeline = initialPipeline(pipelineList, pipelinesRes.default);
       const firstPipelineObj = pipelineList.find(item => item.name === firstPipeline);
       setOptions({
         pipelines: pipelineList,
-        repositories: repositories.repositories,
         runners: runners.runners,
         runnersLoaded: runners.loaded,
       });
       setPipeline(firstPipeline);
       setInputs(initialInputValues(firstPipelineObj));
-      setRepo(repositories.repositories[0] || "");
       setLoadError("");
     } catch (failure) {
       if (!mounted.current || seq !== loadSeq.current) return;
@@ -162,15 +143,16 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
     if (!ready) return;
     setPending(true);
     setError("");
-    const fields = declaredInputs.length > 0 ? { pipeline, repo, prompt, inputs } : { pipeline, repo, prompt };
+    const fields = declaredInputs.length > 0 ? { project: project.id, pipeline, prompt, inputs } : { project: project.id, pipeline, prompt };
     if (baseBranch.trim()) fields.base_branch = baseBranch.trim();
     if (harness.trim()) fields.harness = harness.trim();
     if (model.trim()) fields.model = model.trim();
+    if (kind === "bug") fields.kind = kind;
     lastKey.current = keyFor(lastKey.current, fields);
     try {
       const job = await api("/machinist/run", {
         method: "POST",
-        body: runRequest({ key: lastKey.current.key, pipeline, repo, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model }),
+        body: runRequest({ key: lastKey.current.key, project: project.id, pipeline, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model, kind }),
       });
       if (mounted.current) window.location.hash = jobHref(job.id);
     } catch (failure) {
@@ -185,38 +167,27 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
   }
 
   const title = titleOf(prompt);
-  return <div className="page new-job-page">
-    <a className="back-link" href="#/jobs"><ArrowLeft className="size-3.5" aria-hidden="true" />Jobs</a>
-    <header className="page-head"><h1>New job</h1></header>
+  return <Dialog
+    id="new-job-title"
+    title={`New job in ${project.name}`}
+    meta={<><FolderGit2 className="size-3.5" aria-hidden="true" />{repo}</>}
+    busy={pending}
+    wide
+    onClose={onClose}
+  >
     {!options && !loadError && <NewJobSkeleton />}
-    {!options && loadError && <ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} />}
-    {options && !options.repositories.length && <NewJobNoRepos isAdmin={role === "admin"} />}
-    {options && options.repositories.length > 0 && options.runnersLoaded && !hasOnlineRunner(options.runners) && (
-      <p className="page-warning" role="status">
-        No runners are online. You can still start a job, and it will wait in the queue until a runner connects.{" "}
-        <a href="#/runners">View Runners</a>
-      </p>
-    )}
-    {options && options.repositories.length > 0 && <form className="new-job" onSubmit={submit}>
-      <div className="new-job-fields-row">
-        <div>
-          <label className="field-label" htmlFor="new-job-repo">Repository</label>
-          <Select id="new-job-repo" value={repo} onChange={setRepo} disabled={pending || !options.repositories.length}>
-            {options.repositories.map(name => <option key={name} value={name}>{name}</option>)}
-          </Select>
-        </div>
-        <div>
-          <label className="field-label" htmlFor="new-job-base-branch">Base branch <span className="field-optional">(optional)</span></label>
-          <input
-            id="new-job-base-branch"
-            className="field-control"
-            value={baseBranch}
-            onChange={event => setBaseBranch(event.target.value)}
-            onKeyDown={submitOnShortcut}
-            placeholder="Repository default branch"
-            disabled={pending}
-          />
-        </div>
+    {!options && loadError && <div className="modal-body"><ErrorBanner message={loadError} onRetry={retryLoad} retrying={retrying} /></div>}
+    {options && <form className="modal-body new-job" onSubmit={submit}>
+      {options.runnersLoaded && !hasOnlineRunner(options.runners) && (
+        <p className="page-warning" role="status">
+          No runners are online. You can still start a job, and it will wait in the queue until a runner connects.{" "}
+          <a href="#/runners">View Runners</a>
+        </p>
+      )}
+      <div>
+        <label className="field-label" htmlFor="new-job-prompt">Prompt</label>
+        <textarea ref={promptRef} id="new-job-prompt" className="field-control new-job-prompt" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={submitOnShortcut} placeholder="What should the agent do? Paste a spec or describe the change." disabled={pending} />
+        <p className="field-hint">{title ? <>Title: <strong>{title}</strong></> : "The first line becomes the job's title."}</p>
       </div>
       <div>
         <label className="field-label" htmlFor="new-job-pipeline">Pipeline</label>
@@ -271,19 +242,38 @@ export function NewJobPage({ role = "admin", onSignedOut }) {
           />
         </div>
       </div>
-      <div>
-        <label className="field-label" htmlFor="new-job-prompt">Prompt</label>
-        <textarea id="new-job-prompt" className="field-control new-job-prompt" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={submitOnShortcut} placeholder="What should the agent do? Paste a spec or describe the change." disabled={pending} />
-        <p className="field-hint">{title ? <>Title: <strong>{title}</strong></> : "The first line becomes the job's title."}</p>
+      <div className="new-job-fields-row">
+        <div>
+          <label className="field-label" htmlFor="new-job-kind">Type</label>
+          <Select id="new-job-kind" value={kind} onChange={setKind} disabled={pending} aria-describedby="new-job-branch">
+            {jobKinds.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </Select>
+          <p id="new-job-branch" className="field-hint">Branch: <code>{branchPreview(kind, title)}</code></p>
+        </div>
+        <div>
+          <label className="field-label" htmlFor="new-job-base-branch">Base branch <span className="field-optional">(optional)</span></label>
+          <input
+            id="new-job-base-branch"
+            className="field-control"
+            value={baseBranch}
+            onChange={event => setBaseBranch(event.target.value)}
+            onKeyDown={submitOnShortcut}
+            placeholder="Repository default branch"
+            disabled={pending}
+          />
+        </div>
       </div>
       {error && <ErrorBanner message={error} />}
-      <div className="new-job-actions">
-        <Button type="submit" disabled={!ready} aria-busy={pending || undefined}>
-          {pending ? <LoaderCircle className="size-4 state-working" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
-          {pending ? "Starting" : "Start job"}
-        </Button>
-        <span className="field-hint new-job-shortcut">Ctrl or ⌘ + Enter</span>
-      </div>
+      <footer className="modal-foot">
+        <span className="field-hint new-job-shortcut">Ctrl or ⌘ + Enter to start</span>
+        <div className="modal-foot-actions">
+          <Button type="button" variant="outline" onClick={onClose} disabled={pending}>Cancel</Button>
+          <Button type="submit" disabled={!ready} aria-busy={pending || undefined}>
+            {pending ? <LoaderCircle className="size-4 state-working" aria-hidden="true" /> : <Play className="size-4" aria-hidden="true" />}
+            {pending ? "Starting" : "Start job"}
+          </Button>
+        </div>
+      </footer>
     </form>}
-  </div>;
+  </Dialog>;
 }

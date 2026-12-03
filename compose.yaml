@@ -19,8 +19,9 @@ x-machinist: &machinist
     dockerfile: deploy/docker/Dockerfile
   init: true
   volumes:
-    # config.yaml, runner.yaml and factory/: edit them on the host, then run
-    # docker compose exec control-plane machinist reload.
+    # config.yaml and runner.yaml: edit them on the host, then run
+    # docker compose exec control-plane machinist reload. Pipelines, agents,
+    # scripts and prompts live in the database: edit them in Settings.
     - ${MACHINIST_CONFIG_DIR:-./machinist-config}:/config
     # The control plane's database. A named volume, not a bind mount, so
     # SQLite locking stays correct on every host.

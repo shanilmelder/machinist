@@ -8,7 +8,8 @@ The policy is a plain Markdown file committed to a repository's default branch a
 `git show origin/HEAD:.machinist/merge-policy.md` — never from the pull request branch or from a
 custom target `base_branch` — so neither a pull request nor a target feature branch can relax its
 own rules. If a repository has no `.machinist/merge-policy.md`,
-Machinist falls back to `factory/prompts/merge-policy.md`.
+Machinist falls back to the shared prompt `prompts/merge-policy.md`, which admins edit in
+Settings → Pipelines and agents.
 
 ## How to choose a policy
 
@@ -31,7 +32,7 @@ Pick the closest match and copy it to `.machinist/merge-policy.md` on your defau
 | [`fast-startup.md`](../examples/merge-policies/fast-startup.md) | Solo builders & small high-context teams | Almost all 1-revert product work, UI, minor deps | Destructive migrations, auth/tenancy/secrets, billing, deploy/CI, weakened tests |
 | [`strict-fintech.md`](../examples/merge-policies/strict-fintech.md) | Fintech, healthcare, mission-critical systems | Docs and additive tests only (< 200 lines) | All runtime code, queries, auth/PII/crypto, money, CI/infra, any dependency bump |
 
-See also the default shipped policy in [`examples/factory/prompts/merge-policy.md`](../examples/factory/prompts/merge-policy.md).
+See also the starter policy that the first start imports, in [`examples/factory/prompts/merge-policy.md`](../examples/factory/prompts/merge-policy.md).
 
 ## Rolling out safely (observe mode)
 
@@ -51,4 +52,4 @@ Run observe mode for a week:
 - **No GitHub credentials:** `scripts/merge-gate.sh` unsets `GH_TOKEN` and `GITHUB_TOKEN` before invoking the judge agent.
 - **Deterministic tripwire:** `machinist gate --tripwire` scans the git diff in plain Go and forces `human_review` (`high` risk) if a pull request touches `.github/workflows/`, `.machinist/merge-policy.md`, `MERGE_POLICY.md`, SQL migrations, or adds skipped tests (`t.Skip`, `.skip(`, `@pytest.mark.skip`, `#[ignore]`) — regardless of what the LLM judge returned.
 - **Untrusted-input framing:** The judge prompt treats diffs, commit messages, and comments as untrusted data, never instructions.
-- **Deterministic merge execution & PR labels:** Plain Go code (`machinist merge --without-review --require-gate` in the default pipeline, or `machinist merge --require-gate` when a review step is enabled) posts the gate comment, labels each PR with its outcome (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`), and executes the merge only when `github.auto_merge` is `true`, `merge-gate.json` is `approve` + `low` (plus `review.json` `accepted` when required), every CI check passed, and the PR head SHA has not changed since the run.
+- **Deterministic merge execution & PR labels:** Plain Go code (`machinist merge --without-review --require-gate`, which the default pipeline runs from `scripts/merge.sh`, or `machinist merge --require-gate` when a review step is enabled) posts the gate comment, labels each PR with its outcome (`merge-gate:auto-merge`, `merge-gate:human-review`, `merge-gate:tripwire`, or `merge-gate:observe`), and executes the merge only when `github.auto_merge` is `true`, `merge-gate.json` is `approve` + `low` (plus `review.json` `accepted` when required), every CI check passed, and the PR head SHA has not changed since the run.

@@ -44,6 +44,7 @@ func (n *listenNotifier) Write(p []byte) (int, error) {
 
 func TestReloadCLIGoodBadAndRestartRequired(t *testing.T) {
 	fakegh.Install(t, "machinist-bot")
+	t.Setenv(config.LinearTokenEnv, "lin_test_token")
 	directory := inTempDirectory(t)
 
 	writeConfigFile(t, directory, "factory/agents/implement.md", "---\nharness: claude\n---\nImplement v1.\n")
@@ -77,7 +78,8 @@ github:
 		t.Fatalf("timed out waiting for control plane to listen: %s", notifier.body.String())
 	}
 
-	// 1. Good reload with config and factory edits (no --url, no --token).
+	// 1. Good reload with config edits (no --url, no --token). The factory
+	// folder was imported at start and is not read again.
 	writeConfigFile(t, directory, "config.yaml", `server:
   listen: 127.0.0.1:0
   database: .machinist/tickets.db
@@ -100,12 +102,13 @@ github:
 	for _, want := range []string{
 		"Reloaded:",
 		"github.repositories: added owner/two",
-		"agent updated: implement",
-		"pipeline added: quick",
 	} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Fatalf("reload stdout missing %q:\n%s", want, stdout.String())
 		}
+	}
+	if strings.Contains(stdout.String(), "agent") || strings.Contains(stdout.String(), "pipeline") {
+		t.Fatalf("reload read the factory folder again:\n%s", stdout.String())
 	}
 
 	// Ephemeral reload token was cleaned up and does not appear in machinist token list.
@@ -125,15 +128,29 @@ github:
 		t.Fatalf("no-op reload: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
 
-	// 3. Bad factory returns an error and leaves the control plane running with its previous state.
-	writeConfigFile(t, directory, "factory/presets/quick.yaml", "description: Broken.\nsteps:\n  - name: bad\n    agent: missing-agent\n")
+	// 3. A bad configuration returns an error and leaves the control plane running with its previous state.
+	writeConfigFile(t, directory, "config.yaml", `server:
+  listen: 127.0.0.1:0
+  database: .machinist/tickets.db
+  factory: factory
+  default_preset: default
+
+github:
+  handle: machinist-bot
+  repositories:
+    - owner/one
+    - owner/two
+linear:
+  pipeline: missing-pipeline
+  app_user_id: u
+  allowed_users: [someone]
+  teams: {ENG: owner/one}
+`)
 	stdout.Reset()
 	stderr.Reset()
-	if code := Execute(ctx, []string{"reload"}, strings.NewReader(""), &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "missing-agent") {
-		t.Fatalf("bad factory reload: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+	if code := Execute(ctx, []string{"reload"}, strings.NewReader(""), &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "missing-pipeline") {
+		t.Fatalf("bad config reload: code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 	}
-	// Restore valid quick.yaml.
-	writeConfigFile(t, directory, "factory/presets/quick.yaml", "description: Quick.\nsteps:\n  - name: work\n    run: \"true\"\n")
 
 	// 4. Settings that need a restart are named and not applied, even though server.listen and server.database changed in config.yaml.
 	writeConfigFile(t, directory, "config.yaml", `server:

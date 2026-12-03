@@ -42,6 +42,10 @@ type WorkspaceOptions struct {
 	Environment []string
 	// Home is private to the run unless the runner shares the user's login.
 	Home string
+	// CacheDirectory outlives runs, so a step can keep what it would otherwise
+	// fetch again each run, such as a copy of the repository. Steps see it as
+	// MACHINIST_CACHE_DIR. Empty when the runner keeps nothing between runs.
+	CacheDirectory string
 }
 
 // Workspace is an empty directory, the control directory beside it and the
@@ -151,6 +155,12 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 	}
 	if request.MergeSHA != "" {
 		environment = append(environment, "MACHINIST_MERGE_SHA="+request.MergeSHA)
+	}
+	if options.CacheDirectory != "" {
+		if err := os.MkdirAll(options.CacheDirectory, 0o700); err != nil {
+			return nil, err
+		}
+		environment = append(environment, "MACHINIST_CACHE_DIR="+options.CacheDirectory)
 	}
 	environment = withScriptsOnPath(environment, control)
 	for _, name := range slices.Sorted(maps.Keys(request.Vars)) {

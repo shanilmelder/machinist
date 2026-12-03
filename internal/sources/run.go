@@ -35,7 +35,10 @@ func ResolvePipelineAlias(pipeline, preset string) (string, error) {
 
 // RunRequest starts a job. Any system can send one: a tracker, a schedule or curl.
 type RunRequest struct {
-	Key        string            `json:"key"`
+	Key string `json:"key"`
+	// Project is the project the job belongs to. Without it, the project is
+	// the one that works on vars.repo.
+	Project    string            `json:"project,omitempty"`
 	Pipeline   string            `json:"pipeline,omitempty"`
 	Preset     string            `json:"preset,omitempty"`
 	BaseBranch string            `json:"base_branch,omitempty"`
@@ -44,6 +47,9 @@ type RunRequest struct {
 	Harness    string            `json:"harness,omitempty"`
 	Model      string            `json:"model,omitempty"`
 	RunsOn     []string          `json:"runs_on,omitempty"`
+	// Kind is feature (the default) or bug. It names the job's branch:
+	// feature/<title>-<id> or bug-fix/<title>-<id>.
+	Kind string `json:"kind,omitempty"`
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
@@ -71,15 +77,21 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 	if err != nil {
 		return tickets.Ticket{}, false, invalid("runs_on: %v", err)
 	}
+	kind, err := tickets.NormalizeKind(request.Kind)
+	if err != nil {
+		return tickets.Ticket{}, false, invalid("%v", err)
+	}
 	origin := request.Origin
 	if origin == "" {
 		origin = tickets.OriginAPI
 	}
 	return i.start(ctx, start{
+		kind:       kind,
 		source:     "run",
 		origin:     origin,
 		key:        "run:" + request.Key,
 		preset:     pipeline,
+		project:    request.Project,
 		repo:       request.Vars[repoVar],
 		baseBranch: request.BaseBranch,
 		vars:       request.Vars,
@@ -137,10 +149,12 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // origin is where it came from, such as web or linear, and link is the URL
 // of the original issue or message, if there is one.
 type start struct {
-	source, origin, link, key, preset, repo, baseBranch, prompt, harness, model, by string
-	parentTicketID, mergeSHA                                                        string
-	vars                                                                            map[string]string
-	runsOn                                                                          []string
+	source, origin, link, key, preset, project, repo, baseBranch, prompt, harness, model, by string
+	// kind is feature or bug; empty is a feature.
+	kind                     string
+	parentTicketID, mergeSHA string
+	vars                     map[string]string
+	runsOn                   []string
 	// preResolved skips re-looking up the preset and resolving its vars when
 	// the caller (such as Poller) has already validated against Intake.
 	preResolved  bool
@@ -169,12 +183,9 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 			return tickets.Ticket{}, false, invalid("pipeline %q does not exist", job.preset)
 		}
 	}
-	repository, connected, err := i.repository(ctx, job.repo)
+	project, repository, err := i.project(ctx, job.project, job.repo)
 	if err != nil {
 		return tickets.Ticket{}, false, err
-	}
-	if !connected {
-		return tickets.Ticket{}, false, invalid("vars.repo %q is not connected", job.repo)
 	}
 	resolvedVars := job.resolvedVars
 	if !job.preResolved {
@@ -198,6 +209,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		return tickets.Ticket{}, false, invalid("prompt is required")
 	}
 	return i.Store.CreateTicket(ctx, tickets.NewTicket{
+		ProjectID:      project.ID,
 		Source:         job.source,
 		Origin:         job.origin,
 		SourceURL:      job.link,
@@ -212,6 +224,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		Vars:           resolvedVars,
 		ParentTicketID: job.parentTicketID,
 		MergeSHA:       job.mergeSHA,
+		Kind:           job.kind,
 		CreatedBy:      job.by,
 		SourceKey:      job.key,
 	})

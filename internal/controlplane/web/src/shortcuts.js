@@ -26,7 +26,7 @@ export function hasOpenDialog(doc = typeof document !== "undefined" ? document :
 }
 
 // isNewJobShortcut reports whether a keydown event should trigger the global
-// "n" shortcut to open #/new.
+// "n" shortcut, which starts a new job in a project.
 export function isNewJobShortcut(event, doc = typeof document !== "undefined" ? document : null) {
   if (!event || event.defaultPrevented || event.isComposing || event.repeat) return false;
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;

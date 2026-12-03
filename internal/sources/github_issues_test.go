@@ -410,6 +410,9 @@ func newGHPolling(t *testing.T, repos ...string) *ghPolling {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	for _, repo := range repos {
+		giveProject(t, store, repo)
+	}
 
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	tracker := &GitHubIssues{

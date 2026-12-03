@@ -105,7 +105,9 @@ Pick out the `id` of each person who may send Machinist work. These go in `allow
 ### 4. Add the `linear` section
 
 Add a `linear` section to `config.yaml`. Each repository it names must be connected: in
-`github.repositories`, or added in **Settings → Projects**.
+`github.repositories`, or added in **Settings → Repositories**. Each one also needs a Machinist
+[project](projects.md), because every job belongs to one. `projects` below maps **Linear**
+projects to repositories; it does not make Machinist projects.
 
 ```yaml
 linear:
@@ -123,9 +125,9 @@ linear:
 | --- | --- |
 | `app_user_id` | The Machinist app's Linear user. Delegating or assigning an issue to it starts a job |
 | `allowed_users` | The Linear user IDs who may start jobs. A delegation or assignment by anyone else is ignored |
-| `pipeline` | The default pipeline Linear jobs use (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
-| `projects` | Linear project, by name or ID, to repository. Names match in any case. Each repository must be in `github.repositories` or **Settings → Projects** |
-| `teams` | Linear team key to repository, for issues whose project is not in `projects`. Each repository must be in `github.repositories` or **Settings → Projects** |
+| `pipeline` | The default pipeline Linear jobs use (legacy alias: `preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
+| `projects` | Linear project, by name or ID, to repository. Names match in any case. Each repository must be in `github.repositories` or **Settings → Repositories** |
+| `teams` | Linear team key to repository, for issues whose project is not in `projects`. Each repository must be in `github.repositories` or **Settings → Repositories** |
 | `poll_interval` | Time between polls. Defaults to `60s`, and must be at least `10s` |
 | `max_jobs_per_hour` | The most jobs Linear can start in any hour. Defaults to 20 |
 
@@ -144,7 +146,7 @@ pipeline does not exist, or if the pipeline declares required inputs with no `de
 2. In Linear, make a small test issue in a connected team, such as "Add a sentence to the
    README saying hello". Delegate or assign it to Machinist.
 3. Within a minute, the issue moves to **In Progress** and Machinist comments that it is
-   working on it. The job shows on the web app's Jobs page.
+   working on it. The job shows on its project's page in the web app.
 
 If nothing happens, read the control plane's log. A wrong client ID or secret shows as
 `linear: get an access token from the client credentials: ...` on each poll. An issue
@@ -171,16 +173,20 @@ the client ID and secret win.
    and team map to no repository. It comments once each time the issue is handed to it, not
    on every edit.
 
+The job belongs to the Machinist [project](projects.md) of that repository. If the repository
+has none, no job starts, and the control plane logs
+`machinist: linear issue ENG-142 ignored: invalid request: owner/name has no project; create one for it first`.
+
 ## Choose a pipeline per issue
 
 By default, Linear jobs run the `linear.pipeline` configured in `config.yaml` (or
-`server.default_pipeline` if unset). To run a different pipeline for a specific issue, add a
+the default pipeline if unset). To run a different pipeline for a specific issue, add a
 `pipeline:<name>` label to the issue (legacy alias: `preset:<name>`, matched case-insensitively on
 the prefix with whitespace trimmed), such as `pipeline:spec-and-build` or
 `pipeline:cross-model-review`.
 
-- The named pipeline is validated against the currently loaded factory pipelines (including changes
-  applied live with `machinist reload`).
+- The named pipeline is checked against the pipelines as they are now, including any just saved
+  in the web app.
 - If an issue has multiple `pipeline:` / `preset:` labels naming different pipelines, names a
   pipeline that does not exist, or names a pipeline declaring required
   [pipeline inputs](factory.md#pipeline-inputs) with no `default:`, Machinist does not start a job

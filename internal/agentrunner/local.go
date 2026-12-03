@@ -50,7 +50,7 @@ func (l *Local) workspaceOptions(request runner.RunRequest, root string) (runner
 	if err != nil {
 		return runner.WorkspaceOptions{}, err
 	}
-	options := runner.WorkspaceOptions{Request: request, Root: root, GitHubToken: token, Home: filepath.Join(root, "home")}
+	options := runner.WorkspaceOptions{Request: request, Root: root, GitHubToken: token, Home: filepath.Join(root, "home"), CacheDirectory: filepath.Join(l.config.DataDirectory, "cache")}
 	options.Environment = append(l.environment(environmentAllowlist), l.environment(l.config.Env)...)
 	if l.config.Login {
 		options.Environment = append(options.Environment, l.environment(loginAllowlist)...)

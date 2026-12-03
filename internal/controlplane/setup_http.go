@@ -50,8 +50,8 @@ type SetupCheck struct {
 	Link string `json:"link,omitempty"`
 }
 
-// ProjectView is one repository Machinist works on.
-type ProjectView struct {
+// RepositoryView is one repository Machinist works on.
+type RepositoryView struct {
 	Repo string `json:"repo"`
 	// Source is config when the repository is listed in config.yaml, and app
 	// when someone added it in the web app. Only app ones can be removed here.
@@ -61,13 +61,12 @@ type ProjectView struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-// Setup is the setup page: the checklist and the projects.
+// Setup is the setup page: the checklist and the connected repositories.
 type Setup struct {
-	Ready          bool                 `json:"ready"`
-	Checks         []SetupCheck         `json:"checks"`
-	Projects       []ProjectView        `json:"projects"`
-	InstallURL     string               `json:"install_url,omitempty"`
-	FactoryUpdates []factory.FileUpdate `json:"factory_updates,omitempty"`
+	Ready        bool             `json:"ready"`
+	Checks       []SetupCheck     `json:"checks"`
+	Repositories []RepositoryView `json:"repositories"`
+	InstallURL   string           `json:"install_url,omitempty"`
 }
 
 // hasGitHubToken reports whether the control plane process has a fallback
@@ -129,28 +128,45 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		setup.Checks = append(setup.Checks, check)
 	}
 
-	setup.Projects, err = s.projects(ctx, refresh)
+	setup.Repositories, err = s.repositories(ctx, refresh)
 	if err != nil {
 		return setup, err
 	}
-	projects := SetupCheck{Name: "Projects", Required: true, OK: len(setup.Projects) > 0}
+	repositories := SetupCheck{Name: "Repositories", Required: true, OK: len(setup.Repositories) > 0}
 	broken := 0
-	for _, project := range setup.Projects {
-		if project.Problem != "" {
+	for _, repository := range setup.Repositories {
+		if repository.Problem != "" {
 			broken++
 		}
 	}
 	switch {
-	case len(setup.Projects) == 0:
-		projects.Detail = "No repository is connected yet."
-		projects.Fix = "Add one on the Projects page."
+	case len(setup.Repositories) == 0:
+		repositories.Detail = "No repository is connected yet."
+		repositories.Fix = "Add one on the Repositories page."
 	case broken > 0:
-		projects.OK = false
-		projects.Detail = fmt.Sprintf("The GitHub App cannot reach %d of %d repositories.", broken, len(setup.Projects))
-		projects.Fix = "Install the app on them."
-		projects.Link = setup.InstallURL
+		repositories.OK = false
+		repositories.Detail = fmt.Sprintf("The GitHub App cannot reach %d of %d repositories.", broken, len(setup.Repositories))
+		repositories.Fix = "Install the app on them."
+		repositories.Link = setup.InstallURL
 	default:
-		projects.Detail = fmt.Sprintf("%d connected.", len(setup.Projects))
+		repositories.Detail = fmt.Sprintf("%d connected.", len(setup.Repositories))
+	}
+	setup.Checks = append(setup.Checks, repositories)
+
+	// Every job belongs to a project, so nothing can start without one.
+	projectList, err := s.store.Projects(ctx)
+	if err != nil {
+		return setup, err
+	}
+	projects := SetupCheck{Name: "Projects", Required: true, OK: len(projectList) > 0}
+	if projects.OK {
+		projects.Detail = "1 project."
+		if len(projectList) > 1 {
+			projects.Detail = fmt.Sprintf("%d projects.", len(projectList))
+		}
+	} else {
+		projects.Detail = "No project yet. Every job belongs to one."
+		projects.Fix = "Create one on the dashboard, for a connected repository."
 	}
 	setup.Checks = append(setup.Checks, projects)
 
@@ -180,31 +196,27 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	}
 	setup.Checks = append(setup.Checks, ghIssues)
 
-	if check, ok := factoryCheck(st.factory); ok {
-		setup.Checks = append(setup.Checks, check)
-		setup.FactoryUpdates = append([]factory.FileUpdate(nil), st.factory.Updates...)
-	}
-
 	setup.Ready = !slices.ContainsFunc(setup.Checks, func(check SetupCheck) bool { return check.Required && !check.OK })
 	return setup, nil
 }
 
-// projects lists every connected repository, and asks the GitHub App about each.
-func (s *Server) projects(ctx context.Context, refresh bool) ([]ProjectView, error) {
+// repositories lists every connected repository, and asks the GitHub App
+// about each.
+func (s *Server) repositories(ctx context.Context, refresh bool) ([]RepositoryView, error) {
 	app := s.state().app
-	added, err := s.store.Projects(ctx)
+	added, err := s.store.Repositories(ctx)
 	if err != nil {
 		return nil, err
 	}
-	views := []ProjectView{}
+	views := []RepositoryView{}
 	for _, repository := range s.intake.ConfigRepositories() {
-		views = append(views, ProjectView{Repo: repository, Source: "config"})
+		views = append(views, RepositoryView{Repo: repository, Source: "config"})
 	}
-	for _, project := range added {
-		if slices.ContainsFunc(views, func(view ProjectView) bool { return strings.EqualFold(view.Repo, project.Repo) }) {
+	for _, repository := range added {
+		if slices.ContainsFunc(views, func(view RepositoryView) bool { return strings.EqualFold(view.Repo, repository.Repo) }) {
 			continue
 		}
-		views = append(views, ProjectView{Repo: project.Repo, Source: "app", AddedBy: project.AddedBy})
+		views = append(views, RepositoryView{Repo: repository.Repo, Source: "app", AddedBy: repository.AddedBy})
 	}
 	if app != nil && len(views) > 0 {
 		var wait sync.WaitGroup
@@ -229,7 +241,7 @@ func (s *Server) getSetup(w http.ResponseWriter, r *http.Request, _ string) {
 	writeJSON(w, http.StatusOK, setup)
 }
 
-func (s *Server) addProject(w http.ResponseWriter, r *http.Request, tokenName string) {
+func (s *Server) addRepository(w http.ResponseWriter, r *http.Request, tokenName string) {
 	var request struct {
 		Repo string `json:"repo"`
 	}
@@ -249,7 +261,7 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request, tokenName st
 			return
 		}
 	}
-	if err := s.store.AddProject(r.Context(), repository, tokenName); err != nil {
+	if err := s.store.AddRepository(r.Context(), repository, tokenName); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -261,21 +273,29 @@ func (s *Server) addProject(w http.ResponseWriter, r *http.Request, tokenName st
 	s.getSetup(w, r, tokenName)
 }
 
-var errConfigProject = errors.New("this repository is listed in config.yaml; remove it there")
+var errConfigRepository = errors.New("this repository is listed in config.yaml; remove it there")
 
-func (s *Server) removeProject(w http.ResponseWriter, r *http.Request, tokenName string) {
+func (s *Server) removeRepository(w http.ResponseWriter, r *http.Request, tokenName string) {
 	repository := r.PathValue("owner") + "/" + r.PathValue("name")
 	if slices.ContainsFunc(s.intake.ConfigRepositories(), func(listed string) bool { return strings.EqualFold(listed, repository) }) {
-		writeError(w, http.StatusConflict, errConfigProject)
+		writeError(w, http.StatusConflict, errConfigRepository)
 		return
 	}
-	removed, err := s.store.RemoveProject(r.Context(), repository)
+	// A project's jobs need its repository, so the project goes first.
+	if project, err := s.store.ProjectForRepo(r.Context(), repository); err == nil {
+		writeError(w, http.StatusConflict, fmt.Errorf("project %q works on %s; delete the project first", project.Name, repository))
+		return
+	} else if !errors.Is(err, tickets.ErrNotFound) {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	removed, err := s.store.RemoveRepository(r.Context(), repository)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	if !removed {
-		writeError(w, http.StatusNotFound, fmt.Errorf("%s is not a project", repository))
+		writeError(w, http.StatusNotFound, fmt.Errorf("%s is not connected", repository))
 		return
 	}
 	s.githubCache.invalidateRepo(repository)
@@ -333,34 +353,4 @@ func (s *Server) harnessCheck(loaded *factory.Factory, runners []tickets.Runner)
 		check.Link = docs + "runners.md"
 	}
 	return check, true
-}
-
-// factoryCheck reports shipped factory files that are out of date, edited
-// against an older shipped version, or missing.
-func factoryCheck(loaded *factory.Factory) (SetupCheck, bool) {
-	if loaded == nil || len(loaded.Updates) == 0 {
-		return SetupCheck{}, false
-	}
-	names := make([]string, len(loaded.Updates))
-	for i, update := range loaded.Updates {
-		switch update.Status {
-		case factory.FileEdited:
-			names[i] = update.Path + " (edited)"
-		case factory.FileMissing:
-			names[i] = update.Path + " (missing)"
-		default:
-			names[i] = update.Path
-		}
-	}
-	noun := fmt.Sprintf("%d factory files are", len(names))
-	if len(names) == 1 {
-		noun = "1 factory file is"
-	}
-	return SetupCheck{
-		Name:    "Factory",
-		OK:      false,
-		Warning: true,
-		Detail:  fmt.Sprintf("%s out of date: %s.", noun, strings.Join(names, ", ")),
-		Fix:     "Run machinist factory upgrade, then machinist reload.",
-	}, true
 }

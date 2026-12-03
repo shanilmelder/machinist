@@ -2,14 +2,14 @@ import React, { useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { settingsHref } from "./routes.js";
 import { defaultSettingsPage, visibleSettingsPages } from "./settings.js";
-import { factoryUpdates, missingSteps } from "./setup.js";
-import { OverviewPage, ProjectsPage } from "./setup-page.jsx";
+import { missingSteps } from "./setup.js";
+import { OverviewPage, RepositoriesPage } from "./setup-page.jsx";
 import { GitHubPage, LinearPage, PipelinesPage, TokensPage } from "./settings-pages.jsx";
 import { AccountPage, TeamPage } from "./team-pages.jsx";
 
 const pages = {
   overview: OverviewPage,
-  projects: ProjectsPage,
+  repositories: RepositoriesPage,
   github: GitHubPage,
   linear: LinearPage,
   tokens: TokensPage,
@@ -20,14 +20,13 @@ const pages = {
 
 // SettingsPage shows how Machinist is configured, one topic a page, beside a
 // side nav. Non-admins only see Pipelines and My Account.
-export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onSetupChange }) {
+export function SettingsPage({ page, item = null, setup, me, role = "admin", onSignedOut, onSetupChange }) {
   const allowed = visibleSettingsPages(role);
   const allowedSet = new Set(allowed.map(([name]) => name));
   const resolvedPage = allowedSet.has(page) ? page : defaultSettingsPage(role);
   const Page = pages[resolvedPage] || AccountPage;
   const isAdmin = role === "admin";
   const missing = isAdmin && missingSteps(setup).length > 0;
-  const outdatedFactory = isAdmin && factoryUpdates(setup).length > 0;
 
   useEffect(() => {
     document.querySelector(".settings-nav-item-active")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
@@ -39,11 +38,10 @@ export function SettingsPage({ page, setup, me, role = "admin", onSignedOut, onS
       {allowed.map(([name, label]) => <a key={name} href={settingsHref(name)} aria-current={name === resolvedPage ? "page" : undefined} className={cn("settings-nav-item", name === resolvedPage && "settings-nav-item-active")}>
         {label}
         {name === "overview" && missing && <span className="nav-dot" aria-label="Setup needs attention" />}
-        {name === "pipelines" && outdatedFactory && <span className="nav-dot" aria-label="Factory files are out of date" />}
       </a>)}
     </nav>
     <div className="settings-body">
-      <Page key={resolvedPage} setup={setup} me={me} onSignedOut={onSignedOut} onChange={onSetupChange} />
+      <Page key={resolvedPage} setup={setup} me={me} item={item} isAdmin={isAdmin} onSignedOut={onSignedOut} onChange={onSetupChange} />
     </div>
   </div>;
 }
