@@ -59,7 +59,8 @@ machinist update --nightly  # latest nightly build (alias: machinist upgrade)
 ## Quick start
 
 This runs the control plane and one local runner on your machine using the `machinist` binary
-from [Install](#install) (to build from source instead, see [Development](docs/development.md)).
+from [Install](#install) (to build from source instead, see [Development](docs/development.md); to
+run everything in Docker, including on Windows, see [Docker Compose](docs/docker.md)).
 You need Git, the GitHub CLI signed in with `gh auth login`, and a supported coding agent CLI on
 your `PATH` (`claude`, `codex`, `pi`, or `agy`). Give the GitHub CLI the `workflow` scope too, so
 jobs can push changes to `.github/workflows/`:

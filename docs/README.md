@@ -22,6 +22,7 @@ Start with the [quick start](../README.md#quick-start).
 | [Runners](runners.md) | Add local, Docker (with optional gVisor), and Kubernetes runners |
 | [Credentials](credentials.md) | Choose the credentials steps get |
 | [GitHub App](github-app.md) | Give each run a short-lived token for its own repository |
+| [Docker Compose](docker.md) | Run the control plane and a runner entirely in Docker, including on Windows |
 | [VM deployment](vm-deployment.md) | Run the control plane and a runner on a VM |
 | [Cloud Run deployment](cloud-run.md) | Run the control plane on Google Cloud Run with PostgreSQL and Secret Manager |
 | [Continuous deployment](local-factory/continuous-deployment.md) | Release to GKE |
