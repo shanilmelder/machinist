@@ -23,6 +23,7 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   let releaseOld, releaseRun, holdRun = false;
   let reruns = 0;
   const started = [];
+  const project = { id: "storefront", name: "Storefront", repo: "owner/repo", description: "The shop.", created_by: "alice", created_at: now, active_jobs: 0 };
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
   globalThis.fetch = async (url, options = {}) => {
     if (url === "/api/v1/auth/status") {
@@ -37,6 +38,8 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
     if (!signedIn) return reply(401, { error: "a token is required" });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
     if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"], name: "alice" });
+    if (url === "/api/v1/projects") return reply(200, { projects: [project] });
+    if (url === "/api/v1/projects/storefront") return reply(200, project);
     if (url === "/api/v1/tickets" || url.startsWith("/api/v1/tickets?")) {
       const list = [older, ticket];
       return reply(200, { tickets: list, total: list.length, limit: 50, offset: 0, has_more: false, done_total: list.length, done_limit: 20 });
@@ -87,17 +90,24 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await type("#token", "good");
   await act(async () => document.querySelector("form button").click());
 
-  // Jobs open as a board, and the List button shows the same jobs as rows.
+  // The old Jobs address opens the projects; jobs are listed in their project.
+  await eventually(() => assert.ok(document.querySelector('.project-card[href="#/projects/storefront"]')));
+  assert.equal(window.location.hash, "#/projects");
+  assert.equal(document.querySelector("h1").textContent, "Projects");
+  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Dashboard", "Projects", "Automations", "Runners", "Settings"]);
+  assert.match(document.querySelector(".project-card").textContent, /Storefront.*owner\/repo.*The shop\..*No active jobs/);
+  await act(async () => document.querySelector(".project-card").click());
+
+  // A project's jobs open as a board, and the List button shows the same jobs as rows.
   await eventually(() => assert.ok(document.querySelector(".board-card")));
-  assert.equal(document.querySelector("h1").textContent, "Jobs");
-  assert.deepEqual([...document.querySelectorAll("nav a")].map(link => link.textContent), ["Dashboard", "Jobs", "Automations", "Runners", "Settings"]);
+  assert.equal(document.querySelector("h1").textContent, "Storefront");
   assert.deepEqual([...document.querySelectorAll(".range button")].map(btn => btn.textContent), ["Board", "List"]);
   assert.deepEqual([...document.querySelectorAll(".board-column-head")].map(head => head.textContent), ["Queued0", "Running0", "Review0", "Done2"]);
   await act(async () => [...document.querySelectorAll(".range button")].find(button => button.textContent === "List").click());
   await eventually(() => assert.ok(document.querySelector("table.jobs tbody tr")));
   assert.equal(localStorage.getItem("machinist-jobs-view"), "list");
   assert.deepEqual([...document.querySelectorAll(".job-title")].map(cell => cell.textContent), ["Center the toasts", "An older job"]);
-  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Jobs");
+  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Projects");
 
   await act(async () => document.querySelector('a[href="#/jobs/t_new"]').click());
   await eventually(() => assert.equal(document.querySelector("h1").textContent, "Center the toasts"));
@@ -138,15 +148,21 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await act(async () => document.querySelector('[aria-labelledby="runs-chart"] .chart-column').dispatchEvent(new window.MouseEvent("mouseover", { bubbles: true })));
   await eventually(() => assert.match(document.querySelector('[aria-labelledby="runs-chart"] .chart-tooltip')?.textContent || "", /Nov 1.*Succeeded 0.*Failed 1/));
 
-  // Start a job from the form, and land on its page.
-  await act(async () => { window.location.hash = "#/jobs"; });
-  await eventually(() => assert.ok(document.querySelector('a[href="#/new"]')));
-  await act(async () => document.querySelector('.page-head a[href="#/new"]').click());
+  // New job on a project's page opens a dialog. Start a job there, and land on its page.
+  await act(async () => document.querySelector('nav a[href="#/projects"]').click());
+  await eventually(() => assert.ok(document.querySelector('.project-card[href="#/projects/storefront"]')));
+  await act(async () => document.querySelector(".project-card").click());
+  await eventually(() => assert.ok(document.querySelector("#new-job-open")));
+  assert.equal(document.querySelector("h1").textContent, "Storefront");
+  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Projects");
+  assert.equal(document.querySelector("#new-job-prompt"), null, "the form waits for New job");
+  await act(async () => document.querySelector("#new-job-open").click());
   await eventually(() => assert.ok(document.querySelector("#new-job-pipeline")));
-  assert.equal(document.querySelector("h1").textContent, "New job");
-  assert.equal(document.querySelector('nav a[aria-current="page"]').textContent, "Jobs");
+  const dialog = document.querySelector('[role="dialog"]');
+  assert.equal(dialog.querySelector("h2").textContent, "New job in Storefront");
+  assert.match(dialog.querySelector(".modal-meta").textContent, /owner\/repo/);
+  assert.equal(document.activeElement, document.querySelector("#new-job-prompt"), "the prompt has focus");
   assert.equal(document.querySelector("#new-job-pipeline").value, "coding", "the default pipeline is chosen");
-  assert.equal(document.querySelector("#new-job-repo").value, "owner/repo");
   assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Implement the prompt and open a pull request.");
   assert.deepEqual([...document.querySelectorAll(".preset-steps li")].map(item => item.textContent), ["checkout", "implement", "publish"]);
   assert.deepEqual([...document.querySelectorAll(".preset-agents .agent-badge")].map(badge => badge.title), ["Agent implement, on Claude Code, model the harness default", "Agent publish, on Claude Code, model the harness default"]);
@@ -155,12 +171,12 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
   await choose("#new-job-pipeline", "spec");
   assert.equal(document.querySelector("#new-job-pipeline-about p").textContent, "Write a spec.");
   await type("#new-job-prompt", "  Write a spec for dark mode\n\nCover the settings page.  ");
-  assert.match(document.querySelector(".field-hint").textContent, /Write a spec for dark mode/);
+  assert.match(document.querySelector(".new-job-prompt + .field-hint").textContent, /Write a spec for dark mode/);
   await act(async () => start().click());
   await eventually(() => assert.equal(document.querySelector("h1").textContent, "Center the toasts"));
   assert.equal(started.length, 1);
   assert.match(started[0].key, /^ui-/);
-  assert.deepEqual({ ...started[0], key: undefined }, { key: undefined, pipeline: "spec", vars: { repo: "owner/repo" }, prompt: "Write a spec for dark mode\n\nCover the settings page." });
+  assert.deepEqual({ ...started[0], key: undefined }, { key: undefined, project: "storefront", pipeline: "spec", vars: {}, prompt: "Write a spec for dark mode\n\nCover the settings page." });
 
   // #/settings/presets redirects cleanly to #/settings/pipelines and renders Pipelines and agents.
   await act(async () => { window.location.hash = "#/settings/presets"; });
@@ -169,7 +185,9 @@ test("sign in, find a job, then read what its steps printed", { timeout: 30000 }
 
   // A job that starts after someone has left the form must not pull them back.
   holdRun = true;
-  await act(async () => { window.location.hash = "#/new"; });
+  await act(async () => { window.location.hash = "#/projects/storefront"; });
+  await eventually(() => assert.ok(document.querySelector("#new-job-open")));
+  await act(async () => document.querySelector("#new-job-open").click());
   await eventually(() => assert.ok(document.querySelector("#new-job-prompt")));
   await type("#new-job-prompt", "Fix the footer");
   await act(async () => start().click());

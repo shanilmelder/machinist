@@ -139,8 +139,9 @@ func newReloadCommand(options *commandOptions) *cobra.Command {
 	var token string
 	command := &cobra.Command{
 		Use:   "reload",
-		Short: "Reload config.yaml and the factory on a running control plane",
-		Long: "Ask a running Machinist control plane to re-read config.yaml and the factory directory without restarting. " +
+		Short: "Reload config.yaml on a running control plane",
+		Long: "Ask a running Machinist control plane to re-read config.yaml without restarting. " +
+			"Pipelines, agents, scripts and prompts live in the database and change in Settings → Pipelines and agents, so they need no reload. " +
 			"By default it finds the control plane from the current configuration directory (or --config) and authenticates " +
 			"using the local database. Pass --url and --token (or set MACHINIST_URL and MACHINIST_TOKEN) to reload a remote control plane.",
 		Args: cobra.NoArgs,
@@ -277,8 +278,5 @@ func printReloadResult(out io.Writer, result controlplane.ReloadResult) {
 		for _, setting := range result.RestartNeeded {
 			fmt.Fprintf(out, "  %s\n", setting)
 		}
-	}
-	if result.FactoryWarning != "" {
-		fmt.Fprintf(out, "Warning: %s\n", result.FactoryWarning)
 	}
 }

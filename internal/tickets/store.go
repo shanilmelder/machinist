@@ -119,7 +119,11 @@ CREATE TABLE IF NOT EXISTS run_stages (
   run TEXT NOT NULL, position INTEGER NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, outcome TEXT NOT NULL DEFAULT '',
   tokens INTEGER, cost REAL, duration_millis INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', agents TEXT NOT NULL DEFAULT '',
   PRIMARY KEY(run, position));
-CREATE TABLE IF NOT EXISTS projects (repo TEXT PRIMARY KEY COLLATE NOCASE, added_by TEXT NOT NULL, added_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS repositories (repo TEXT PRIMARY KEY COLLATE NOCASE, added_by TEXT NOT NULL, added_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_repositories_repo_lower ON repositories(LOWER(repo));
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, repo TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_repo_lower ON projects(LOWER(repo));
 CREATE TABLE IF NOT EXISTS run_patches (run TEXT PRIMARY KEY, body BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS run_checkpoints (
@@ -228,7 +232,20 @@ CREATE TABLE IF NOT EXISTS pending_triggers (
   created_at TEXT NOT NULL,
   delivered_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_pending_triggers_undelivered ON pending_triggers(id) WHERE delivered_at IS NULL;
-CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id);`
+CREATE INDEX IF NOT EXISTS idx_pending_triggers_parent ON pending_triggers(parent_ticket_id);
+CREATE TABLE IF NOT EXISTS factory_items (
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  version INTEGER NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, name));
+CREATE TABLE IF NOT EXISTS factory_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL);
+INSERT INTO factory_state(key,value) VALUES('revision','0') ON CONFLICT(key) DO NOTHING;`
 
 type Store struct {
 	db      *sql.DB
@@ -294,6 +311,14 @@ type Ticket struct {
 	ParentTicketID string `json:"parent_ticket_id,omitempty"`
 	// MergeSHA is the merge commit SHA passed to a child job triggered on_merge.
 	MergeSHA string `json:"merge_sha,omitempty"`
+	// ProjectID is the project the job belongs to.
+	ProjectID string `json:"project_id"`
+	// Kind is feature or bug. It is empty for jobs from before jobs had a
+	// kind.
+	Kind string `json:"kind,omitempty"`
+	// BranchName is the branch every run of the job works on, named when the
+	// job was made. Branch() reads it.
+	BranchName string `json:"branch"`
 }
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
@@ -315,8 +340,14 @@ func (g Gate) isEmpty() bool {
 		g.DecidedBy == "" && g.DecidedAt == nil && g.Decision == "" && g.Reason == ""
 }
 
-// Branch is the one branch every run of this ticket works on.
-func (t Ticket) Branch() string { return "machinist/" + t.ID }
+// Branch is the one branch every run of this ticket works on. A job from
+// before branches were named by kind works on machinist/<id>.
+func (t Ticket) Branch() string {
+	if t.BranchName != "" {
+		return t.BranchName
+	}
+	return legacyBranchPrefix + t.ID
+}
 
 // DefaultTicketLimit is how many tickets a list returns when no limit is given.
 // MaxTicketLimit is the largest page size a caller can ask for.
@@ -394,8 +425,12 @@ type NewTicket struct {
 	Vars           map[string]string
 	ParentTicketID string
 	MergeSHA       string
-	CreatedBy      string
-	SourceKey      string
+	// ProjectID is the project the job belongs to. Intake always sets it.
+	ProjectID string
+	// Kind is feature or bug; empty is a feature. It names the job's branch.
+	Kind      string
+	CreatedBy string
+	SourceKey string
 }
 
 // Input is new text for an existing ticket. SourceKey makes it idempotent.
@@ -493,10 +528,38 @@ type querier interface {
 }
 
 func Open(path string) (*Store, error) {
+	open := openSQLite
 	if config.IsPostgresURL(path) {
-		return openPostgres(path)
+		open = openPostgres
 	}
-	return openSQLite(path)
+	store, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.adoptExistingWork(context.Background()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("give existing jobs a project: %w", err)
+	}
+	return store, nil
+}
+
+// renameRepositoryList renames the table that listed connected repositories
+// from projects to repositories, so projects can name real projects. A
+// database from before has a projects table with an added_by column.
+func renameRepositoryList(db *sql.DB) error {
+	var old int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name='added_by'`).Scan(&old); err != nil || old == 0 {
+		return err
+	}
+	for _, statement := range []string{
+		`DROP INDEX IF EXISTS idx_projects_repo_lower`,
+		`ALTER TABLE projects RENAME TO repositories`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func openSQLite(path string) (*Store, error) {
@@ -511,6 +574,10 @@ func openSQLite(path string) (*Store, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxIdleTime(0)
 	db.SetConnMaxLifetime(0)
+	if err = renameRepositoryList(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("rename the repository list: %w", err)
+	}
 	if _, err = db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
@@ -540,6 +607,10 @@ func openSQLite(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = addColumns(db, "run_stages", "cost_unknown INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "tickets", "kind TEXT NOT NULL DEFAULT ''", "branch TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -629,6 +700,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "tickets", "project_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -643,6 +718,7 @@ func openSQLite(path string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS idx_runs_queued_seq ON runs(status, kind, seq, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_source_seq ON tickets(source, seq DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_project_seq ON tickets(project_id, seq DESC)`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND ticket_id IN (
 			SELECT t.id FROM tickets t
 			WHERE t.source LIKE 'schedule:%' AND t.state='working'
@@ -761,7 +837,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -771,7 +847,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1091,11 +1167,16 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 	if err != nil {
 		return Ticket{}, false, err
 	}
+	kind, err := NormalizeKind(request.Kind)
+	if err != nil {
+		return Ticket{}, false, err
+	}
 	id, err := randomHex(8)
 	if err != nil {
 		return Ticket{}, false, err
 	}
 	id = "t_" + id
+	branch := BranchFor(kind, request.Title, id)
 	var ticket Ticket
 	created := false
 	err = s.inTx(ctx, func(tx querier) error {
@@ -1112,11 +1193,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.ProjectID, kind, branch, request.CreatedBy, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -1240,6 +1321,8 @@ type TicketFilter struct {
 	// "running" and "queued" which distinguish working tickets held by a runner.
 	States []string
 	Repo   string
+	// ProjectID, when set, matches only the jobs of one project.
+	ProjectID string
 	// Source is where the jobs came from, such as web or linear.
 	Source string
 	// Sort orders results: "" or "created" puts newest created first;
@@ -1305,6 +1388,10 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		clauses = append(clauses, "repo=?")
 		args = append(args, filter.Repo)
 	}
+	if filter.ProjectID != "" {
+		clauses = append(clauses, "project_id=?")
+		args = append(args, filter.ProjectID)
+	}
 	if filter.Source != "" {
 		clauses = append(clauses, "origin=?")
 		args = append(args, filter.Source)
@@ -1327,10 +1414,11 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 	return found, rows.Err()
 }
 
-func ticketSummary(ctx context.Context, q querier, repo, source string) (TicketCounts, []string, error) {
+func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketCounts, []string, error) {
 	var counts TicketCounts
+	repo, project, source := filter.Repo, filter.ProjectID, filter.Source
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
-  WHERE (?='' OR repo=?) AND (?='' OR origin=?) GROUP BY 1,2`, repo, repo, source, source)
+  WHERE (?='' OR repo=?) AND (?='' OR project_id=?) AND (?='' OR origin=?) GROUP BY 1,2`, repo, repo, project, project, source, source)
 	if err != nil {
 		return counts, nil, err
 	}
@@ -1367,7 +1455,7 @@ func ticketSummary(ctx context.Context, q querier, repo, source string) (TicketC
 		return counts, nil, err
 	}
 
-	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND (?='' OR repo=?) ORDER BY origin`, repo, repo)
+	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND (?='' OR repo=?) AND (?='' OR project_id=?) ORDER BY origin`, repo, repo, project, project)
 	if err != nil {
 		return counts, nil, err
 	}
@@ -1421,7 +1509,7 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 			return err
 		}
 
-		counts, sources, err := ticketSummary(ctx, tx, filter.Repo, filter.Source)
+		counts, sources, err := ticketSummary(ctx, tx, filter)
 		if err != nil {
 			return err
 		}
@@ -1482,7 +1570,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 			return err
 		}
 
-		counts, sources, err := ticketSummary(ctx, tx, filter.Repo, filter.Source)
+		counts, sources, err := ticketSummary(ctx, tx, filter)
 		if err != nil {
 			return err
 		}

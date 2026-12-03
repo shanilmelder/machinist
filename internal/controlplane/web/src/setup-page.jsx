@@ -54,21 +54,21 @@ function OverviewSkeleton() {
   </div>;
 }
 
-function ProjectsSkeleton() {
-  return <div className="settings-skeleton setup-projects" role="status" aria-busy="true">
-    <span className="sr-only">Loading projects</span>
+function RepositoriesSkeleton() {
+  return <div className="settings-skeleton setup-repositories" role="status" aria-busy="true">
+    <span className="sr-only">Loading repositories</span>
     <div className="skeleton-stack" aria-hidden="true">
       <span className="skeleton skeleton-text" style={{ width: "74%" }} />
     </div>
-    <div className="project-add" aria-hidden="true">
+    <div className="repository-add" aria-hidden="true">
       <span className="skeleton skeleton-label skeleton-field-label" />
-      <div className="project-add-row">
+      <div className="repository-add-row">
         <span className="skeleton skeleton-input" />
         <span className="skeleton skeleton-button skeleton-add-button" />
       </div>
     </div>
     <ul className="list" aria-hidden="true">
-      {[["180px", "132px"], ["144px", "116px"]].map(([titleWidth, metaWidth], index) => <li key={index} className="project-row">
+      {[["180px", "132px"], ["144px", "116px"]].map(([titleWidth, metaWidth], index) => <li key={index} className="repository-row">
         <div className="skeleton-stack skeleton-grow">
           <span className="skeleton skeleton-title" style={{ width: titleWidth }} />
           <span className="skeleton skeleton-text" style={{ width: metaWidth }} />
@@ -96,15 +96,15 @@ function CheckRow({ check }) {
   </li>;
 }
 
-function ProjectRow({ project, onRemove, busy, removing = false }) {
-  return <li className="project-row">
+function RepositoryRow({ repository, onRemove, busy, removing = false }) {
+  return <li className="repository-row">
     <div>
-      <strong>{project.repo}</strong>
-      <p className="ticket-meta">{project.source === "config" ? "From config.yaml" : `Added by ${project.added_by}`}</p>
-      {project.problem && <p className="form-error">{sentence(project.problem)}</p>}
+      <strong>{repository.repo}</strong>
+      <p className="ticket-meta">{repository.source === "config" ? "From config.yaml" : `Added by ${repository.added_by}`}</p>
+      {repository.problem && <p className="form-error">{sentence(repository.problem)}</p>}
     </div>
-    {project.source === "app"
-      ? <Button variant="ghost" size="sm" onClick={() => onRemove(project.repo)} disabled={busy} aria-busy={removing || undefined} aria-label={`Remove ${project.repo}`}>
+    {repository.source === "app"
+      ? <Button variant="ghost" size="sm" onClick={() => onRemove(repository.repo)} disabled={busy} aria-busy={removing || undefined} aria-label={`Remove ${repository.repo}`}>
         {removing
           ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
           : <Trash2 className="size-3.5" aria-hidden="true" />}
@@ -114,7 +114,7 @@ function ProjectRow({ project, onRemove, busy, removing = false }) {
   </li>;
 }
 
-// useSetup loads the checklist and the projects. Runners start and the app
+// useSetup loads the checklist and the repositories. Runners start and the app
 // gets installed outside the app, so it checks again every few seconds while
 // a page is open, and when the window comes back into focus.
 function useSetup({ initialSetup = null, onSignedOut, onChange }) {
@@ -233,7 +233,7 @@ export function OverviewPage({ setup: initialSetup = null, onSignedOut, onChange
         <p className="ticket-meta">Everything is connected and ready for your first run.</p>
       </div>
       <Button asChild>
-        <a href="#/new">
+        <a href="#/projects">
           <Play className="size-4" aria-hidden="true" />
           Start your first job
         </a>
@@ -243,24 +243,25 @@ export function OverviewPage({ setup: initialSetup = null, onSignedOut, onChange
   </>;
 }
 
-// ProjectsPage lists the repositories Machinist works on, and adds and removes them.
-export function ProjectsPage({ setup: initialSetup = null, onSignedOut, onChange }) {
+// RepositoriesPage lists the repositories Machinist can work on, and connects
+// and removes them. Projects are made from these on the dashboard.
+export function RepositoriesPage({ setup: initialSetup = null, onSignedOut, onChange }) {
   const { setup, loadError, actionError, busy, busyAction, refreshing, retrying, retry, handle } = useSetup({ initialSetup, onSignedOut, onChange });
   const [repo, setRepo] = useState("");
 
   async function add(event) {
     event.preventDefault();
-    if (await handle("add", () => api("/api/v1/projects", { method: "POST", body: { repo: repoName(repo) } }))) setRepo("");
+    if (await handle("add", () => api("/api/v1/repositories", { method: "POST", body: { repo: repoName(repo) } }))) setRepo("");
   }
-  const remove = name => handle(`remove:${name}`, () => api(`/api/v1/projects/${name.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }));
+  const remove = name => handle(`remove:${name}`, () => api(`/api/v1/repositories/${name.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }));
   const name = repoName(repo);
-  const count = setup?.projects.length || 0;
+  const count = setup?.repositories.length || 0;
   const loading = !setup && !loadError;
   const adding = busyAction === "add";
 
   return <>
     <SettingsHead
-      title="Projects"
+      title="Repositories"
       sub={setup && (count ? `${count} ${count === 1 ? "repository" : "repositories"} connected.` : "No repository is connected yet.")}
       loading={loading}
       refreshing={Boolean(setup && refreshing)}
@@ -268,26 +269,26 @@ export function ProjectsPage({ setup: initialSetup = null, onSignedOut, onChange
       {setup?.install_url && <a className="settings-link" href={setup.install_url} target="_blank" rel="noreferrer">Install the GitHub App on more repositories<ExternalLink className="size-3" aria-hidden="true" /></a>}
     </SettingsHead>
     {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
-    {loading && <ProjectsSkeleton />}
-    {setup && <section className="setup-projects" aria-label="Projects">
-      <p className="page-note">A project is a repository Machinist can work on. {setup.install_url ? "The GitHub App must be installed on it first." : ""}</p>
-      <form className="project-add" onSubmit={add}>
-        <label className="field-label" htmlFor="project-repo">Repository</label>
-        <div className="project-add-row">
-          <input id="project-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" disabled={busy} />
+    {loading && <RepositoriesSkeleton />}
+    {setup && <section className="setup-repositories" aria-label="Repositories">
+      <p className="page-note">These are the repositories Machinist can work on. Each one can belong to one project, made on the <a href="#/projects">Projects</a> page. {setup.install_url ? "The GitHub App must be installed on a repository first." : ""}</p>
+      <form className="repository-add" onSubmit={add}>
+        <label className="field-label" htmlFor="repository-repo">Repository</label>
+        <div className="repository-add-row">
+          <input id="repository-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" disabled={busy} />
           <Button type="submit" disabled={!name || busy} aria-busy={adding || undefined}>
             {adding
               ? <LoaderCircle className="size-4 state-working" aria-hidden="true" />
               : <Plus className="size-4" aria-hidden="true" />}
-            {adding ? "Adding" : "Add"}
+            {adding ? "Connecting" : "Connect"}
           </Button>
         </div>
         {repo && !name && <p className="field-hint">Type it as owner/name, such as octocat/hello-world.</p>}
       </form>
       {actionError && <ErrorBanner message={actionError} />}
       {count > 0
-        ? <ul className="list">{setup.projects.map(project => <ProjectRow key={project.repo} project={project} onRemove={remove} busy={busy} removing={busyAction === `remove:${project.repo}`} />)}</ul>
-        : <p className="empty">No projects yet. Add a repository above.</p>}
+        ? <ul className="list">{setup.repositories.map(repository => <RepositoryRow key={repository.repo} repository={repository} onRemove={remove} busy={busy} removing={busyAction === `remove:${repository.repo}`} />)}</ul>
+        : <p className="empty">No repositories yet. Connect one above.</p>}
     </section>}
   </>;
 }

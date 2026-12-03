@@ -46,7 +46,8 @@ type Assignment struct {
 	// inside a repository, such as GitHub Issues.
 	Repo string
 	// Labels are the issue's label names. A pipeline:<name> (or legacy
-	// preset:<name>) label overrides the source's configured default pipeline.
+	// preset:<name>) label overrides the source's configured default pipeline,
+	// and a bug label makes the job a bug fix, on a bug-fix/ branch.
 	Labels []string
 	// Actor is the user who made the assignment. Empty means it could not be
 	// found, and the assignment is ignored.
@@ -252,7 +253,7 @@ func (rules TrackerRules) Decide(assignment Assignment) (start, string) {
 	if reason != "" {
 		return start{}, reason
 	}
-	return start{key: assignment.Key, link: assignment.URL, preset: preset, repo: repository, prompt: trackerPrompt(assignment)}, ""
+	return start{key: assignment.Key, link: assignment.URL, preset: preset, repo: repository, prompt: trackerPrompt(assignment), kind: tickets.KindFromLabels(assignment.Labels)}, ""
 }
 
 func trackerPrompt(assignment Assignment) string {
@@ -558,6 +559,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		preset:       resolvedPreset,
 		repo:         repository,
 		prompt:       trackerPrompt(assignment),
+		kind:         tickets.KindFromLabels(assignment.Labels),
 		preResolved:  true,
 		resolvedVars: resolvedVars,
 	}

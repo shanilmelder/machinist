@@ -1,0 +1,89 @@
+# Run Machinist entirely in Docker: the control plane and one local runner.
+# See docs/docker.md.
+#
+#   docker compose run --rm setup --repo owner/name --handle <github-login>
+#   docker compose up -d
+#   docker compose exec control-plane machinist token create admin
+#
+# Secrets come from the environment or a .env file next to this one:
+# GH_TOKEN, and the agent credentials named in runner.yaml env:.
+#
+# To let other people on your network use it, set MACHINIST_BIND=0.0.0.0.
+
+name: machinist
+
+x-machinist: &machinist
+  image: machinist:local
+  build:
+    context: .
+    dockerfile: deploy/docker/Dockerfile
+  init: true
+  volumes:
+    # config.yaml and runner.yaml: edit them on the host, then run
+    # docker compose exec control-plane machinist reload. Pipelines, agents,
+    # scripts and prompts live in the database: edit them in Settings.
+    - ${MACHINIST_CONFIG_DIR:-./machinist-config}:/config
+    # The control plane's database. A named volume, not a bind mount, so
+    # SQLite locking stays correct on every host.
+    - state:/config/.machinist
+
+services:
+  control-plane:
+    <<: *machinist
+    command: ["start"]
+    environment:
+      GH_TOKEN: ${GH_TOKEN:-}
+      LINEAR_CLIENT_ID: ${LINEAR_CLIENT_ID:-}
+      LINEAR_CLIENT_SECRET: ${LINEAR_CLIENT_SECRET:-}
+    ports:
+      # The host's loopback by default. MACHINIST_BIND=0.0.0.0 serves your
+      # network too, over plain HTTP: give each person their own token.
+      - "${MACHINIST_BIND:-127.0.0.1}:${MACHINIST_PORT:-7331}:7331"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:7331/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  runner:
+    <<: *machinist
+    command: ["runner", "start"]
+    environment:
+      GH_TOKEN: ${GH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    # Agent steps run in this container, so it never mounts the `state`
+    # volume: a step cannot read or change the database, and it cannot change
+    # the configuration.
+    volumes:
+      - ${MACHINIST_CONFIG_DIR:-./machinist-config}:/config:ro
+      # The runner's token and run workspaces.
+      - runner:/runner
+      # The agent's home: CLI logins made with `docker compose exec runner
+      # claude` (for runner.yaml login: true) survive restarts.
+      - home:/home/agent
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # One-off: docker compose run --rm setup --repo owner/name --handle <login>
+  setup:
+    <<: *machinist
+    entrypoint: ["machinist-docker", "setup"]
+    # Replaced by the flags you pass to `run`; this default changes nothing.
+    command: ["--login=false"]
+    profiles: ["setup"]
+    # Setup writes the configuration and database, then hands the runner its
+    # token in the `runner` volume.
+    volumes:
+      - ${MACHINIST_CONFIG_DIR:-./machinist-config}:/config
+      - state:/config/.machinist
+      - runner:/runner
+
+volumes:
+  state:
+  runner:
+  home:

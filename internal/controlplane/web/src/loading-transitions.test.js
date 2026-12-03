@@ -63,11 +63,12 @@ async function setupDOM(context, { url = "http://localhost/#/", fetchImpl, jobsV
 test("App boot renders a layout-matched shell skeleton instead of a blank screen while checking session", { timeout: 30000 }, async context => {
   const authDeferred = deferred();
   const env = await setupDOM(context, {
-    url: "http://localhost/#/jobs",
+    url: "http://localhost/#/projects",
     fetchImpl: async url => {
       if (url === "/api/v1/auth/status") return authDeferred.promise;
+      if (url === "/api/v1/projects") return reply(200, { projects: [] });
       if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", token_name: "alice" });
-      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], repositories: [] });
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, offset: 0, has_more: false, done_total: 0 });
       return reply(404, { error: `unexpected ${url}` });
@@ -85,7 +86,7 @@ test("App boot renders a layout-matched shell skeleton instead of a blank screen
   assert.equal(document.querySelector("#token"), null);
 
   await act(async () => authDeferred.resolve(reply(200, { authenticated: true, methods: [], token_signin_enabled: true })));
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Jobs"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Projects"));
   assert.equal(document.querySelector(".boot-skeleton"), null);
 });
 
@@ -119,7 +120,7 @@ test("Dashboard renders skeletons + reserved header control on cold load, and pr
 
   const env = await setupDOM(context, {
     url: "http://localhost/#/dashboard",
-    fetchImpl: async url => new Promise(resolve => {
+    fetchImpl: async url => url === "/api/v1/projects" ? reply(200, { projects: [] }) : new Promise(resolve => {
       const parsed = new URL(url, "http://localhost");
       const days = Number(parsed.searchParams.get("days") || "14");
       const repo = parsed.searchParams.get("repo") || "";
@@ -345,7 +346,6 @@ test("Runners and NewJob render layout-matched skeletons and Runners reserves su
     url: "http://localhost/#/runners",
     fetchImpl: async url => {
       if (url === "/api/v1/pipelines") return pipelinesDeferred.promise;
-      if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"] });
       if (url === "/api/v1/runners") return reply(200, { runners: [] });
       return reply(404, { error: `unexpected ${url}` });
     },
@@ -359,8 +359,8 @@ test("Runners and NewJob render layout-matched skeletons and Runners reserves su
   assert.equal(document.querySelector("p.page-note[role='status']"), null);
   await act(async () => root.unmount());
 
-  const { NewJobPage } = await env.server.ssrLoadModule("/src/new-job-page.jsx");
-  root = await env.render(React.createElement(NewJobPage, { onSignedOut: () => {} }));
+  const { NewJobDialog } = await env.server.ssrLoadModule("/src/new-job-dialog.jsx");
+  root = await env.render(React.createElement("div", { className: "page" }, React.createElement(NewJobDialog, { project: { id: "repo", name: "Repo", repo: "owner/repo" }, onSignedOut: () => {} })));
   assert.ok(document.querySelector(".new-job-skeleton[role='status'][aria-busy='true']"));
   assert.ok(document.querySelector(".new-job-skeleton .skeleton-textarea"));
   assert.equal(document.querySelector("p.page-note[role='status']"), null);
@@ -388,8 +388,8 @@ test("Automations renders list skeleton and shows option loading + retryable err
     url: "http://localhost/#/automations",
     fetchImpl: async url => {
       if (url === "/api/v1/automations") return listDeferred.promise;
-      if (url === "/api/v1/repositories") return editorOptionsDeferred.promise.then(() => (
-        failOptions ? reply(500, { error: "repositories unavailable" }) : reply(200, { repositories: ["owner/app", "owner/api"] })
+      if (url === "/api/v1/projects") return editorOptionsDeferred.promise.then(() => (
+        failOptions ? reply(500, { error: "projects unavailable" }) : reply(200, { projects: [{ id: "app", name: "App", repo: "owner/app" }, { id: "api", name: "API", repo: "owner/api" }] })
       ));
       if (url === "/api/v1/pipelines") return editorOptionsDeferred.promise.then(() => (
         failOptions ? reply(500, { error: "pipelines unavailable" }) : reply(200, { default: "default", pipelines: [{ name: "default" }, { name: "neon" }] })
@@ -418,7 +418,7 @@ test("Automations renders list skeleton and shows option loading + retryable err
 
   // Reject options -> ErrorBanner with Retry renders inside AutomationEditorDialog.
   await act(async () => editorOptionsDeferred.resolve());
-  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|pipelines unavailable/));
+  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /projects unavailable|pipelines unavailable/));
   assert.equal(document.querySelector('[role="dialog"] .field-status'), null);
 
   // Retry succeeds and populates selects.
@@ -436,7 +436,7 @@ test("Automations renders list skeleton and shows option loading + retryable err
   await act(async () => document.querySelector('button[aria-label="Run nightly-audit"]').click());
   assert.ok(document.querySelector('[role="dialog"] .field-status[role="status"][aria-busy="true"]'));
   await act(async () => editorOptionsDeferred.resolve());
-  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /repositories unavailable|pipelines unavailable/));
+  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-error[role="alert"]')?.textContent || "", /projects unavailable|pipelines unavailable/));
 
   failOptions = false;
   editorOptionsDeferred = deferred();
@@ -474,7 +474,7 @@ test("Settings Account and Team show skeletons on cold load, preserve cached dat
       if (url === "/api/v1/session" && options.method === "DELETE") { signedIn = false; return { ok: true, status: 204, json: async () => null }; }
       if (!signedIn) return reply(401, { error: "unauthorized" });
       if (url === "/api/v1/me") return reply(200, { auth_method: "github", role: "admin", user: { id: "usr_1", github_login: "boss", name: "Boss" } });
-      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], repositories: [] });
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
       if (holdRoutes.has(url)) {
         return new Promise(resolve => {

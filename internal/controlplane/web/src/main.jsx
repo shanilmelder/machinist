@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource-variable/inter";
-import { CalendarClock, ChartColumn, LoaderCircle, LogOut, Rows3, Server, Settings2 } from "lucide-react";
+import { CalendarClock, ChartColumn, FolderGit2, LoaderCircle, LogOut, Server, Settings2 } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
@@ -10,8 +10,8 @@ import { api, SignedOutError } from "./api.js";
 import { AutomationsPage } from "./automations-view.jsx";
 import { DashboardPage } from "./dashboard-page.jsx";
 import { JobPage } from "./job-page.jsx";
-import { JobsPage } from "./jobs-page.jsx";
-import { NewJobPage } from "./new-job-page.jsx";
+import { ProjectPage, ProjectsPage } from "./projects-page.jsx";
+import { projectsHref } from "./projects.js";
 import { RunnersPage } from "./runners.jsx";
 import { defaultSettingsPage } from "./settings.js";
 import { settingsNeedAttention, shouldOpenSetup } from "./setup.js";
@@ -24,7 +24,7 @@ import "./styles.css";
 const pollMillis = 2000;
 const emptyStatus = { runners: [], queue: null };
 const defaultAuthStatus = { methods: [], token_signin_enabled: true };
-const navigation = [["dashboard", ChartColumn, "Dashboard"], ["jobs", Rows3, "Jobs"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
+const navigation = [["dashboard", ChartColumn, "Dashboard"], ["projects", FolderGit2, "Projects"], ["automations", CalendarClock, "Automations"], ["runners", Server, "Runners"], ["settings", Settings2, "Settings"]];
 
 // followRedirect moves an old address, such as #/setup, to where it lives now,
 // in place, so Back does not return to it. It returns the hash to show.
@@ -39,7 +39,7 @@ async function loadStatus() {
   return { runners: runners.runners, queue: runners.queue };
 }
 
-const bootNavWidths = ["74px", "42px", "86px", "60px", "58px"];
+const bootNavWidths = ["74px", "60px", "86px", "60px", "58px"];
 
 function AppBootSkeleton() {
   return <div className="app-shell">
@@ -164,11 +164,14 @@ function App() {
 
   useEffect(() => {
     if (!session.signedIn || role === "viewer") return undefined;
+    // n starts a job: on a project's page it opens New job, elsewhere it opens
+    // the projects, since every job starts in one.
     const onKeyDown = event => {
       if (!isNewJobShortcut(event, document)) return;
-      if (window.location.hash === "#/new") return;
+      const newJob = document.getElementById("new-job-open");
       event.preventDefault();
-      window.location.hash = "#/new";
+      if (newJob) newJob.click();
+      else if (window.location.hash !== projectsHref) window.location.hash = projectsHref;
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -212,7 +215,7 @@ function App() {
 
   if (!session.checked) return <AppBootSkeleton />;
   if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
-  const active = route.view === "job" || route.view === "new" ? "jobs" : route.view;
+  const active = route.view === "job" || route.view === "project" ? "projects" : route.view;
   const user = session.me?.user;
   const handle = user ? `@${user.github_login}` : session.me?.token_name;
 
@@ -235,12 +238,12 @@ function App() {
       </div>
     </aside>
     <main className="app-main">
-      {route.view === "jobs" && <JobsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
       {route.view === "automations" && <AutomationsPage runners={status.runners} role={role} onSignedOut={signedOut} />}
-      {route.view === "new" && role !== "viewer" && <NewJobPage role={role} onSignedOut={signedOut} />}
+      {route.view === "projects" && <ProjectsPage role={role} onSignedOut={signedOut} />}
+      {route.view === "project" && <ProjectPage key={route.projectID} projectID={route.projectID} runners={status.runners} role={role} onSignedOut={signedOut} />}
       {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
       {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
-      {route.view === "settings" && <SettingsPage page={route.page} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
+      {route.view === "settings" && <SettingsPage page={route.page} item={route.item || null} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
       {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
     </main>
   </div>;

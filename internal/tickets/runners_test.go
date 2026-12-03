@@ -4,10 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/owainlewis/machinist/internal/protocol"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 func fleet(t *testing.T, store *Store) ([]Runner, Queue) {

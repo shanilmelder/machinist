@@ -56,6 +56,7 @@ test("a run that failed before any step started says no steps ran", { timeout: 3
   const asked = [];
   globalThis.fetch = async url => {
     asked.push(url);
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -218,6 +219,7 @@ test("clicking Cancel on an active job posts to cancel and refreshes, or shows a
       if (failCancel) return { ok: false, status: 409, json: async () => ({ error: "ticket has already ended" }) };
       return { ok: true, status: 200, json: async () => ({ ...ticket, state: "cancelled" }) };
     }
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -283,6 +285,7 @@ test("JobPage stops polling on terminal jobs and restarts polling on Run again",
       rerunCalls++;
       return { ok: true, status: 200, json: async () => ({ ...ticket, state: "working" }) };
     }
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -461,6 +464,7 @@ test("clicking Retry from <step> posts from_step to /rerun and refreshes", { tim
     if (url.endsWith("/rerun")) {
       return { ok: true, status: 200, json: async () => ({ ...ticket, state: "working" }) };
     }
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -525,7 +529,7 @@ test("JobView displays non-empty job inputs under job facts and omits empty ones
   assert.doesNotMatch(absent, /<dt>Inputs<\/dt>/);
 });
 
-test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #/jobs, or shows an error", { timeout: 30000 }, async context => {
+test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and returns to the job's project, or shows an error", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
@@ -540,6 +544,7 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
       if (failDelete) return { ok: false, status: 409, json: async () => ({ error: "the job is still running" }) };
       return { ok: true, status: 204, json: async () => null };
     }
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -557,10 +562,13 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
   });
   const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
   const detail = {
-    ticket: { ...ticket, state: "pr_ready", pr_number: 12, pr_state: "open", pr_state_at: now },
+    ticket: { ...ticket, project_id: "web", state: "pr_ready", pr_number: 12, pr_state: "open", pr_state_at: now },
     runs: [{ id: "run_1", status: "succeeded", started_at: now, ended_at: now }],
   };
   await act(async () => root.render(React.createElement(JobView, { detail, role: "admin" })));
+  // The way back, and the Project fact, name the job's project.
+  await eventually(() => assert.equal(document.querySelector(".back-link").textContent, "Web"));
+  assert.equal(document.querySelector(".back-link").getAttribute("href"), "#/projects/web");
 
   const deleteButton = () => [...document.querySelectorAll(".delete-job button")].find(button => button.textContent.trim() === "Delete");
   const confirmButton = () => [...document.querySelectorAll(".delete-job button")].find(button => button.textContent.trim() === "Confirm delete");
@@ -588,12 +596,12 @@ test("admin two-step Delete calls DELETE /api/v1/tickets/{id} and navigates to #
   assert.match(document.querySelector('.delete-job [role="alert"]').textContent, /the job is still running/);
   assert.equal(window.location.hash, "#/jobs/t_1");
 
-  // Confirmed DELETE succeeds and navigates back to #/jobs.
+  // Confirmed DELETE succeeds and returns to the project.
   failDelete = false;
   await act(async () => deleteButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   await act(async () => confirmButton().dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));
   assert.equal(calls.filter(call => call.url === "/api/v1/tickets/t_1" && call.method === "DELETE").length, 2);
-  assert.equal(window.location.hash, "#/jobs");
+  assert.equal(window.location.hash, "#/projects/web");
 });
 
 test("waiting job renders Gate panel with escaped <pre> details, timing, waiting pipeline step, totals, and viewer hiding", { timeout: 30000 }, async context => {
@@ -704,6 +712,7 @@ test("GatePanel submits Approve and Deny with optional reason and refreshes, or 
       if (failNext) return { ok: false, status: 409, json: async () => ({ error: "ticket is not waiting at a gate" }) };
       return { ok: true, status: 200, json: async () => ({ ...ticket, state: url.endsWith("/approve") ? "working" : "cancelled" }) };
     }
+    if (url === "/api/v1/projects/web") return { ok: true, status: 200, json: async () => ({ id: "web", name: "Web", repo: "owner/repo" }) };
     return { ok: true, status: 200, json: async () => ({ events: [], cursor: 0 }) };
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -1342,3 +1351,10 @@ test("JobView displays Base branch only when base_branch is set", { timeout: 300
   const withBase = page({ ticket: { ...ticket, state: "done", base_branch: "release/1.2" }, runs: [] });
   assert.match(withBase, /<dt>Base branch<\/dt><dd><code>release\/1\.2<\/code><\/dd>/);
 });
+
+async function eventually(check, attempts = 80) {
+  for (let i = 0; i < attempts; i++) {
+    try { check(); return; } catch (error) { if (i === attempts - 1) throw error; }
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+  }
+}

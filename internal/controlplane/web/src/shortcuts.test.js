@@ -120,10 +120,11 @@ async function mountApp(context, { url, fetchImpl }) {
 
 const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
 
-test("global n shortcut navigates to #/new outside inputs/modals and ignores inputs, modifiers, modals, and viewers", { timeout: 30000 }, async context => {
+test("global n shortcut opens Projects outside inputs/modals and ignores inputs, modifiers, modals, and viewers", { timeout: 30000 }, async context => {
   const now = new Date().toISOString();
+  const project = { id: "repo", name: "Repo", repo: "owner/repo", active_jobs: 0 };
   const dom = await mountApp(context, {
-    url: "http://localhost/#/jobs",
+    url: "http://localhost/#/runners",
     fetchImpl: async url => {
       if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
       if (url === "/api/v1/me") return reply(200, { auth_method: "token", role: "admin", version: "v1.0.0", token_name: "alice" });
@@ -131,6 +132,8 @@ test("global n shortcut navigates to #/new outside inputs/modals and ignores inp
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
       if (url === "/api/v1/tickets" || url.startsWith("/api/v1/tickets?")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
       if (url === "/api/v1/repositories") return reply(200, { repositories: ["owner/repo"], name: "alice" });
+      if (url === "/api/v1/projects") return reply(200, { projects: [project] });
+      if (url === "/api/v1/projects/repo") return reply(200, project);
       if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Implement.", steps: [{ name: "checkout", agents: [] }] }] });
       if (url === "/api/v1/agents") return reply(200, { agents: [] });
       if (url === "/api/v1/automations") return reply(200, { automations: [] });
@@ -139,26 +142,25 @@ test("global n shortcut navigates to #/new outside inputs/modals and ignores inp
     },
   });
 
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Jobs"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Runners"));
 
   // Pressing n with modifiers does NOT navigate.
   for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
     await act(async () => {
       window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true, ...mod }));
     });
-    assert.equal(window.location.hash, "#/jobs");
+    assert.equal(window.location.hash, "#/runners");
   }
 
-  // Pressing n inside an <input> (search filter on Jobs page) does NOT navigate.
-  const searchInput = document.querySelector("input");
-  if (searchInput) {
-    searchInput.focus();
-    await act(async () => {
-      searchInput.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
-    });
-    assert.equal(window.location.hash, "#/jobs");
-    searchInput.blur();
-  }
+  // Pressing n inside an <input> does NOT navigate.
+  const input = document.createElement("input");
+  document.body.appendChild(input);
+  input.focus();
+  await act(async () => {
+    input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
+  });
+  assert.equal(window.location.hash, "#/runners");
+  input.remove();
 
   // Pressing n inside a <textarea> does NOT navigate.
   const ta = document.createElement("textarea");
@@ -167,7 +169,7 @@ test("global n shortcut navigates to #/new outside inputs/modals and ignores inp
   await act(async () => {
     ta.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
   });
-  assert.equal(window.location.hash, "#/jobs");
+  assert.equal(window.location.hash, "#/runners");
   ta.remove();
 
   // Pressing n while a modal/dialog is open (e.g. Automations New automation modal) does NOT navigate.
@@ -184,12 +186,25 @@ test("global n shortcut navigates to #/new outside inputs/modals and ignores inp
   await act(async () => document.querySelector('[role="dialog"] button[aria-label="Close"]').click());
   await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
 
-  // Pressing bare n outside inputs/modals navigates to #/new and renders New job.
+  // Pressing bare n outside inputs/modals opens Projects, where jobs start.
   await act(async () => {
     document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
   });
-  await eventually(() => assert.equal(window.location.hash, "#/new"));
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "New job"));
+  await eventually(() => assert.equal(window.location.hash, "#/projects"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Projects"));
+
+  // On a project's page, n opens New job, with the prompt ready to type in.
+  await act(async () => { window.location.hash = "#/projects/repo"; });
+  await eventually(() => assert.ok(document.querySelector("#new-job-open")));
+  await act(async () => {
+    document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
+  });
+  assert.equal(window.location.hash, "#/projects/repo");
+  await eventually(() => assert.equal(document.activeElement, document.querySelector("#new-job-prompt")));
+
+  // Escape closes it again.
+  await act(async () => window.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
 });
 
 test("global n shortcut does nothing for viewer role", { timeout: 30000 }, async context => {
@@ -212,7 +227,7 @@ test("global n shortcut does nothing for viewer role", { timeout: 30000 }, async
 
 test("global n shortcut does nothing when signed out", { timeout: 30000 }, async context => {
   const dom = await mountApp(context, {
-    url: "http://localhost/#/jobs",
+    url: "http://localhost/#/runners",
     fetchImpl: async url => {
       if (url === "/api/v1/auth/status") return reply(200, { authenticated: false, methods: [], token_signin_enabled: true });
       return reply(401, { error: "unauthorized" });
@@ -223,5 +238,5 @@ test("global n shortcut does nothing when signed out", { timeout: 30000 }, async
   await act(async () => {
     document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "n", bubbles: true, cancelable: true }));
   });
-  assert.equal(window.location.hash, "#/jobs", "signed-out user pressing n must not navigate to #/new");
+  assert.equal(window.location.hash, "#/runners", "signed-out user pressing n must not navigate to #/new");
 });

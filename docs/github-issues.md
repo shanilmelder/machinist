@@ -41,7 +41,7 @@ github_issues:
   allowed_users:
     - your-github-login
   # repositories: [owner/app]     # optional subset of github.repositories
-  # pipeline: default             # optional; defaults to server.default_pipeline
+  # pipeline: default             # optional; defaults to the default pipeline
   # in_progress_label: in-progress
   # poll_seconds: 60
   # max_jobs_per_hour: 10
@@ -52,7 +52,7 @@ github_issues:
 | `label` | Trigger label on open issues that starts a job. Matched case-insensitively. Defaults to `machinist` |
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
 | `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
-| `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
+| `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
 | `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
@@ -61,7 +61,7 @@ Startup (and `machinist reload`) rejects the configuration if `github_issues` is
 an empty `allowed_users`, if no `github.app` or `GH_TOKEN` is available, if `in_progress_label`
 matches `label`, if `poll_seconds` is under `10`, if `max_jobs_per_hour` is not positive, if
 `github.repositories` is empty, if `github_issues.repositories` names a repository outside
-`github.repositories`, if `pipeline` does not exist in the factory, or if `pipeline` declares
+`github.repositories`, if `pipeline` does not exist, or if `pipeline` declares
 required inputs with no `default:`.
 
 ### 3. Apply and check that it works
@@ -79,11 +79,16 @@ required inputs with no `default:`.
    README saying hello") and apply the `machinist` label from an account listed in
    `allowed_users`.
 3. Within a minute, Machinist comments on the issue that it started a job (and applies
-   `in_progress_label` if configured). The job appears on the web app's **Jobs** page with
+   `in_progress_label` if configured). The job appears on its project's page in the web app with
    source **GitHub** (`source: "github"` in the [run API](run-api.md)).
 
 If nothing happens, read the control plane's log. Issues labeled by someone outside
 `allowed_users` (or whose labeling actor cannot be verified) are logged and ignored.
+
+Every job belongs to a [project](projects.md). The job joins the project of the issue's
+repository. An issue on a repository with no project is ignored, and the log says
+`owner/name has no project; create one for it first`. Nothing in `github_issues` changes:
+create the project in the web app or with `POST /api/v1/projects`.
 
 ## Trigger label and actor verification
 
@@ -100,13 +105,13 @@ certainty.
 ## Choose a pipeline per issue
 
 By default, GitHub Issues jobs run the `github_issues.pipeline` configured in `config.yaml` (or
-`server.default_pipeline` if unset). To run a different pipeline for a specific issue, add a
+the default pipeline if unset). To run a different pipeline for a specific issue, add a
 `pipeline:<name>` label alongside the trigger label (legacy alias: `preset:<name>`, matched
 case-insensitively on the prefix with whitespace trimmed), such as `pipeline:spec-and-build` or
 `pipeline:cross-model-review`.
 
-- The named pipeline is validated against the currently loaded factory pipelines (including changes
-  applied live with `machinist reload`).
+- The named pipeline is checked against the pipelines as they are now, including any just saved
+  in the web app.
 - If an issue has multiple `pipeline:` / `preset:` labels naming different pipelines, names a
   pipeline that does not exist, or names a pipeline declaring required
   [pipeline inputs](factory.md#pipeline-inputs) with no `default:`, Machinist does not start a job

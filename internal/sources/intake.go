@@ -21,8 +21,11 @@ var ErrInvalidRequest = errors.New("invalid request")
 
 // AssignRequest names an issue, or carries the ticket's text.
 type AssignRequest struct {
-	RequestID   string `json:"request_id"`
-	Repo        string `json:"repo"`
+	RequestID string `json:"request_id"`
+	// Project is the project the job belongs to. Without it, the project is
+	// the one that works on Repo.
+	Project     string `json:"project,omitempty"`
+	Repo        string `json:"repo,omitempty"`
 	BaseBranch  string `json:"base_branch,omitempty"`
 	Pipeline    string `json:"pipeline,omitempty"`
 	Preset      string `json:"preset,omitempty"`
@@ -91,16 +94,61 @@ func (i *Intake) repository(ctx context.Context, name string) (string, bool, err
 // config.yaml, then the ones added in the web app.
 func (i *Intake) Connected(ctx context.Context) ([]string, error) {
 	repositories := i.ConfigRepositories()
-	projects, err := i.Store.Projects(ctx)
+	added, err := i.Store.Repositories(ctx)
 	if err != nil {
 		return nil, err
 	}
-	for _, project := range projects {
-		if !slices.ContainsFunc(repositories, func(listed string) bool { return strings.EqualFold(listed, project.Repo) }) {
-			repositories = append(repositories, project.Repo)
+	for _, repository := range added {
+		if !slices.ContainsFunc(repositories, func(listed string) bool { return strings.EqualFold(listed, repository.Repo) }) {
+			repositories = append(repositories, repository.Repo)
 		}
 	}
 	return repositories, nil
+}
+
+// project finds the project a job belongs to, and the connected name of its
+// repository. Every job belongs to a project. A caller names the project, or
+// names a repository and gets that repository's project: a repository has at
+// most one. Naming both is fine when they agree.
+func (i *Intake) project(ctx context.Context, requested, repo string) (tickets.Project, string, error) {
+	requested, repo = strings.TrimSpace(requested), strings.TrimSpace(repo)
+	if requested == "" && repo == "" {
+		return tickets.Project{}, "", invalid("project is required")
+	}
+	if repo != "" {
+		if _, connected, err := i.repository(ctx, repo); err != nil {
+			return tickets.Project{}, "", err
+		} else if !connected {
+			return tickets.Project{}, "", invalid("repository %q is not connected", repo)
+		}
+	}
+	var project tickets.Project
+	var err error
+	if requested != "" {
+		project, err = i.Store.Project(ctx, requested)
+		if errors.Is(err, tickets.ErrNotFound) {
+			return tickets.Project{}, "", invalid("project %q does not exist", requested)
+		}
+		if err == nil && repo != "" && !strings.EqualFold(repo, project.Repo) {
+			return tickets.Project{}, "", invalid("project %q works on %s, not %s", project.ID, project.Repo, repo)
+		}
+	} else {
+		project, err = i.Store.ProjectForRepo(ctx, repo)
+		if errors.Is(err, tickets.ErrNotFound) {
+			return tickets.Project{}, "", invalid("%s has no project; create one for it first", repo)
+		}
+	}
+	if err != nil {
+		return tickets.Project{}, "", err
+	}
+	repository, connected, err := i.repository(ctx, project.Repo)
+	if err != nil {
+		return tickets.Project{}, "", err
+	}
+	if !connected {
+		return tickets.Project{}, "", invalid("repository %q of project %q is not connected", project.Repo, project.ID)
+	}
+	return project, repository, nil
 }
 
 // Assign returns the ticket for a request. A repeated request ID, or an issue
@@ -113,12 +161,9 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 	if err := protocol.ValidateBaseBranch(request.BaseBranch); err != nil {
 		return tickets.Ticket{}, false, invalid("%v", err)
 	}
-	repository, connected, err := i.repository(ctx, request.Repo)
+	project, repository, err := i.project(ctx, request.Project, request.Repo)
 	if err != nil {
 		return tickets.Ticket{}, false, err
-	}
-	if !connected {
-		return tickets.Ticket{}, false, invalid("repository %q is not connected", request.Repo)
 	}
 	hasText := strings.TrimSpace(request.Title) != "" && strings.TrimSpace(request.Body) != ""
 	if request.IssueNumber < 0 || (request.IssueNumber > 0) == hasText {
@@ -153,7 +198,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			}
 		}
 	}
-	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
+	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, ProjectID: project.ID, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, SourceKey: key}
 	if request.IssueNumber > 0 {
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err

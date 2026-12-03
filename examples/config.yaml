@@ -4,6 +4,10 @@ server:
   # Relative paths are read from this file's directory. Machinist writes its
   # state under .machinist/, which init adds to .gitignore.
   database: .machinist/tickets.db
+  # Read once, on the first start: pipelines, agents, scripts and prompts in
+  # this folder are imported into the database (the starter set when it does
+  # not exist), and so is the default pipeline. After that, change them in
+  # Settings → Pipelines and agents.
   factory: factory
   default_pipeline: default
   run_timeout: 60m

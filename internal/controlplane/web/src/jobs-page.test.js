@@ -438,7 +438,7 @@ test("Board cards show preset badges and Trigger source icon so parent and child
   assert.deepEqual([...document.querySelectorAll("table.jobs tbody td.job-preset")].map(td => td.textContent), ["deploy", "feature"]);
 });
 
-test("Jobs empty state renders structured panel with role-aware New job CTA, Automations link, and API pointer", { timeout: 30000 }, async context => {
+test("A project with no jobs points members at the New job form above, and viewers only say so", { timeout: 30000 }, async context => {
   const { cleanup } = setupDOM("board");
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   const { createRoot } = await import("react-dom/client");
@@ -452,19 +452,11 @@ test("Jobs empty state renders structured panel with role-aware New job CTA, Aut
   const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
 
   for (const role of ["admin", "member"]) {
-    await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role })));
-    const panel = document.querySelector("section.panel.jobs-empty");
-    assert.ok(panel, `${role} sees structured jobs-empty panel`);
-    assert.match(panel.textContent, /No jobs yet/);
-    assert.match(panel.textContent, /POST \/machinist\/run/);
-    assert.ok(panel.querySelector('a[href="#/new"]'), `${role} sees New job CTA`);
-    assert.ok(panel.querySelector('a[href="#/automations"]'), `${role} sees Automations link`);
+    await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role, project: "web" })));
+    assert.equal(document.querySelector(".project-jobs .jobs-empty").textContent, "No jobs in this project yet. Start one with New job.", role);
   }
 
-  await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role: "viewer" })));
-  const viewerPanel = document.querySelector("section.panel.jobs-empty");
-  assert.ok(viewerPanel, "viewer sees structured jobs-empty panel");
-  assert.equal(document.querySelector('a[href="#/new"]'), null, "viewer must not see New job CTA");
-  assert.ok(viewerPanel.querySelector('a[href="#/automations"]'), "viewer still sees Automations pointer");
-  assert.match(viewerPanel.textContent, /POST \/machinist\/run/);
+  await act(async () => root.render(React.createElement(JobsPage, { tickets: [], runners: [], loaded: true, role: "viewer", project: "web" })));
+  assert.equal(document.querySelector(".project-jobs .jobs-empty").textContent, "No jobs in this project yet.");
+  assert.equal(document.querySelector(".project-jobs a"), null, "jobs have no page of their own to link to");
 });

@@ -69,9 +69,10 @@ systemctl enable --now machinist-runner
 systemctl status machinist-control-plane machinist-runner
 ```
 
-Later edits to `config.yaml` (repositories, automations, GitHub Issues, Linear mapping,
-`github.auto_merge`, `github.steward_retries`) or files under `factory/` can be applied live
-without restarting the control plane or interrupting running jobs:
+Pipelines, agents, scripts and prompts are edited in the web app and take effect when saved.
+Later edits to `config.yaml` (repositories, GitHub Issues, Linear mapping, `github.auto_merge`,
+`github.steward_retries`) can be applied live without restarting the control plane or
+interrupting running jobs:
 
 ```sh
 su - machinist -c 'cd && machinist reload'
@@ -130,8 +131,8 @@ Open `http://127.0.0.1:7331` and sign in with the token.
 - `journalctl -u machinist-runner -f` follows the runner as it works, and
   `journalctl -u machinist-control-plane -f` follows the control plane.
 
-For a first real job, select **New job**, pick a repository and give it a small prompt, such
-as adding a section to the README. The job page shows each step as it runs, and the job
+For a first real job, open **Projects**, create a [project](projects.md) for a repository, and
+give the **New job** form on its page a small prompt, such as adding a section to the README. The job page shows each step as it runs, and the job
 ends with a pull request, which merges once its checks pass when `github.auto_merge` is on. If it fails, the page shows which step failed and why.
 
 ## Move an old install
@@ -140,7 +141,8 @@ An install from before this layout keeps TOML config in `~/.machinist`. To move 
 
 1.  Run `machinist init` in `/home/machinist` for the new files.
 2.  Copy your settings from `~/.machinist/config.toml` and `runner.toml` into
-    `config.yaml` and `runner.yaml`, and your pipelines into `factory/pipelines/*.yaml`.
+    `config.yaml` and `runner.yaml`, and your pipelines into `factory/pipelines/*.yaml`. Do this before the
+    first start, which imports them into the database.
 3.  Stop both services. Move `~/.machinist/server/tickets.db` to `.machinist/tickets.db`
     and `~/.machinist/runner.token` to `.machinist/runner.token`, replacing the new ones,
     so job history and tokens carry over.
@@ -201,6 +203,6 @@ systemctl restart machinist-control-plane machinist-runner
 
 ## Back up
 
-Back up `.machinist/tickets.db` with a consistent SQLite copy, and your factory
-directory. GitHub holds branches and pull requests, but not job history or the ledger.
+Back up `.machinist/tickets.db` with a consistent SQLite copy. It holds the pipelines, agents,
+scripts and prompts as well as jobs. GitHub holds branches and pull requests, but not job history or the ledger.
 Run one control plane per database.

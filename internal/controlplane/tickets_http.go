@@ -70,8 +70,9 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
 	filter := tickets.TicketFilter{
-		Repo:   query.Get("repo"),
-		Source: query.Get("source"),
+		Repo:      query.Get("repo"),
+		ProjectID: query.Get("project"),
+		Source:    query.Get("source"),
 	}
 	if rawState := strings.TrimSpace(query.Get("state")); rawState != "" {
 		for _, part := range strings.Split(rawState, ",") {
@@ -910,6 +911,12 @@ func (s *Server) validateAutomationInput(r *http.Request, name string, req autom
 	if err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
+	// An automation's jobs belong to the project that works on its repository.
+	if _, err := s.store.ProjectForRepo(r.Context(), canonicalRepo); errors.Is(err, tickets.ErrNotFound) {
+		return tickets.Automation{}, http.StatusBadRequest, fmt.Errorf("%s has no project; create one for it first", canonicalRepo)
+	} else if err != nil {
+		return tickets.Automation{}, http.StatusInternalServerError, err
+	}
 	if err := protocol.ValidateBaseBranch(req.BaseBranch); err != nil {
 		return tickets.Automation{}, http.StatusBadRequest, err
 	}
@@ -1190,6 +1197,8 @@ type presetView struct {
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
+	// Definition is the pipeline as it is edited, when it is in the database.
+	Definition *pipelineDefinition `json:"definition,omitempty"`
 }
 
 // presetStepView is one step on /api/v1/pipelines and /api/v1/presets: its command, any referenced
@@ -1288,15 +1297,21 @@ func presetViews(loaded *factory.Factory) []presetView {
 	return views
 }
 
-func (s *Server) listPresets(w http.ResponseWriter, _ *http.Request, _ string) {
+func (s *Server) listPresets(w http.ResponseWriter, r *http.Request, _ string) {
 	st := s.state()
-	body := map[string]any{
-		"pipelines": st.presets,
-		"presets":   st.presets,
+	views := slices.Clone(st.presets)
+	definitions := s.pipelineDefinitions(r.Context())
+	for i := range views {
+		if definition, ok := definitions[views[i].Name]; ok {
+			views[i].Definition = &definition
+		}
+	}
+	if views == nil {
+		views = []presetView{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"pipelines": views,
+		"presets":   views,
 		"default":   st.config.Server.EffectiveDefaultPipeline(),
-	}
-	if st.factory != nil && len(st.factory.Updates) > 0 {
-		body["updates"] = st.factory.Updates
-	}
-	writeJSON(w, http.StatusOK, body)
+	})
 }

@@ -33,3 +33,7 @@ Do not change any file in the repository and do not commit.
   "reason": "One or two concrete sentences explaining the risk assessment for a human reviewer."
 }
 ```
+
+The file holds that one JSON object and nothing more: no code fence, no text before or after
+it, no second object. Write it once, with exactly these three keys. A file Machinist cannot
+read leaves the pull request for a person.

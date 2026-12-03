@@ -3,15 +3,17 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 test("every page has one heading in the shared page frame", async () => {
-  for (const [file, heading] of [["jobs-page.jsx", "Jobs"], ["job-page.jsx", "<h1>"], ["automations-view.jsx", "Automations"], ["runners.jsx", "Runners"], ["dashboard-page.jsx", "Dashboard"]]) {
+  for (const [file, heading] of [["job-page.jsx", "<h1>"], ["automations-view.jsx", "Automations"], ["runners.jsx", "Runners"], ["dashboard-page.jsx", "Dashboard"], ["projects-page.jsx", "Projects"]]) {
     const source = await readFile(new URL(`./${file}`, import.meta.url), "utf8");
-    assert.match(source, /className="page /, file);
+    assert.match(source, /"page [a-z-]+"/, file);
     assert.ok(source.includes(heading), file);
   }
 });
 
 test("mobile navigation holds exactly the five pages", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const main = await readFile(new URL("./main.jsx", import.meta.url), "utf8");
+  assert.equal((main.match(/^const navigation = \[(.*)\];$/m)?.[1].match(/\["[a-z]+",/g) || []).length, 5);
   assert.match(styles, /\.app-sidebar nav \{ position: fixed;[^}]*bottom: 0;/);
   assert.match(styles, /grid-template-columns: repeat\(5, minmax\(0, 1fr\)\); gap: 0;/);
   assert.match(styles, /padding-bottom: calc\(4\.15rem \+ env\(safe-area-inset-bottom\)\)/);
@@ -19,7 +21,7 @@ test("mobile navigation holds exactly the five pages", async () => {
 
 test("the New job form has one chevron per select, one title hint, and a prompt that leaves Start job in view", async () => {
   const styles = await readFile(new URL("./styles.css", import.meta.url), "utf8");
-  const page = await readFile(new URL("./new-job-page.jsx", import.meta.url), "utf8");
+  const page = await readFile(new URL("./new-job-dialog.jsx", import.meta.url), "utf8");
   const select = await readFile(new URL("./components/ui/select.jsx", import.meta.url), "utf8");
   assert.doesNotMatch(styles, /select[^{]*\{[^}]*linear-gradient/, "a select draws no triangles of its own");
   assert.match(styles, /\.select-field select\.field-control \{ appearance: none; background-image: none;/);
@@ -133,7 +135,7 @@ test("page-level error banners match .page-warning framing and JobPage keeps err
 });
 
 test("primary pages and Settings Account/Team use shimmer skeletons instead of bare Loading notes or blank boot", async () => {
-  for (const file of ["main.jsx", "dashboard-page.jsx", "jobs-page.jsx", "job-page.jsx", "automations-view.jsx", "runners.jsx", "new-job-page.jsx", "team-pages.jsx"]) {
+  for (const file of ["main.jsx", "dashboard-page.jsx", "jobs-page.jsx", "job-page.jsx", "automations-view.jsx", "runners.jsx", "new-job-dialog.jsx", "projects-page.jsx", "team-pages.jsx"]) {
     const source = await readFile(new URL(`./${file}`, import.meta.url), "utf8");
     assert.doesNotMatch(source, /<p className="page-note" role="status">Loading /, `${file} must not render bare Loading text`);
     assert.match(source, /skeleton/, `${file} should render layout-matched skeletons`);

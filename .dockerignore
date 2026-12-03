@@ -18,3 +18,4 @@ internal/controlplane/web/node_modules
 **/__pycache__
 *.docx
 *.html
+machinist-config

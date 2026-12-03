@@ -365,9 +365,10 @@ func TestGateRBACAndTokens(t *testing.T) {
 	loaded := gatedFactory()
 	of.server.factory = loaded
 	of.server.engine.Factory = loaded
-	if err := of.store.AddProject(t.Context(), "owner/repo", "boss"); err != nil {
+	if err := of.store.AddRepository(t.Context(), "owner/repo", "boss"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, of.store, "owner/repo")
 
 	of.gh.setIdentity(1, "boss", "Boss", "https://avatars.githubusercontent.com/u/1", []map[string]any{{"email": "boss@team.example", "primary": true, "verified": true}})
 	_, adminCookie := of.doOAuthLogin(t, "/", nil)
@@ -509,11 +510,12 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
-	loaded, err := factory.Load(factoryDir)
+	store := openTestStore(t)
+	giveProject(t, store, "owner/repo")
+	cfg, loaded, err := LoadFactory(t.Context(), store, cfg, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := openTestStore(t)
 	var auditBuf bytes.Buffer
 	srv, err := New(cfg, store, loaded, "v1.2.3", &auditBuf)
 	if err != nil {
@@ -580,8 +582,8 @@ steps:
   - name: build
     run: true
 `)
-	if _, err := srv.Reload(t.Context()); err != nil {
-		t.Fatalf("reload 1: %v", err)
+	if err := saveFolder(t, srv, factoryDir); err != nil {
+		t.Fatalf("edit 1: %v", err)
 	}
 	resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+tUpdated.ID+"/approve", f.token, map[string]string{"reason": "go"})
 	if resp.StatusCode != http.StatusOK {
@@ -606,8 +608,8 @@ steps:
   - name: build
     run: true
 `)
-	if _, err := srv.Reload(t.Context()); err != nil {
-		t.Fatalf("reload 2: %v", err)
+	if err := saveFolder(t, srv, factoryDir); err != nil {
+		t.Fatalf("edit 2: %v", err)
 	}
 	resp, body = f.call(t, http.MethodPost, "/api/v1/tickets/"+tDeletedStep.ID+"/approve", f.token, nil)
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "approve-spec") {
@@ -629,8 +631,8 @@ steps:
 	if err := os.Remove(filepath.Join(presetsDir, "feature.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.Reload(t.Context()); err != nil {
-		t.Fatalf("reload 3: %v", err)
+	if err := saveFolder(t, srv, factoryDir); err != nil {
+		t.Fatalf("edit 3: %v", err)
 	}
 	resp, body = f.call(t, http.MethodPost, "/machinist/jobs/"+tDeletedPreset.ID+"/approve", f.token, nil)
 	if resp.StatusCode != http.StatusConflict || !strings.Contains(string(body), "feature") {

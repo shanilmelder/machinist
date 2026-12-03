@@ -1,9 +1,12 @@
 # Examples
 
-`machinist init [directory]` copies these files to the current directory, or the one named:
+`machinist init [directory]` copies `config.yaml` (the control plane) and `runner.yaml` (a local
+runner) to the current directory, or the one named.
 
-- `config.yaml` configures the control plane.
-- `runner.yaml` configures a local runner.
+`factory/` is the starter set of pipelines, agents, scripts and prompts. It is built into
+Machinist: on its first start the control plane imports it into the database, and from then on
+you change them in Settings → Pipelines and agents. See [Pipelines and agents](../docs/factory.md).
+
 - `factory/agents/` holds the agents (`implement`, `review`, `revise`, `publish`, and
   `merge-gate`). Each file names its harness (`agy`, `claude`, `codex`, or `pi`), an optional
   model, and the agent's prompt.
@@ -29,5 +32,5 @@
 
 `pipelines/` holds copy-paste pipeline recipes (cross-model review, spec with approval gate,
 `on_merge` staged deploy, parameterized `inputs` with `trigger`, and PR-only observe mode).
-They are not installed by `machinist init`; copy the ones you want into `factory/pipelines/` and
-run `machinist reload`. See [Pipeline recipes](../docs/pipelines.md).
+They are not installed by `machinist init`; add the ones you want in Settings → Pipelines and
+agents, or with `POST /api/v1/pipelines`. See [Pipeline recipes](../docs/pipelines.md).

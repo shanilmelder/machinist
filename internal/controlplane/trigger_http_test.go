@@ -175,6 +175,7 @@ func TestTriggerParentChildHTTPAndMCP(t *testing.T) {
 	f.server.factory = fac
 	f.server.engine.Factory = fac
 	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+	f.project(t, "owner/repo")
 
 	// Start parent job via POST /machinist/run.
 	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
@@ -299,9 +300,8 @@ func TestReloadRejectsTriggerCycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(presetsDir, "b.yaml"), []byte("description: B.\nsteps:\n  - name: to-a\n    trigger: a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.server.Reload(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "trigger cycle") {
-		t.Fatalf("Reload() err = %v, want trigger cycle error", err)
+	if err := saveFolder(t, f.server, f.factoryDir); err == nil || !strings.Contains(err.Error(), "trigger cycle") {
+		t.Fatalf("saving the pipelines err = %v, want trigger cycle error", err)
 	}
 }
 
@@ -314,9 +314,8 @@ func TestReloadRejectsCombinedTriggerAndOnMergeCycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(presetsDir, "b.yaml"), []byte("description: B.\nsteps:\n  - name: to-a\n    trigger: a\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.server.Reload(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "trigger cycle") {
-		t.Fatalf("Reload() err = %v, want trigger cycle error", err)
+	if err := saveFolder(t, f.server, f.factoryDir); err == nil || !strings.Contains(err.Error(), "trigger cycle") {
+		t.Fatalf("saving the pipelines err = %v, want trigger cycle error", err)
 	}
 }
 
@@ -413,6 +412,7 @@ func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
 	f.server.engine.Factory = fac
 	f.server.engine.AutoMerge = true
 	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+	f.project(t, "owner/repo")
 
 	// Start parent job and hand over PR #7 to control-plane auto-merge via fakegh.
 	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
@@ -513,6 +513,7 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	f.server.factory = fac
 	f.server.engine.Factory = fac
 	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+	f.project(t, "owner/repo")
 
 	deployToken1, err := f.store.CreateToken(t.Context(), "vm-deploy-1", tickets.RoleAll)
 	if err != nil {
@@ -707,6 +708,7 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	f.server.factory = fac
 	f.server.engine.Factory = fac
 	f.server.intake.Update("default", []string{"owner/repo"}, fac.Preset)
+	f.project(t, "owner/repo")
 
 	resp, body := f.call(t, http.MethodPost, "/machinist/run", f.token, map[string]any{
 		"key":    "child-denied-failed-parent",

@@ -105,15 +105,18 @@ func TestExampleConfigsAndFactoryLoad(t *testing.T) {
 			t.Fatalf("default pipeline steps = %v, want %v", gotSteps, wantSteps)
 		}
 		mergeStep := pipeline.Steps[len(pipeline.Steps)-1]
-		if mergeStep.Run != "machinist merge --without-review --require-gate" {
-			t.Fatalf("default merge step run = %q, want machinist merge --without-review --require-gate", mergeStep.Run)
+		if mergeStep.Run != "merge.sh" {
+			t.Fatalf("default merge step run = %q, want merge.sh", mergeStep.Run)
+		}
+		if script := loaded.Files["scripts/merge.sh"]; !strings.Contains(script, "machinist merge --without-review --require-gate") {
+			t.Fatalf("scripts/merge.sh = %q, want it to run machinist merge --without-review --require-gate", script)
 		}
 		for _, agent := range []string{"implement", "review", "revise", "publish", "merge-gate"} {
 			if _, ok := loaded.Agents[agent]; !ok {
 				t.Fatalf("agent %q missing from examples/factory/agents", agent)
 			}
 		}
-		for _, script := range []string{"checkout.sh", "review.sh", "revise.sh", "publish.sh", "merge-gate.sh"} {
+		for _, script := range []string{"checkout.sh", "checkout-worktree.sh", "review.sh", "revise.sh", "publish.sh", "merge-gate.sh", "merge.sh"} {
 			if _, err := os.Stat(filepath.Join(root, "examples", "factory", "scripts", script)); err != nil {
 				t.Fatalf("script %q missing from examples/factory/scripts: %v", script, err)
 			}

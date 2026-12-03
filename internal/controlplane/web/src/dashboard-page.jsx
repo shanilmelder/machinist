@@ -6,6 +6,8 @@ import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { api, SignedOutError } from "./api.js";
 import { HarnessMark } from "./harness-mark.jsx";
+import { projectsHref } from "./projects.js";
+import { ProjectsSection } from "./projects-page.jsx";
 import { Source } from "./source-mark.jsx";
 import {
   autoMergeRate, availableRepos, dailyTouchTrend, dashboardEmptyState, dayLabel, doneRate, formatCostPerPR, formatCount,
@@ -558,7 +560,7 @@ function DashboardEmpty({ kind, repo, days, canRun, onReset }) {
   const description = isFiltered
     ? (repo
       ? <>No jobs ran for <code>{repo}</code> in the last {days} days.</>
-      : <>No jobs ran in the last {days} days. Older jobs are still available in <a href="#/jobs">Jobs</a>.</>)
+      : <>No jobs ran in the last {days} days. Older jobs are still listed in their <a href={projectsHref}>projects</a>.</>)
     : (canRun
       ? "Start your first job to track merged pull requests, cycle time, model performance, and spend here."
       : "Metrics for merged pull requests, cycle time, model performance, and spend will appear here once jobs run.");
@@ -575,13 +577,13 @@ function DashboardEmpty({ kind, repo, days, canRun, onReset }) {
         Reset filters
       </Button>}
       {canRun && !canReset && <Button asChild>
-        <a href="#/new">
+        <a href={projectsHref}>
           <Plus className="size-4" aria-hidden="true" />
           New job
         </a>
       </Button>}
-      {!canReset && <Button asChild variant="outline">
-        <a href="#/jobs">View jobs</a>
+      {!canRun && !canReset && <Button asChild variant="outline">
+        <a href={projectsHref}>View projects</a>
       </Button>}
     </div>
   </section>;
@@ -668,6 +670,7 @@ export function DashboardPage({ role = "admin", onSignedOut }) {
         </div>}
       </div>
     </header>
+    <ProjectsSection role={role} onSignedOut={onSignedOut} />
     {emptyState !== "workspace" && <div className="dashboard-tabs" role="tablist" aria-label="Dashboard sections">
       {tabs.map(([key, label]) => <button key={key} type="button" role="tab" id={`tab-${key}`} aria-selected={tab === key} aria-controls={`panel-${key}`}
         className={tab === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setTab(key)}>{label}</button>)}

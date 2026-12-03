@@ -122,12 +122,12 @@ plane.
 ### 5. Check it works
 
 Open **Settings** in the web app. **GitHub** shows the app's bot account and warns about
-default branches with no protection. **Projects** flags any project the app is not
-installed on. Add more projects there, with no restart. Each one needs the app installed
-on it first.
+default branches with no protection. **Repositories** flags any repository the app is not
+installed on. Connect more repositories there, with no restart. Each one needs the app
+installed on it first.
 
-Then start a job on one of the repositories, from the web app's **New job** form or the
-[run API](run-api.md). If the checkout step succeeds, the app works. If the job fails before
+Then create a [project](projects.md) for one of the repositories and start a job from the
+**New job** form on its page, or from the [run API](run-api.md). If the checkout step succeeds, the app works. If the job fails before
 any step runs, its page says why:
 
 | Message | Fix |

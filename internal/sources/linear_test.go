@@ -1299,6 +1299,9 @@ func TestAProjectMappingChoosesTheRepository(t *testing.T) {
 	p.poller.Rules.Projects = map[string]string{"Machinist": "owainlewis/machinist", "airtime": "owainlewis/airtime", "p-slip": "owainlewis/slip"}
 	p.poller.Rules.Teams = map[string]string{"ENG": "owainlewis/fallback"}
 	p.poller.Intake.Repositories = []string{"owainlewis/machinist", "owainlewis/airtime", "owainlewis/slip", "owainlewis/fallback"}
+	for _, repo := range p.poller.Intake.Repositories {
+		giveProject(t, p.store, repo)
+	}
 	p.poll(t)
 	p.now = p.now.Add(time.Minute)
 	// By name in any case, by ID, and the team for a project with no mapping.
@@ -1330,6 +1333,7 @@ func TestAProjectMappingWorksWithNoTeams(t *testing.T) {
 	p.poller.Rules.Projects = map[string]string{"Airtime": "owainlewis/airtime"}
 	p.poller.Rules.Teams = nil
 	p.poller.Intake.Repositories = []string{"owainlewis/airtime"}
+	giveProject(t, p.store, "owainlewis/airtime")
 	p.poll(t)
 	p.now = p.now.Add(time.Minute)
 	p.linear.delegate("air", "OPS", "owain", p.now)
@@ -1442,6 +1446,13 @@ func TestLinearPipelineLabelRouting(t *testing.T) {
 	}
 	if got := byTitle["Fix plain"].Agent; got != "default" {
 		t.Fatalf("plain pipeline = %q, want default", got)
+	}
+	// A bug label makes a bug fix on a bug-fix/ branch; anything else is a feature.
+	if tk := byTitle["Fix plain"]; tk.Kind != tickets.KindBug || !strings.HasPrefix(tk.Branch(), "bug-fix/fix-plain-") {
+		t.Fatalf("plain kind = %q, branch = %q, want a bug on bug-fix/fix-plain-", tk.Kind, tk.Branch())
+	}
+	if tk := byTitle["Fix spec"]; tk.Kind != tickets.KindFeature || !strings.HasPrefix(tk.Branch(), "feature/fix-spec-") {
+		t.Fatalf("spec kind = %q, branch = %q, want a feature on feature/fix-spec-", tk.Kind, tk.Branch())
 	}
 	if tk := byTitle["Fix spec"]; tk.Agent != "spec-and-build" || tk.Vars["region"] != "us-east-1" {
 		t.Fatalf("spec ticket = %+v, want agent=spec-and-build vars[region]=us-east-1", tk)

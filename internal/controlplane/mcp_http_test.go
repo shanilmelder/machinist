@@ -324,7 +324,11 @@ func TestMCPRunListGetOutputAndCancelCustomJob(t *testing.T) {
 	}
 
 	// 6. Complete the run with a PR and verify get_job returns the PR link and recorded steps.
-	f.github.SetBranchPR("machinist/"+created.ID, 42, "OPEN", false)
+	createdTicket, err := f.store.Ticket(t.Context(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.github.SetBranchPR(createdTicket.Branch(), 42, "OPEN", false)
 	tok, cost := int64(5000), 0.75
 	completion := protocol.Completion{
 		State:  tickets.RunSucceeded,
@@ -370,9 +374,10 @@ func TestMCPRunListGetOutputAndCancelCustomJob(t *testing.T) {
 
 func TestMCPAutomationsListAndRun(t *testing.T) {
 	f := newFixture(t)
-	if err := f.store.AddProject(t.Context(), "owner/repo", "alice"); err != nil {
+	if err := f.store.AddRepository(t.Context(), "owner/repo", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, f.store, "owner/repo")
 	cron, err := triggers.ParseCron("0 9 * * *", "UTC")
 	if err != nil {
 		t.Fatal(err)
@@ -670,9 +675,10 @@ func TestMCPPRReadyStatesAndMergeGate(t *testing.T) {
 func TestMCPRerunJobAndGetStats(t *testing.T) {
 	f := newFixture(t)
 	f.connect(t)
-	if err := f.store.AddProject(t.Context(), "owner/other", "alice"); err != nil {
+	if err := f.store.AddRepository(t.Context(), "owner/other", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, f.store, "owner/other")
 	runToken := f.newScopedToken(t, "grokbot", tickets.ScopeRun)
 	readToken := f.newScopedToken(t, "watcher", tickets.ScopeRead)
 

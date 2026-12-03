@@ -12,7 +12,6 @@ import (
 	"github.com/owainlewis/machinist/internal/agentrunner"
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/controlplane"
-	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -29,10 +28,6 @@ func newStartCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			loaded, err := factory.Load(machinistConfig.Server.Factory)
-			if err != nil {
-				return fmt.Errorf("load factory: %w", err)
-			}
 			if svc := strings.TrimSpace(os.Getenv("K_SERVICE")); svc != "" && !config.IsPostgresURL(machinistConfig.Server.Database) {
 				return fmt.Errorf("refusing to start on Cloud Run (K_SERVICE=%q) with SQLite database; set %s to a PostgreSQL connection URL", svc, config.DatabaseURLEnv)
 			}
@@ -42,6 +37,10 @@ func newStartCommand(options *commandOptions) *cobra.Command {
 			}
 			defer store.Close()
 			log := newTimestampWriter(options.stderr, time.Now)
+			machinistConfig, loaded, err := controlplane.LoadFactory(command.Context(), store, machinistConfig, log)
+			if err != nil {
+				return err
+			}
 			server, err := controlplane.New(machinistConfig, store, loaded, options.version, log)
 			if err != nil {
 				return err

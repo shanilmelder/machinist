@@ -8,3 +8,10 @@ __pycache__/
 internal/controlplane/web/node_modules/
 !internal/controlplane/web/dist/
 !internal/controlplane/web/dist/**
+
+# Docker Compose: the default host configuration directory and secrets.
+/machinist-config/
+.env
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

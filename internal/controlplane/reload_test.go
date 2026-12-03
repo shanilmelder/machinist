@@ -3,6 +3,8 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -70,15 +72,17 @@ github:
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadedFac, err := factory.Load(loadedCfg.Server.Factory)
-	if err != nil {
-		t.Fatal(err)
-	}
 	store, err := tickets.Open(loadedCfg.Server.Database)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
+	// The first start imports the factory folder into the database.
+	loadedCfg, loadedFac, err := LoadFactory(t.Context(), store, loadedCfg, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loadedFac.Automations = mustReadFolder(t, loadedCfg.Server.Factory).Automations
 
 	server, err := New(loadedCfg, store, loadedFac, "v1.2.3", io.Discard)
 	if err != nil {
@@ -91,16 +95,33 @@ github:
 	web := httptest.NewServer(server.Handler())
 	t.Cleanup(web.Close)
 
+	f := &fixture{server: server, store: store, http: web, token: token, github: github}
+	f.project(t, "owner/alpha")
 	return &reloadFixture{
-		fixture:    &fixture{server: server, store: store, http: web, token: token, github: github},
+		fixture:    f,
 		dir:        dir,
 		configPath: configPath,
 		factoryDir: factoryDir,
 	}
 }
 
+// postReload reloads config.yaml and, as an admin editing them in the web app
+// would, makes the pipelines, agents, scripts and prompts what the fixture's
+// factory folder holds, with config.yaml's default pipeline as the default.
+// Both are checked together and applied together, or not at all. A token
+// other than the fixture's own reloads config.yaml over HTTP alone.
 func (rf *reloadFixture) postReload(t *testing.T, token string) (int, ReloadResult, string) {
 	t.Helper()
+	if token == rf.token {
+		result, err := rf.reloadWithFolder(t)
+		switch {
+		case errors.Is(err, errReloadInvalid):
+			return http.StatusBadRequest, ReloadResult{}, strings.TrimPrefix(err.Error(), errReloadInvalid.Error()+": ")
+		case err != nil:
+			return http.StatusInternalServerError, ReloadResult{}, err.Error()
+		}
+		return http.StatusOK, result, ""
+	}
 	resp, body := rf.call(t, http.MethodPost, "/api/v1/reload", token, nil)
 	if resp.StatusCode == http.StatusOK {
 		var result ReloadResult
@@ -114,6 +135,63 @@ func (rf *reloadFixture) postReload(t *testing.T, token string) (int, ReloadResu
 	}
 	_ = json.Unmarshal(body, &failure)
 	return resp.StatusCode, ReloadResult{}, failure.Error
+}
+
+func mustReadFolder(t *testing.T, directory string) factory.Source {
+	t.Helper()
+	source, err := factory.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return source
+}
+
+func (rf *reloadFixture) reloadWithFolder(t *testing.T) (ReloadResult, error) {
+	t.Helper()
+	s := rf.server
+	ctx := t.Context()
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	prev := s.state()
+	nextConfig, restartNeeded, err := s.readReloadConfig()
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	fileConfig, err := config.LoadConfig(rf.configPath)
+	if err != nil {
+		return ReloadResult{}, invalidReload(err)
+	}
+	source, err := factory.ReadDir(rf.factoryDir)
+	if err != nil {
+		return ReloadResult{}, invalidReload(err)
+	}
+	stored, err := readStoredFactory(ctx, s.store)
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	draft := newFactoryDraft(stored, "test")
+	if err := replaceWithSource(draft, source); err != nil {
+		return ReloadResult{}, err
+	}
+	draft.source.Automations = source.Automations
+	draft.setDefault(fileConfig.Server.EffectiveDefaultPipeline())
+	built, err := factory.Build(draft.source)
+	if err != nil {
+		return ReloadResult{}, invalidReload(fmt.Errorf("load factory: %w", err))
+	}
+	nextConfig.Server.DefaultPipeline = draft.defaultPipeline
+	next, err := s.prepare(ctx, nextConfig, built)
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	revision, err := s.store.WriteFactory(ctx, draft.finish())
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, nextConfig, next.appKeyHash, built)
+	s.commit(next)
+	s.factoryRevision = revision
+	return ReloadResult{Changed: changed, RestartNeeded: restartNeeded}, nil
 }
 
 func TestReloadAppliesConfigAndFactoryChanges(t *testing.T) {

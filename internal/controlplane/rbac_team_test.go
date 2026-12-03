@@ -57,9 +57,10 @@ func (of *oauthFixture) doReq(method, path string, cookie *http.Cookie, bearer s
 
 func TestRBACMatrixAcrossAllRolesAndPlanes(t *testing.T) {
 	of := newOAuthFixture(t, "github:boss")
-	if err := of.store.AddProject(t.Context(), "owner/repo", "boss"); err != nil {
+	if err := of.store.AddRepository(t.Context(), "owner/repo", "boss"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, of.store, "owner/repo")
 
 	// Bootstrap admin, invite member & viewer, create typed runner + scoped operator tokens.
 	of.gh.setIdentity(1, "boss", "Boss", "https://avatars.githubusercontent.com/u/1", []map[string]any{{"email": "boss@team.example", "primary": true, "verified": true}})
@@ -163,9 +164,10 @@ func TestRBACMatrixAcrossAllRolesAndPlanes(t *testing.T) {
 
 func TestTeamManagementLastAdminGuardOffboardingCascadeAndAudit(t *testing.T) {
 	of := newOAuthFixture(t, "github:boss")
-	if err := of.store.AddProject(t.Context(), "owner/repo", "boss"); err != nil {
+	if err := of.store.AddRepository(t.Context(), "owner/repo", "boss"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, of.store, "owner/repo")
 
 	of.gh.setIdentity(1, "boss", "Boss", "https://avatars.githubusercontent.com/u/1", []map[string]any{{"email": "boss@team.example", "primary": true, "verified": true}})
 	_, bossCookie := of.doOAuthLogin(t, "/", nil)

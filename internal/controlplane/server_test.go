@@ -282,25 +282,6 @@ func TestHumanReviewsLeaveOutBotsAndStartAtTheFirstPerson(t *testing.T) {
 	}
 }
 
-func TestNewLogsFactoryWarningWhenOutdated(t *testing.T) {
-	store := openTestStore(t)
-
-	loaded := testFactory()
-	loaded.Updates = []factory.FileUpdate{
-		{Path: "presets/default.yaml", Status: factory.FileOutdated},
-		{Path: "scripts/publish.sh", Status: factory.FileEdited},
-	}
-	var log bytes.Buffer
-	if _, err := New(testConfig(), store, loaded, "v1.2.3", &log); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{"machinist: warning:", "presets/default.yaml", "scripts/publish.sh (edited)", "machinist factory upgrade"} {
-		if !strings.Contains(log.String(), want) {
-			t.Fatalf("log missing %q: %q", want, log.String())
-		}
-	}
-}
-
 func TestGitHubAnswerPreservesTransientErrorsAndStripsRefusals(t *testing.T) {
 	if got := githubAnswer(nil); got != nil {
 		t.Fatalf("githubAnswer(nil) = %v", got)

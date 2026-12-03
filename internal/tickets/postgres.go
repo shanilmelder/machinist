@@ -360,6 +360,56 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS base_branch TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// The table that listed connected repositories becomes repositories,
+		// and projects names real projects: a name and one repository, which
+		// every job belongs to.
+		version: 12,
+		statements: []string{
+			`ALTER TABLE projects RENAME TO repositories`,
+			`ALTER INDEX idx_projects_repo_lower RENAME TO idx_repositories_repo_lower`,
+			`CREATE TABLE projects (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL)`,
+			`CREATE UNIQUE INDEX idx_projects_repo_lower ON projects(LOWER(repo))`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS project_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_project_seq ON tickets(project_id, seq DESC)`,
+		},
+	},
+	{
+		// Pipelines, agents, scripts and prompts move from factory files into
+		// the database, where the web app edits them.
+		version: 13,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS factory_items (
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  version BIGINT NOT NULL DEFAULT 1,
+  updated_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, name))`,
+			`CREATE TABLE IF NOT EXISTS factory_state (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL)`,
+			`INSERT INTO factory_state(key,value) VALUES('revision','0') ON CONFLICT(key) DO NOTHING`,
+		},
+	},
+	{
+		// A job is a feature or a bug, and its branch is named from that and
+		// its title when it is made. Older jobs keep machinist/<id>.
+		version: 14,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

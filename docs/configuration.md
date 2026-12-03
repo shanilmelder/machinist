@@ -1,12 +1,13 @@
 # Configuration
 
-There are three places to configure Machinist: [factory files](factory.md), the control
-plane's `config.yaml` and each runner's `runner.yaml`. All of them are YAML. An unknown key
+There are three places to configure Machinist: the control plane's `config.yaml`, each runner's
+`runner.yaml`, and the [pipelines and agents](factory.md), which you edit in the web app under
+Settings → Pipelines and agents and which live in the database. Both files are YAML. An unknown key
 stops startup and names the key and its line. A file left over in TOML stops startup too,
 and says to rewrite it as YAML.
 
 Machinist reads `config.yaml` or `runner.yaml` from the current directory, or the file
-`--config` names. Keep that directory in git with the factory, and start Machinist from it.
+`--config` names. Keep that directory in git, and start Machinist from it.
 `machinist init [directory]` writes commented copies there.
 
 Relative paths in either file are read from the file's own directory. By default
@@ -20,16 +21,13 @@ file.
 my-machinist/          a git repository
   config.yaml          the control plane
   runner.yaml          a runner
-  factory/pipelines/   pipelines (supports extends, inputs, gates, triggers, and harness/model overrides)
-  factory/agents/      agents
-  factory/prompts/     prompts
-  factory/scripts/     scripts
-  .machinist/          state, ignored by git
+  .machinist/          state, ignored by git: the database and tokens
 ```
 
-Pipelines in `factory/pipelines/` (legacy `factory/presets/` also remains supported) can inherit
-from another pipeline with `extends: <pipeline>` and override `harness` and `model` at the pipeline
-or step level without duplicating agents or scripts. See
+Pipelines, agents, scripts and shared prompts are not files here. They are in the control
+plane's database, so back it up. A pipeline can extend another and override `harness` and
+`model` at the pipeline or step level without duplicating agents or scripts. See
+[Pipelines and agents](factory.md) and
 [Extending pipelines and overriding harness or model](factory.md#extending-pipelines-and-overriding-harness-or-model).
 
 ## Control plane: config.yaml
@@ -43,8 +41,8 @@ server:
   listen: 127.0.0.1:7331
   # public_url: https://machinist.example.com
   database: .machinist/tickets.db
-  factory: factory
-  default_pipeline: default
+  factory: factory            # imported once, on the first start
+  default_pipeline: default   # sets the default pipeline on the first start
   run_timeout: 60m
   # retention_days: 30
   # checkpoint_retention_days: 7
@@ -76,8 +74,8 @@ github:
 | `public_url` | Base URL of the web app, such as `https://machinist.example.com`. Used for GitHub OAuth callbacks, invite links, and job links in webhook posts (`<public_url>/#/jobs/<id>`) |
 | `trusted_proxy_hops` | Number of reverse proxies in front of the control plane (`0` to `10`, default `0`). Set `1` on Cloud Run, or `2` behind an HTTPS Load Balancer |
 | `database` | SQLite file path (default `.machinist/tickets.db`) or a PostgreSQL URL (`postgres://` or `postgresql://`). Overridden by the `DATABASE_URL` environment variable. Back this up |
-| `factory` | The factory directory |
-| `default_pipeline` | The pipeline a job uses when it names none (legacy alias: `default_preset`). Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
+| `factory` | A factory folder to import on the first start (default `factory`). Read once, if it exists, when the database has never imported pipelines; otherwise the starter set is imported. Never read again. See [Moving from a factory folder](factory.md#moving-from-a-factory-folder) |
+| `default_pipeline` | Sets the default pipeline on the first start only (legacy alias: `default_preset`). After that the default is kept in the database: change it with **Make default** in Settings → Pipelines and agents or `PUT /api/v1/settings/default-pipeline`. The default cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no default) |
 | `run_timeout` | The deadline for one run, when its pipeline sets none |
 | `retention_days` | Days to keep finished run activity events, saved patches, and progress rows for inactive tickets (`1` to `3650`, default `30`). Pruned hourly on the control plane leader while preserving tickets, runs, stages, and active jobs (`working`, `waiting`, `pr_ready`) |
 | `checkpoint_retention_days` | Days to keep workspace checkpoints for terminal/non-waiting tickets (`1` to `3650`, default `7`). Superseded checkpoints are also cleaned up immediately when a ticket finishes, cancels, or a newer run succeeds; active `waiting` gates and resumable active jobs are never pruned |
@@ -87,7 +85,7 @@ github:
 | `auth.allow_token_only_public` | Allow token-only sign-in when `public_url` is not loopback. Defaults to `false` |
 | `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
-| `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Projects, with no restart. File-backed automations name repositories listed here; UI-managed automations and `linear.projects` / `linear.teams` can also use repositories added on Settings → Projects |
+| `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Repositories, with no restart. Automations and `linear.projects` / `linear.teams` can use repositories listed here or added on Settings → Repositories. A job also needs a [project](projects.md) for its repository |
 | `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass, `review` accepted the change, and `merge-gate` approved them as `low` risk. Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |
 | `github.steward_retries` | Maximum automatic **PR Steward** retries per job when an open pull request fails CI or hits a merge conflict (`DIRTY` or a conflicting branch update). Defaults to `2`; `0` disables; max `5`. Never runs if a person pushed commits after the review |
 | `github.app.id` | The [GitHub App](github-app.md)'s App ID. Gives each run a short-lived token |
@@ -95,7 +93,7 @@ github:
 | `github_issues.label` | Optional trigger label on open GitHub issues that queues a job. Defaults to `machinist`. See [GitHub Issues](github-issues.md) |
 | `github_issues.allowed_users` | Required non-empty list of GitHub logins when `github_issues` is configured. Machinist inspects each issue's timeline (`labeled` events) and only starts jobs for issues labeled by an allowed user (failing closed when the actor is unknown). Comments by allowed users after job start trigger follow-up runs |
 | `github_issues.repositories` | Optional subset of `github.repositories` to poll for labeled issues. Defaults to all repositories in `github.repositories` |
-| `github_issues.pipeline` | Optional pipeline for GitHub Issues jobs (legacy alias: `github_issues.preset`). Defaults to `server.default_pipeline`. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
+| `github_issues.pipeline` | Optional pipeline for GitHub Issues jobs (legacy alias: `github_issues.preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
 | `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
@@ -104,19 +102,21 @@ github:
 
 ### Reloading without a restart
 
-A restart is no longer needed after editing `config.yaml` or the factory directory. Run
-`machinist reload` from the configuration directory (or pass `--config`) to ask the running
-control plane to re-read `config.yaml` and the factory without interrupting queued or running
-jobs:
+A restart is not needed after editing `config.yaml`. Run `machinist reload` from the
+configuration directory (or pass `--config`) to ask the running control plane to re-read
+`config.yaml` without interrupting queued or running jobs:
 
 ```sh
 machinist reload
 ```
 
-`machinist reload` prints what changed. If anything in `config.yaml` or the factory is
-invalid, the control plane rejects the reload, keeps what it had, and returns the error. Runs
-already queued or running keep the job definition they started with; new jobs use the reloaded
-configuration and factory.
+`machinist reload` prints what changed. If anything in `config.yaml` is invalid, or does not
+fit the pipelines (for example `linear.pipeline` names one that does not exist), the control
+plane rejects the reload, keeps what it had, and returns the error. Runs already queued or
+running keep the job definition they started with; new jobs use the reloaded configuration.
+
+`machinist reload` does not touch pipelines, agents, scripts or prompts. Those take effect when
+you save them in the web app or API.
 
 To reload a remote control plane, pass `--url` and `--token` (or set `MACHINIST_URL` and
 `MACHINIST_TOKEN`), or call `POST /api/v1/reload` with a full operator token.
@@ -153,7 +153,8 @@ triage each pull request's blast radius before handing it to the control plane:
   pull request. Use observe mode to validate and tune your merge policy before enabling
   auto-merge.
 - **Per-repository override:** By default, `merge-gate` applies
-  `factory/prompts/merge-policy.md`. Commit `.machinist/merge-policy.md` to a repository's
+  the shared prompt `prompts/merge-policy.md`, which you edit in Settings → Pipelines and
+  agents. Commit `.machinist/merge-policy.md` to a repository's
   default branch to override the policy for that repository. The gate reads it from
   `origin/HEAD` rather than the PR branch, so a pull request cannot weaken its own policy.
 
@@ -206,7 +207,7 @@ These commands open the database directly (SQLite or `DATABASE_URL`), so they wo
 server starts. Revoking a token or disabling a user ends their active sessions.
 
 A full operator token can do everything except take runs. A scoped token (`read` or `run`)
-cannot sign in to the web app or manage tokens and projects. A runner token can poll for runs
+cannot sign in to the web app, manage tokens, or connect repositories. A runner token can poll for runs
 and report on its own runs, and gets 403 anywhere else. `init` makes the `local` runner a
 runner token. A token made before tokens had roles shows as `any` in `machinist token list`
 and can do both; replace it with one of each.
@@ -217,3 +218,8 @@ Every route needs `Authorization: Bearer <token>` or the sign-in cookie, except 
 `GET /api/v1/auth/status`, `GET /auth/github/start`, `GET /auth/github/callback`,
 `POST /api/v1/invites/prepare`, `POST /api/v1/session`, and static assets. See the
 [design](designs/machinist-redesign.md#access) for the routes.
+
+Connected repositories are at `GET /api/v1/repositories`. An admin connects one with
+`POST /api/v1/repositories` and `{"repo": "owner/name"}`, and removes one with
+`DELETE /api/v1/repositories/{owner}/{name}`. Removing a repository that a project works on
+returns `409`: delete the project first. `/api/v1/projects` is for [projects](projects.md).

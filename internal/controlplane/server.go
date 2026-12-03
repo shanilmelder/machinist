@@ -80,6 +80,9 @@ type Server struct {
 	bgWorkers              func(context.Context)
 	retentionPruneInterval time.Duration
 	webhookShutdownTimeout time.Duration
+	// factoryRevision is the revision of the pipelines in the database this
+	// control plane last built from. reloadMu guards it.
+	factoryRevision int64
 }
 
 type serverState struct {
@@ -280,8 +283,12 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 			fmt.Fprintf(log, "machinist: storage backend: sqlite (%s)\n", machinistConfig.Server.Database)
 		}
 	}
-	if warning := factory.WarningLine(loaded.Updates); warning != "" {
-		fmt.Fprintf(log, "machinist: warning: %s\n", warning)
+	if store != nil {
+		revision, err := store.FactoryRevision(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("read the pipelines' revision: %w", err)
+		}
+		server.factoryRevision = revision
 	}
 	if store != nil && publicAuthActive(machinistConfig) {
 		if hasLegacy, err := store.HasActiveRoleAllToken(context.Background()); err == nil && hasLegacy {
@@ -321,7 +328,7 @@ func validateAuthStartup(cfg config.Config) error {
 // linearPoller checks the Linear section against the factory and the
 // connected repositories, so a mistake stops startup instead of dropping work.
 // A connected repository is one in github.repositories or one added in
-// Settings → Projects.
+// Settings → Repositories.
 func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *factory.Factory, intake *sources.Intake, store *tickets.Store, log io.Writer) (*sources.Poller, error) {
 	linear := machinistConfig.Linear
 	if !linear.Enabled() {
@@ -353,7 +360,7 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 		for _, name := range names {
 			repository := mapping.repos[name]
 			if !slices.ContainsFunc(connected, func(listed string) bool { return strings.EqualFold(listed, repository) }) {
-				return nil, fmt.Errorf("linear.%s.%s: %s is not a connected repository; add it to github.repositories or in Settings → Projects", mapping.key, name, repository)
+				return nil, fmt.Errorf("linear.%s.%s: %s is not a connected repository; add it to github.repositories or in Settings → Repositories", mapping.key, name, repository)
 			}
 		}
 	}
@@ -639,11 +646,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/runs/{id}/github-token", s.requireRunner(s.runToken))
 	mux.HandleFunc("GET /api/v1/repositories", s.requireScope(tickets.ScopeRead, s.listRepositories))
 	mux.HandleFunc("GET /api/v1/setup", s.requireToken(s.getSetup))
-	mux.HandleFunc("POST /api/v1/projects", s.requireToken(s.addProject))
-	mux.HandleFunc("DELETE /api/v1/projects/{owner}/{name}", s.requireToken(s.removeProject))
+	mux.HandleFunc("POST /api/v1/repositories", s.requireToken(s.addRepository))
+	mux.HandleFunc("DELETE /api/v1/repositories/{owner}/{name}", s.requireToken(s.removeRepository))
+	mux.HandleFunc("GET /api/v1/projects", s.requireScope(tickets.ScopeRead, s.listProjects))
+	mux.HandleFunc("POST /api/v1/projects", s.requireScope(tickets.ScopeRun, s.createProject))
+	mux.HandleFunc("GET /api/v1/projects/{id}", s.requireScope(tickets.ScopeRead, s.getProject))
+	mux.HandleFunc("PATCH /api/v1/projects/{id}", s.requireScope(tickets.ScopeRun, s.updateProject))
+	mux.HandleFunc("DELETE /api/v1/projects/{id}", s.requireToken(s.deleteProject))
 	mux.HandleFunc("GET /api/v1/pipelines", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/presets", s.requireScope(tickets.ScopeRead, s.listPresets))
+	mux.HandleFunc("POST /api/v1/pipelines", s.requireToken(s.createPipeline))
+	mux.HandleFunc("PUT /api/v1/pipelines/{name}", s.requireToken(s.updatePipeline))
+	mux.HandleFunc("DELETE /api/v1/pipelines/{name}", s.requireToken(s.deletePipeline))
+	mux.HandleFunc("PUT /api/v1/settings/default-pipeline", s.requireToken(s.setDefaultPipeline))
 	mux.HandleFunc("GET /api/v1/agents", s.requireScope(tickets.ScopeRead, s.listAgents))
+	mux.HandleFunc("POST /api/v1/agents", s.requireToken(s.createAgent))
+	mux.HandleFunc("PUT /api/v1/agents/{name}", s.requireToken(s.updateAgent))
+	mux.HandleFunc("DELETE /api/v1/agents/{name}", s.requireToken(s.deleteAgent))
+	mux.HandleFunc("GET /api/v1/factory-files", s.requireScope(tickets.ScopeRead, s.listFactoryFiles))
+	mux.HandleFunc("POST /api/v1/factory-files", s.requireToken(s.createFactoryFile))
+	mux.HandleFunc("PUT /api/v1/factory-files/{path...}", s.requireToken(s.updateFactoryFile))
+	mux.HandleFunc("DELETE /api/v1/factory-files/{path...}", s.requireToken(s.deleteFactoryFile))
 	mux.HandleFunc("GET /api/v1/settings/github", s.requireToken(s.githubSettings))
 	mux.HandleFunc("GET /api/v1/settings/linear", s.requireToken(s.linearSettings))
 	mux.HandleFunc("GET /api/v1/tokens", s.requireToken(s.listTokens))
@@ -739,6 +762,8 @@ func (s *Server) Serve(ctx context.Context, onListening func(net.Addr)) error {
 		defer close(bgDone)
 		s.runLeaderSupervisorWithDrain(bgCtx, drainCtx)
 	}()
+	// Every control plane, leader or not, follows changes to the pipelines.
+	go s.watchFactory(bgCtx)
 
 	select {
 	case err = <-served:

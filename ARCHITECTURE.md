@@ -4,7 +4,9 @@ Machinist has one Go control plane with an embedded React UI, and any number of 
 
 ## Words we use
 
-- **Job:** one piece of work with one pipeline and one branch (`machinist/<job id>`). The Go code
+- **Project:** a named piece of work on one connected repository. Every job belongs to one, and a
+  repository belongs to at most one. See [Projects](docs/projects.md).
+- **Job:** one piece of work with one pipeline and one branch (`feature/<title>-<id>`, or `bug-fix/<title>-<id>` for a bug fix). The Go code
   and database still call a job a `ticket` (for example in `internal/tickets` and `tickets.db`).
 - **Run:** one attempt to execute a job on a runner, from the first step to the last. A job can
   have more than one run when it is retried, rerun, or replied to.
@@ -18,32 +20,47 @@ PostgreSQL (`DATABASE_URL`). It never runs a step. Runners dial out to the contr
 runner behind a firewall needs no inbound route. On Cloud Run, a database `leader_leases` table
 ensures only one control-plane revision runs periodic background loops during rolling deploys.
 
-The UI has five top-level sections:
+Pipelines, agents, scripts and shared prompts are rows in `factory_items`, with the default
+pipeline and a revision counter in `factory_state` (PostgreSQL migration v13). Admins edit them
+in Settings → Pipelines and agents or through `/api/v1/pipelines`, `/api/v1/agents` and
+`/api/v1/factory-files`. Each save builds and checks the whole factory against `config.yaml`, as
+start does, writes it only if it is valid, and swaps it in for the next job; runs already
+queued keep the steps they started with. Every control plane polls the revision every 5 seconds
+and rebuilds when another one changed it. On the first start, the control plane imports the
+folder `server.factory` names, or the starter factory embedded from `examples/factory`, once;
+after that it never reads factory files.
+
+The UI has six top-level sections:
 
 - **Dashboard:** counts (including waiting approval gates), rates, tokens, and cost from
-  `GET /api/v1/stats`.
+  `GET /api/v1/stats`, and the projects with a **New project** button.
+- **Projects:** every project (`#/projects`). A project's page (`#/projects/<id>`) shows its
+  repository and description, the **New job** form, and the project's jobs. Jobs start only
+  from a project's page in the web app.
 - **Jobs:** a 4-column board (**Queued**, **Running**, **Review**, **Done**) and a paginated
   list. Auto-merging pull requests waiting on CI stay in **Running** as `Waiting for CI`; jobs
   paused at an approval gate (`waiting`, with a `Gate` badge) and pull requests waiting for a
   person (`Needs you`) appear in **Review**. Board cards display each job's pipeline badge.
-- **Automations:** saved and scheduled jobs from the database or `factory/automations/`, with
+- **Automations:** saved and scheduled jobs from the database, with
   optional cron schedules, pipeline `vars`, `runs_on`, and harness or model overrides.
 - **Runners:** online runners, their labels and harnesses, busy slots, and queue wait times.
-- **Settings:** setup checks, projects, GitHub App, Linear, tokens, team and invites (3-role
+- **Settings:** setup checks, repositories, GitHub App, Linear, tokens, team and invites (3-role
   RBAC: `admin`, `member`, `viewer`, with optional GitHub OAuth), pipelines and agents, and
   account. A new install opens on Settings overview until every required check passes.
 
-A project is a repository Machinist works on: listed in `github.repositories` or added in
-Settings (stored in the `projects` table, active with no restart). Edits to `config.yaml` or
-`factory/` apply live via `machinist reload` (`POST /api/v1/reload`).
+A connected repository is one Machinist works on: listed in `github.repositories` or added on
+Settings → Repositories (stored in the `repositories` table, active with no restart). A project
+(the `projects` table) works on exactly one connected repository, and every job records its
+`project_id`. Edits to `config.yaml` apply live via `machinist reload` (`POST /api/v1/reload`).
+Pipeline, agent, script and prompt changes apply when they are saved.
 
 A job page shows each step's state (including `waiting` on a gate and `Held` on `merge` when
 waiting for a person), a **Gate** panel with the gate's message, safe `<pre>` details, and
 **Approve** / **Deny** controls (for `admin`/`member` roles), parent and direct child job links,
 any merge-gate verdict, and live output for every run. **Run again** adds an entry to the job and
 queues a new run on the same branch (and failed runs with a saved checkpoint can resume from a
-specific step). The **New job** form renders fields for any declared pipeline inputs and sends
-`POST /machinist/run`. Jobs start from the web app, [run API](docs/run-api.md),
+specific step). The **New job** form on a project's page renders fields for any declared pipeline inputs and
+sends `POST /machinist/run` with the project. Jobs start from the web app, [run API](docs/run-api.md),
 [MCP](docs/mcp.md) (`POST /mcp`), automations, linked triggers (`trigger:` / `on_merge:`), or
 [Linear](docs/linear.md).
 
@@ -68,7 +85,8 @@ flowchart LR
 ## Jobs and runs
 
 A job has one pipeline, resolved pipeline `vars` (exposed as `MACHINIST_INPUT_<NAME>`), and one fixed
-branch, `machinist/<job id>`. A fresh run starts at the first step in an empty workspace. Steps
+branch, named when the job is made (`feature/<title>-<id>` or `bug-fix/<title>-<id>`; jobs from
+before kinds keep `machinist/<job id>`). A fresh run starts at the first step in an empty workspace. Steps
 run headless without mid-step Q&A; when an agent guesses, it writes each guess to `assumptions.md`,
 and the publish step puts them in the pull request.
 
@@ -97,7 +115,7 @@ the run finishes or pauses at a gate), and the control plane creates each child 
 via `sources.Intake` (`source: trigger`, `parent_ticket_id`, and `MACHINIST_PARENT_JOB_ID`).
 Top-level `on_merge:` rules fire once idempotently in the control plane whenever a non-cancelled
 parent job's pull request merges (via auto-merge, human merge, or already-merged at run
-completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Load-time validation
+completion), passing the landed merge commit SHA as `MACHINIST_MERGE_SHA`. Validation on save
 checks target pipelines, required inputs, and cycles across the combined `trigger` + `on_merge`
 graph after `extends` expansion.
 
@@ -123,7 +141,7 @@ job and a conflict stays open for a person. A missing or invalid `review.json` o
 `merge-gate.json` leaves the pull request open. When `notify.webhook` is set, the engine sends
 a Slack-compatible JSON post (with a link from `server.public_url` and, for gates, the static
 `gate.message` — never `gate.details`, prompts, or agent output) when a job pauses at a gate,
-needs a person, or fails. See [Factory files](docs/factory.md#pipelines).
+needs a person, or fails. See [Pipelines and agents](docs/factory.md#pipelines).
 
 | Internal state | Meaning |
 | --- | --- |
@@ -145,12 +163,16 @@ The full state table is in the
 
 ## Intake
 
-Work comes from the web app (**New job** and **Automations**), the [run API](docs/run-api.md)
+Work comes from the web app (a project's **New job** form and **Automations**), the [run API](docs/run-api.md)
 (`POST /machinist/run`), [MCP](docs/mcp.md) (`POST /mcp`, using bearer tokens with `read` or
 `run` scope), automation schedules, linked child triggers (`trigger:` steps and `on_merge:`),
 and [Linear](docs/linear.md). Each job records its source (`web`, `api`, `mcp`, `schedule`,
 `trigger`, or `linear`) and a link to the original issue or parent job when there is one; see
 [job sources](docs/designs/issue-sources.md).
+
+Intake gives every job a project: the one the request names, or else the project of the job's
+repository. A request that finds none is refused as invalid, and a tracker logs and skips the
+issue. See [Projects](docs/projects.md#how-each-source-finds-a-jobs-project).
 
 A tracker such as Linear implements `sources.Tracker`. `sources.Poller` polls every minute,
 starts jobs through the same intake, and reports each milestone back once (In Progress with a
@@ -216,19 +238,20 @@ permissions are what limit a step.
 
 ## Configuration
 
-Machinist runs from one directory, normally a git repository. `config.yaml`, `runner.yaml`, and
-`factory/` (pipelines, agents, prompts, scripts, automations; legacy `factory/presets/` is also supported) are committed there. `.machinist/`
-holds the SQLite database, tokens, and workspaces, and git ignores it. Commands read the config
+Machinist runs from one directory, normally a git repository. `config.yaml` and `runner.yaml`
+are committed there. `.machinist/` holds the SQLite database, tokens, and workspaces, and git
+ignores it. Pipelines, agents, prompts and scripts are in the database, not in the directory. Commands read the config
 in the current directory unless `--config` names one, and relative paths resolve from the
 config file's directory. Secrets come from the environment or secret files, never from
-`config.yaml`. Every run carries `agents/`, `prompts/`, and `scripts/` to the runner. A step
+`config.yaml`. Every run carries the agents, prompts, and scripts to the runner as files under
+`agents/`, `prompts/`, and `scripts/`. A step
 with `agent: <name>` runs `machinist agent <name>`, which builds the command for `claude`,
 `codex`, `pi`, or `agy` and formats its stream.
 
 ## Packages
 
 ```text
-internal/cli           CLI commands (init, start, reload, runner, token, invite, user, factory, update, agent, ship)
+internal/cli           CLI commands (init, start, reload, runner, token, invite, user, update, agent, ship)
 internal/config        YAML configuration loading and validation for control plane and runners
 internal/tickets       jobs (tickets), runs, automations, users, sessions, invites, tokens, leases, in SQLite or PostgreSQL
 internal/engine        job state machine, run queue, leases, PR Steward, webhooks and posted messages
@@ -237,8 +260,8 @@ internal/sources       schedules, Linear poller and the single intake path
 internal/ghclient      gh CLI wrapper, with no shell
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App
 internal/githubauth    process-scoped GitHub credential environment for runners
-internal/factory       loads pipelines (and legacy presets), agents, prompts, scripts, automations and manifests
-internal/controlplane  HTTP routes, GitHub OAuth, 3-role RBAC, leader leases, MCP endpoint, live reload and embedded UI
+internal/factory       pipeline and agent specs, building and checking them, and reading a factory folder for the first import
+internal/controlplane  HTTP routes, GitHub OAuth, 3-role RBAC, leader leases, MCP endpoint, pipeline editing, live reload and embedded UI
 internal/agentrunner   runner daemon and local, Docker and Kubernetes executors
 internal/dockerrunner  hardened Docker / gVisor container execution and live event streaming
 internal/kuberunner    gVisor Jobs, egress proxy, live event streaming and in-Job sandbox

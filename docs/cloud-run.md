@@ -89,13 +89,19 @@ Optional secrets:
 
 ## 4. Build Your Baked-Config Image & Deploy
 
-Cloud Run deploys from **GCP Artifact Registry**. Create a small team config repository containing `config.yaml`, `factory/`, and a `Dockerfile` based on [`deploy/cloudrun/Dockerfile.example`](../deploy/cloudrun/Dockerfile.example) and [`deploy/cloudrun/config.example.yaml`](../deploy/cloudrun/config.example.yaml) (replacing `v0.5.0` with the published release tag you want):
+Cloud Run deploys from **GCP Artifact Registry**. Create a small team config repository containing `config.yaml` and a `Dockerfile` based on [`deploy/cloudrun/Dockerfile.example`](../deploy/cloudrun/Dockerfile.example) and [`deploy/cloudrun/config.example.yaml`](../deploy/cloudrun/config.example.yaml) (replacing `v0.5.0` with the published release tag you want):
 
 ```dockerfile
 FROM ghcr.io/owainlewis/machinist:v0.5.0
 COPY --chmod=0644 config.yaml /srv/machinist/config.yaml
 COPY --chmod=0755 factory/ /srv/machinist/factory/
 ```
+
+Pipelines, agents, scripts and prompts live in the PostgreSQL database, and you edit them in
+the web app. The `factory/` line is only for bringing an existing factory folder: the first
+revision to start on an empty database imports it once, and no revision reads it again. Without
+one, drop the line and the starter pipelines are imported instead. See
+[Moving from a factory folder](factory.md#moving-from-a-factory-folder).
 
 Create an Artifact Registry repository once:
 
@@ -144,4 +150,4 @@ DATABASE_URL="postgres://..." machinist user list
 DATABASE_URL="postgres://..." machinist invite create --github alice --role member
 ```
 
-`machinist reload` is VM-only. On Cloud Run, commit changes to `config.yaml` or `factory/`, build a new image tag, and deploy a new revision.
+`machinist reload` is VM-only. On Cloud Run, commit changes to `config.yaml`, build a new image tag, and deploy a new revision. Pipeline and agent changes made in the web app need no new revision: every revision picks them up from the database within about 5 seconds.

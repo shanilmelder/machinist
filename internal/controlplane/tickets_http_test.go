@@ -21,6 +21,26 @@ import (
 func (f *fixture) connect(t *testing.T) {
 	t.Helper()
 	f.server.intake.Repositories = []string{"owner/repo"}
+	f.project(t, "owner/repo")
+}
+
+// project gives repo a project, since every job belongs to one. It returns
+// the project repo already has, if it has one.
+func (f *fixture) project(t *testing.T, repo string) tickets.Project {
+	t.Helper()
+	return giveProject(t, f.store, repo)
+}
+
+func giveProject(t *testing.T, store *tickets.Store, repo string) tickets.Project {
+	t.Helper()
+	if project, err := store.ProjectForRepo(t.Context(), repo); err == nil {
+		return project
+	}
+	project, err := store.CreateProject(t.Context(), tickets.NewProject{Name: repo, Repo: repo, CreatedBy: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return project
 }
 
 func decodeTicket(t *testing.T, body []byte) tickets.Ticket {
@@ -331,9 +351,10 @@ func TestUsageRoute(t *testing.T) {
 
 func TestAutomationRoutes(t *testing.T) {
 	f := newFixture(t)
-	if err := f.store.AddProject(t.Context(), "owner/repo", "alice"); err != nil {
+	if err := f.store.AddRepository(t.Context(), "owner/repo", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, f.store, "owner/repo")
 	cron, err := triggers.ParseCron("0 9 * * *", "UTC")
 	if err != nil {
 		t.Fatal(err)
@@ -445,12 +466,14 @@ func TestAutomationRoutes(t *testing.T) {
 
 func TestAutomationCRUDAndRunOverrides(t *testing.T) {
 	f := newFixture(t)
-	if err := f.store.AddProject(t.Context(), "owner/repo", "alice"); err != nil {
+	if err := f.store.AddRepository(t.Context(), "owner/repo", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.AddProject(t.Context(), "owner/other", "alice"); err != nil {
+	giveProject(t, f.store, "owner/repo")
+	if err := f.store.AddRepository(t.Context(), "owner/other", "alice"); err != nil {
 		t.Fatal(err)
 	}
+	giveProject(t, f.store, "owner/other")
 	cron, err := triggers.ParseCron("0 9 * * *", "UTC")
 	if err != nil {
 		t.Fatal(err)
@@ -550,7 +573,7 @@ func TestAutomationCRUDAndRunOverrides(t *testing.T) {
 	}
 
 	// Disconnecting the automation's saved project blocks running it until updated or reconnected.
-	if removed, err := f.store.RemoveProject(t.Context(), "owner/other"); err != nil || !removed {
+	if removed, err := f.store.RemoveRepository(t.Context(), "owner/other"); err != nil || !removed {
 		t.Fatalf("remove project = %v, %v", removed, err)
 	}
 	if resp, body := f.call(t, http.MethodPost, "/api/v1/automations/codex-audit/run", f.token, nil); resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "not connected") {
@@ -625,6 +648,8 @@ func TestStatsRoute(t *testing.T) {
 func TestStatsRouteFiltersByRepoAndReportsModelsAndSpend(t *testing.T) {
 	f := newFixture(t)
 	f.server.intake.Repositories = []string{"owner/app", "owner/api"}
+	f.project(t, "owner/app")
+	f.project(t, "owner/api")
 	ctx := t.Context()
 
 	assignRepo := func(id, repo string) tickets.Ticket {

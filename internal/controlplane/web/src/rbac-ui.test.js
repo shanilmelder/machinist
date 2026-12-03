@@ -48,16 +48,20 @@ test("Viewer UI hides write/admin controls, skips /api/v1/setup, and opens My Ac
       if (url === "/api/v1/setup") { fetchedSetup = true; return reply(403, { error: "forbidden" }); }
       if (url === "/api/v1/runners") return reply(200, { runners: [{ name: "old-runner", kind: "local", last_contact: "2026-01-01T00:00:00Z", jobs: [] }], queue: { waiting: 0 } });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
+      if (url === "/api/v1/projects") return reply(200, { projects: [] });
       if (url === "/api/v1/me/sessions") return reply(200, { sessions: [{ id: "ses_1", auth_method: "github", user_agent: "Chrome", ip_address: "127.0.0.1", created_at: "2026-11-26T12:00:00Z", last_seen_at: "2026-11-26T12:00:00Z", current: true }] });
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
-  // Viewer visiting #/new is redirected to #/jobs and sees no "New job" button.
-  await eventually(() => assert.equal(window.location.hash, "#/jobs"));
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Jobs"));
+  // Viewer visiting the old #/new lands on Projects and cannot make one.
+  await eventually(() => assert.equal(window.location.hash, "#/projects"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Projects"));
+  await eventually(() => assert.ok(document.querySelector(".projects-empty")));
   assert.equal(fetchedSetup, false, "viewer must not call /api/v1/setup");
-  assert.equal(document.querySelector('a[href="#/new"]'), null, "viewer must not see New job or Start one link");
+  assert.equal([...document.querySelectorAll("button")].find(button => /New project/.test(button.textContent)), undefined, "viewer must not see New project");
+  assert.match(document.querySelector(".projects-empty").textContent, /once a member or admin makes one/);
+
   assert.match(document.querySelector(".sidebar-user")?.textContent || "", /@obs/);
 
   // Viewer visiting #/runners sees no Remove button on offline runner.
@@ -135,13 +139,14 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
       if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Code.", steps: [] }] });
       if (url === "/api/v1/repositories") return reply(200, { repositories: [] });
+      if (url === "/api/v1/projects") return reply(200, { projects: [] });
       return reply(404, { error: `unexpected ${url}` });
     },
   });
 
   // Dashboard empty state lets member start a job.
   await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
-  assert.ok(document.querySelector('.dashboard-empty a[href="#/new"]'), "member sees New job CTA on empty Dashboard");
+  assert.ok(document.querySelector('.dashboard-empty a[href="#/projects"]'), "member sees New job CTA on empty Dashboard");
 
   // Runners empty state hides admin-only Tokens link from member.
   await act(async () => {
@@ -152,13 +157,15 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
   assert.equal(document.querySelector('a[href="#/settings/tokens"]'), null, "member must not see admin-only Tokens link on Runners");
   assert.match(document.querySelector(".runners-empty").textContent, /Ask an admin/);
 
-  // New Job with 0 repos hides admin-only Projects link from member.
+  // A member can make a project, but with no free repository is told to ask
+  // an admin, without the admin-only Repositories link.
   await act(async () => {
     window.location.hash = "#/new";
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
-  await eventually(() => assert.ok(document.querySelector(".new-job-empty")));
-  assert.equal(document.querySelector("form.new-job"), null);
-  assert.equal(document.querySelector('a[href="#/settings/projects"]'), null, "member must not see admin-only Projects link on New Job");
-  assert.match(document.querySelector(".new-job-empty").textContent, /Ask an admin/);
+  await eventually(() => assert.ok(document.querySelector(".projects-empty")));
+  await act(async () => [...document.querySelectorAll(".projects-empty button")].find(button => /New project/.test(button.textContent)).click());
+  await eventually(() => assert.match(document.querySelector('[role="dialog"] .page-warning')?.textContent || "", /Ask an admin/));
+  assert.equal(document.querySelector('a[href="#/settings/repositories"]'), null, "member must not see admin-only Repositories link");
+  assert.equal(document.querySelector('[role="dialog"] button[type="submit"]').disabled, true);
 });

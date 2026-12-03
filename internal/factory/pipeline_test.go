@@ -2,11 +2,8 @@ package factory
 
 import (
 	"io/fs"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 func TestLoadPipelinesDirectoryAndLegacyPresetsFallback(t *testing.T) {
@@ -198,69 +195,25 @@ steps:
 	}
 }
 
-func TestShippedCheckAndUpgradeSupportPipelinesAndLegacyPresets(t *testing.T) {
-	// Shipped() exposes starter pipeline under pipelines/default.yaml.
+func TestShippedFactoryBuilds(t *testing.T) {
 	shipped := Shipped()
 	if _, err := fs.Stat(shipped, "pipelines/default.yaml"); err != nil {
 		t.Fatalf("Shipped() missing pipelines/default.yaml: %v", err)
 	}
-	if _, err := fs.Stat(shipped, "presets/default.yaml"); err == nil {
-		t.Fatal("Shipped() should not expose legacy presets/default.yaml alongside pipelines/default.yaml")
-	}
-
-	// Legacy factory/presets/ installation checked and upgraded against shipped pipelines/default.yaml.
-	shippedV1 := fstest.MapFS{
-		"pipelines/default.yaml": {Data: []byte("description: V1.\nsteps:\n  - name: work\n    run: true\n")},
-		"scripts/publish.sh":     {Data: []byte("#!/bin/sh\necho v1\n")},
-	}
-	shippedV2 := fstest.MapFS{
-		"pipelines/default.yaml": {Data: []byte("description: V2.\nsteps:\n  - name: work\n    run: true\n")},
-		"scripts/publish.sh":     {Data: []byte("#!/bin/sh\necho v2\n")},
-	}
-
-	dir := writeFiles(t, map[string]string{
-		"presets/default.yaml": string(shippedV1["pipelines/default.yaml"].Data),
-		"scripts/publish.sh":   string(shippedV1["scripts/publish.sh"].Data),
-	})
-	if err := WriteManifest(dir, Manifest{Files: map[string]string{
-		"presets/default.yaml": HashBytes(shippedV1["pipelines/default.yaml"].Data),
-		"scripts/publish.sh":   HashBytes(shippedV1["scripts/publish.sh"].Data),
-	}}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Against v1, legacy presets/default.yaml is current (0 updates).
-	updates, err := CheckAgainst(dir, shippedV1)
-	if err != nil || len(updates) != 0 {
-		t.Fatalf("CheckAgainst(v1) = %+v, err = %v", updates, err)
-	}
-
-	// Against v2, legacy presets/default.yaml is reported outdated (not pipelines/default.yaml missing).
-	updates, err = CheckAgainst(dir, shippedV2)
+	source, err := ReadFS(shipped)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(updates) != 2 || updates[0] != (FileUpdate{Path: "presets/default.yaml", Status: FileOutdated}) || updates[1] != (FileUpdate{Path: "scripts/publish.sh", Status: FileOutdated}) {
-		t.Fatalf("CheckAgainst(v2) = %+v", updates)
-	}
-
-	// Upgrading updates presets/default.yaml in place and does not create a duplicate pipelines/default.yaml.
-	result, err := UpgradeAgainst(dir, shippedV2, false)
+	loaded, err := Build(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Entries) != 2 || result.Entries[0].Path != "presets/default.yaml" || result.Entries[0].Action != ActionUpdated {
-		t.Fatalf("UpgradeAgainst(v2) entries = %+v", result.Entries)
+	if _, ok := loaded.Preset("default"); !ok {
+		t.Fatal("the starter factory has no default pipeline")
 	}
-	if _, err := os.Stat(filepath.Join(dir, "pipelines", "default.yaml")); err == nil {
-		t.Fatal("UpgradeAgainst created duplicate pipelines/default.yaml alongside presets/default.yaml")
-	}
-	gotBody, err := os.ReadFile(filepath.Join(dir, "presets", "default.yaml"))
-	if err != nil || string(gotBody) != string(shippedV2["pipelines/default.yaml"].Data) {
-		t.Fatalf("presets/default.yaml = %q, err = %v", gotBody, err)
-	}
-	remaining, err := CheckAgainst(dir, shippedV2)
-	if err != nil || len(remaining) != 0 {
-		t.Fatalf("CheckAgainst(v2 after upgrade) = %+v, err = %v", remaining, err)
+	for _, path := range []string{"agents/implement.md", "scripts/checkout.sh", "prompts/merge-policy.md"} {
+		if loaded.Files[path] == "" {
+			t.Fatalf("the starter factory has no %s", path)
+		}
 	}
 }

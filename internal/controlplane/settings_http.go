@@ -119,7 +119,7 @@ func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string
 			}
 		}
 	}
-	projects, err := s.projects(r.Context(), refresh)
+	projects, err := s.repositories(r.Context(), refresh)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -465,10 +465,14 @@ type AgentView struct {
 	Pipelines []string   `json:"pipelines"`
 	Presets   []string   `json:"presets"`
 	Uses      []AgentUse `json:"uses"`
+	// Mentions are the scripts and commands that run the agent by name.
+	Mentions []string `json:"mentions"`
+	factoryRecord
 }
 
-func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
+func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ string) {
 	st := s.state()
+	stored, haveStored := s.storedForView(r.Context())
 	agents := []AgentView{}
 	if st.factory != nil {
 		usedBy := map[string][]string{}
@@ -496,7 +500,14 @@ func (s *Server) listAgents(w http.ResponseWriter, _ *http.Request, _ string) {
 				Pipelines: append([]string{}, usedBy[name]...),
 				Presets:   append([]string{}, usedBy[name]...),
 				Uses:      append([]AgentUse{}, usesBy[name]...),
+				Mentions:  []string{},
 			})
+			if haveStored {
+				view := &agents[len(agents)-1]
+				view.factoryRecord = recordOf(stored.items[factoryKey{tickets.FactoryAgent, name}])
+				_, mentions := agentUses(name, stored.source)
+				view.Mentions = orEmpty(mentions)
+			}
 		}
 		sort.Slice(agents, func(a, b int) bool { return agents[a].Name < agents[b].Name })
 	}

@@ -22,16 +22,15 @@ import (
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
-// errReloadInvalid marks a reload failure caused by invalid configuration or
-// factory files, which maps to HTTP 400.
+// errReloadInvalid marks a reload or factory change refused because the
+// result would be invalid, which maps to HTTP 400.
 var errReloadInvalid = errors.New("invalid reload")
 
 // ReloadResult reports what a live reload applied and which differing settings
 // require a control plane restart to take effect.
 type ReloadResult struct {
-	Changed        []string `json:"changed"`
-	RestartNeeded  []string `json:"restart_needed,omitempty"`
-	FactoryWarning string   `json:"factory_warning,omitempty"`
+	Changed       []string `json:"changed"`
+	RestartNeeded []string `json:"restart_needed,omitempty"`
 }
 
 func invalidReload(err error) error {
@@ -59,25 +58,43 @@ func (s *Server) reload(w http.ResponseWriter, r *http.Request, tokenName string
 	writeJSON(w, http.StatusOK, result)
 }
 
-// Reload re-reads config.yaml and the factory directory and applies every
-// reloadable change atomically. If anything in the new config or factory is
-// invalid, nothing changes and an error is returned. Settings that need a
-// restart are reported in ReloadResult.RestartNeeded and are not applied.
+// Reload re-reads config.yaml and applies every reloadable change atomically.
+// If anything in it is invalid, nothing changes and an error is returned.
+// Settings that need a restart are reported in ReloadResult.RestartNeeded and
+// are not applied. Pipelines and agents live in the database, so a reload
+// keeps them as they are.
 func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	s.reloadMu.Lock()
 	defer s.reloadMu.Unlock()
 
 	prev := s.state()
-	if prev.config.Path() == "" {
-		return ReloadResult{}, invalidReload(errors.New("control plane was not started from a configuration file"))
+	effectiveConfig, restartNeeded, err := s.readReloadConfig()
+	if err != nil {
+		return ReloadResult{}, err
 	}
+	next, err := s.prepare(ctx, effectiveConfig, prev.factory)
+	if err != nil {
+		return ReloadResult{}, err
+	}
+	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, effectiveConfig, next.appKeyHash, prev.factory)
+	s.commit(next)
+	return ReloadResult{Changed: changed, RestartNeeded: restartNeeded}, nil
+}
 
+// readReloadConfig reads config.yaml again, keeping the settings that need a
+// restart, which it names, and the default pipeline, which lives in the
+// database.
+func (s *Server) readReloadConfig() (config.Config, []string, error) {
+	prev := s.state()
+	if prev.config.Path() == "" {
+		return config.Config{}, nil, invalidReload(errors.New("control plane was not started from a configuration file"))
+	}
 	nextConfig, err := config.LoadConfig(prev.config.Path())
 	if err != nil {
-		return ReloadResult{}, invalidReload(err)
+		return config.Config{}, nil, invalidReload(err)
 	}
 	if nextConfig.GitHub.Handle == "" {
-		return ReloadResult{}, invalidReload(errors.New("github.handle is required"))
+		return config.Config{}, nil, invalidReload(errors.New("github.handle is required"))
 	}
 
 	restartNeeded := restartSettingsDiff(prev.config, nextConfig)
@@ -90,55 +107,83 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	effectiveConfig.Server.TLSKey = prev.config.Server.TLSKey
 	effectiveConfig.Auth = prev.config.Auth
 	effectiveConfig.Notify = prev.config.Notify
+	// The factory and its default pipeline come from the database.
+	effectiveConfig.Server.Factory = prev.config.Server.Factory
+	effectiveConfig.Server.DefaultPipeline = prev.config.Server.EffectiveDefaultPipeline()
+	effectiveConfig.Server.DefaultPreset = ""
+	return effectiveConfig, restartNeeded, nil
+}
 
-	nextFactory, err := factory.Load(effectiveConfig.Server.Factory)
-	if err != nil {
-		return ReloadResult{}, invalidReload(fmt.Errorf("load factory: %w", err))
-	}
-	if err := nextFactory.Validate(effectiveConfig.Server.EffectiveDefaultPipeline(), effectiveConfig.GitHub.Repositories); err != nil {
-		return ReloadResult{}, invalidReload(err)
-	}
+// candidate is a checked configuration and factory, ready to swap in.
+type candidate struct {
+	config              config.Config
+	factory             *factory.Factory
+	app                 *githubapp.App
+	appKeyHash          [32]byte
+	linear              *sources.Poller
+	githubIssues        *sources.Poller
+	linearChanged       bool
+	githubIssuesChanged bool
+	queued              []tickets.Ticket
+}
 
-	nextApp, nextAppKeyHash, err := loadAppWithHash(effectiveConfig, nextFactory)
-	if err != nil {
-		return ReloadResult{}, invalidReload(err)
+// prepare checks a configuration and factory together, as start does, without
+// changing anything. Callers hold reloadMu.
+func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFactory *factory.Factory) (candidate, error) {
+	prev := s.state()
+	if err := nextFactory.Validate(nextConfig.Server.EffectiveDefaultPipeline(), nextConfig.GitHub.Repositories); err != nil {
+		return candidate{}, invalidReload(err)
 	}
-
-	candidateIntake := &sources.Intake{Store: s.store, Repositories: effectiveConfig.GitHub.Repositories}
-	nextLinear, err := linearPoller(ctx, effectiveConfig, nextFactory, candidateIntake, s.store, s.log)
+	nextApp, nextAppKeyHash, err := loadAppWithHash(nextConfig, nextFactory)
 	if err != nil {
-		return ReloadResult{}, invalidReload(err)
+		return candidate{}, invalidReload(err)
+	}
+	candidateIntake := &sources.Intake{Store: s.store, Repositories: nextConfig.GitHub.Repositories}
+	nextLinear, err := linearPoller(ctx, nextConfig, nextFactory, candidateIntake, s.store, s.log)
+	if err != nil {
+		return candidate{}, invalidReload(err)
 	}
 	if nextLinear != nil {
 		nextLinear.Intake = s.intake
 	}
-	nextGitHubIssues, err := githubIssuesPoller(effectiveConfig, nextFactory, nextApp, candidateIntake, s.store, s.log)
+	nextGitHubIssues, err := githubIssuesPoller(nextConfig, nextFactory, nextApp, candidateIntake, s.store, s.log)
 	if err != nil {
-		return ReloadResult{}, invalidReload(err)
+		return candidate{}, invalidReload(err)
 	}
 	if nextGitHubIssues != nil {
 		nextGitHubIssues.Intake = s.intake
 	}
-
-	var queuedTickets []tickets.Ticket
+	var queued []tickets.Ticket
 	if s.store != nil {
-		queuedTickets, err = s.store.QueuedTickets(ctx)
+		queued, err = s.store.QueuedTickets(ctx)
 		if err != nil {
-			return ReloadResult{}, fmt.Errorf("list queued jobs: %w", err)
+			return candidate{}, fmt.Errorf("list queued jobs: %w", err)
 		}
 	}
+	return candidate{
+		config:              nextConfig,
+		factory:             nextFactory,
+		app:                 nextApp,
+		appKeyHash:          nextAppKeyHash,
+		linear:              nextLinear,
+		githubIssues:        nextGitHubIssues,
+		linearChanged:       linearPollerChanged(prev.config, prev.linear != nil, nextConfig, nextLinear != nil),
+		githubIssuesChanged: githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, nextConfig, nextAppKeyHash, nextGitHubIssues != nil),
+		queued:              queued,
+	}, nil
+}
 
-	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, effectiveConfig, nextAppKeyHash, nextFactory)
-	linearChanged := linearPollerChanged(prev.config, prev.linear != nil, effectiveConfig, nextLinear != nil)
-	githubIssuesChanged := githubIssuesPollerChanged(prev.config, prev.appKeyHash, prev.githubIssues != nil, effectiveConfig, nextAppKeyHash, nextGitHubIssues != nil)
-
+// commit swaps in a prepared configuration and factory. Callers hold
+// reloadMu.
+func (s *Server) commit(next candidate) {
 	var tokens engine.TokenMinter
 	var identity engine.IdentityFinder
-	if nextApp != nil {
-		s.client.WithToken(nextApp.CachedToken)
-		tokens = nextApp.Token
+	if next.app != nil {
+		app := next.app
+		s.client.WithToken(app.CachedToken)
+		tokens = app.Token
 		identity = func(ctx context.Context) (string, string, error) {
-			found, err := nextApp.Identity(ctx)
+			found, err := app.Identity(ctx)
 			return found.Name, found.Email, err
 		}
 	} else {
@@ -146,59 +191,48 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 	}
 
 	s.engine.Reload(
-		queuedTickets,
-		nextFactory,
-		effectiveConfig.Server.RunDeadline(),
-		effectiveConfig.GitHub.Handle,
-		effectiveConfig.GitHub.AutoMerges(),
-		effectiveConfig.GitHub.StewardRetryLimit(),
+		next.queued,
+		next.factory,
+		next.config.Server.RunDeadline(),
+		next.config.GitHub.Handle,
+		next.config.GitHub.AutoMerges(),
+		next.config.GitHub.StewardRetryLimit(),
 		tokens,
 		identity,
 	)
 	s.intake.Update(
-		effectiveConfig.Server.EffectiveDefaultPipeline(),
-		effectiveConfig.GitHub.Repositories,
-		nextFactory.Preset,
+		next.config.Server.EffectiveDefaultPipeline(),
+		next.config.GitHub.Repositories,
+		next.factory.Preset,
 	)
-	s.schedule.SetAutomations(nextFactory.Automations)
+	s.schedule.SetAutomations(next.factory.Automations)
 
-	nextPresets := presetViews(nextFactory)
+	nextPresets := presetViews(next.factory)
 	s.mu.Lock()
-	s.config = effectiveConfig
-	s.factory = nextFactory
+	s.config = next.config
+	s.factory = next.factory
 	s.presets = nextPresets
-	s.appKeyHash = nextAppKeyHash
-	if nextApp != nil {
-		s.app = nextApp
+	s.appKeyHash = next.appKeyHash
+	if next.app != nil {
+		s.app = next.app
 	} else {
 		s.app = nil
 	}
-	if linearChanged {
-		s.linear = nextLinear
+	if next.linearChanged {
+		s.linear = next.linear
 	}
-	if githubIssuesChanged {
-		s.githubIssues = nextGitHubIssues
+	if next.githubIssuesChanged {
+		s.githubIssues = next.githubIssues
 	}
 	s.githubCache.clear()
 	s.mu.Unlock()
 
-	if linearChanged {
+	if next.linearChanged {
 		s.notifyLinear()
 	}
-	if githubIssuesChanged {
+	if next.githubIssuesChanged {
 		s.notifyGitHubIssues()
 	}
-
-	warning := factory.WarningLine(nextFactory.Updates)
-	if warning != "" {
-		fmt.Fprintf(s.log, "machinist: warning: %s\n", warning)
-	}
-
-	return ReloadResult{
-		Changed:        changed,
-		RestartNeeded:  restartNeeded,
-		FactoryWarning: warning,
-	}, nil
 }
 
 func loadAppWithHash(machinistConfig config.Config, loaded *factory.Factory) (*githubapp.App, [32]byte, error) {
@@ -266,9 +300,6 @@ func authRestartDiff(prev, next config.Auth) bool {
 
 func diffReload(prevCfg config.Config, prevKeyHash [32]byte, prevFac *factory.Factory, nextCfg config.Config, nextKeyHash [32]byte, nextFac *factory.Factory) []string {
 	changed := []string{}
-	if nextCfg.Server.Factory != prevCfg.Server.Factory {
-		changed = append(changed, "server.factory")
-	}
 	if nextCfg.Server.EffectiveDefaultPipeline() != prevCfg.Server.EffectiveDefaultPipeline() {
 		changed = append(changed, fmt.Sprintf("server.default_pipeline: %s -> %s", prevCfg.Server.EffectiveDefaultPipeline(), nextCfg.Server.EffectiveDefaultPipeline()))
 	}

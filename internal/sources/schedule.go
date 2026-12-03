@@ -222,15 +222,22 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 	if repo == "" {
 		repo = automation.Repo
 	}
+	// An automation's jobs belong to the project that works on its repository.
+	var project tickets.Project
 	if s.Intake != nil {
-		canonical, connected, err := s.Intake.repository(ctx, repo)
+		var err error
+		if project, repo, err = s.Intake.project(ctx, "", repo); err != nil {
+			return tickets.Ticket{}, false, err
+		}
+	} else {
+		var err error
+		project, err = s.Store.ProjectForRepo(ctx, repo)
+		if errors.Is(err, tickets.ErrNotFound) {
+			return tickets.Ticket{}, false, invalid("%s has no project; create one for it first", repo)
+		}
 		if err != nil {
 			return tickets.Ticket{}, false, err
 		}
-		if !connected {
-			return tickets.Ticket{}, false, invalid("repository %q is not connected", repo)
-		}
-		repo = canonical
 	}
 	preset := overrides.Preset
 	if preset == "" {
@@ -279,6 +286,7 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		}
 	}
 	return s.Store.CreateTicket(ctx, tickets.NewTicket{
+		ProjectID:  project.ID,
 		Source:     source(automation),
 		Origin:     tickets.OriginSchedule,
 		Repo:       repo,

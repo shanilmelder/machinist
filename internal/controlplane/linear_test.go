@@ -49,7 +49,7 @@ func TestLinearProjectsAndTeamsMustNameConnectedRepositories(t *testing.T) {
 // config.yaml, and Linear may route issues to it all the same.
 func TestLinearMayNameARepositoryAddedInTheWebApp(t *testing.T) {
 	intake := linearIntake(t, "owner/machinist", "owner/airtime")
-	if err := intake.Store.AddProject(t.Context(), "owner/slip", "owain"); err != nil {
+	if err := intake.Store.AddRepository(t.Context(), "owner/slip", "owain"); err != nil {
 		t.Fatal(err)
 	}
 	poller, err := linearPoller(t.Context(), linearConfig(map[string]string{"Slip": "Owner/Slip"}, map[string]string{"ENG": "owner/slip"}), testFactory(), intake, intake.Store, io.Discard)

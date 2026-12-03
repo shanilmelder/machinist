@@ -15,13 +15,11 @@ import (
 
 	machinistexamples "github.com/owainlewis/machinist/examples"
 	"github.com/owainlewis/machinist/internal/config"
-	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/tickets"
 	"github.com/spf13/cobra"
 )
 
 const (
-	starterFactory  = "factory"
 	runnerTokenFile = config.StateDir + "/runner.token"
 	localRunnerName = "local"
 	gitignoreFile   = ".gitignore"
@@ -123,14 +121,11 @@ func initializeMachinist(ctx context.Context, rawDirectory string, initOpts init
 			return err
 		}
 	}
-	if err := installFactory(directory, output); err != nil {
-		return err
-	}
 	if err := installRunnerToken(ctx, directory, output); err != nil {
 		return err
 	}
 	fmt.Fprintf(output, "Machinist configuration is ready in %s\n", directory)
-	fmt.Fprintf(output, "Commit config.yaml, runner.yaml and factory/. %s/ holds the database and tokens and stays out of git.\n", config.StateDir)
+	fmt.Fprintf(output, "Commit config.yaml and runner.yaml. %s/ holds the database and tokens and stays out of git. Pipelines and agents start from the starter set; edit them in Settings → Pipelines.\n", config.StateDir)
 	printInitNextSteps(output, rawDirectory, initOpts)
 	return nil
 }
@@ -251,77 +246,6 @@ func ignoreStateDirectory(directory string, output io.Writer) error {
 		return fmt.Errorf("write %s: %w", gitignoreFile, err)
 	}
 	fmt.Fprintf(output, "added %s to %s\n", gitignoreEntry, gitignoreFile)
-	return nil
-}
-
-// installFactory copies the starter factory without replacing the team's files
-// and records the shipped file hashes in factory/manifest.yaml.
-func installFactory(directory string, output io.Writer) error {
-	factoryDir := filepath.Join(directory, starterFactory)
-	if err := ensureDirectory(factoryDir); err != nil {
-		return err
-	}
-	shipped := factory.Shipped()
-	if err := fs.WalkDir(shipped, ".", func(rel string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if rel == "." || rel == "pipelines" {
-				// Avoid creating an empty factory/pipelines directory on legacy
-				// factory/presets installations; parent directories are created
-				// when a file is actually installed.
-				return nil
-			}
-			return ensureDirectory(filepath.Join(factoryDir, filepath.FromSlash(rel)))
-		}
-		// If this is a legacy factory/presets/ installation, keep the existing
-		// preset file instead of creating a conflicting factory/pipelines/ copy.
-		if rest, ok := strings.CutPrefix(rel, "pipelines/"); ok {
-			targetPath := filepath.Join(factoryDir, filepath.FromSlash(rel))
-			if _, statErr := os.Lstat(targetPath); errors.Is(statErr, fs.ErrNotExist) {
-				legacyRel := "presets/" + rest
-				legacyPath := filepath.Join(factoryDir, filepath.FromSlash(legacyRel))
-				if info, legacyErr := os.Lstat(legacyPath); legacyErr == nil {
-					if !info.Mode().IsRegular() {
-						return fmt.Errorf("%s/%s already exists and is not a regular file", starterFactory, legacyRel)
-					}
-					fmt.Fprintf(output, "kept %s/%s\n", starterFactory, legacyRel)
-					return nil
-				} else if !errors.Is(legacyErr, fs.ErrNotExist) {
-					return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, legacyRel, legacyErr)
-				}
-			} else if statErr != nil {
-				return fmt.Errorf("inspect existing %s/%s: %w", starterFactory, rel, statErr)
-			}
-		}
-		parent := filepath.Dir(filepath.Join(factoryDir, filepath.FromSlash(rel)))
-		if err := ensureDirectory(parent); err != nil {
-			return err
-		}
-		body, err := fs.ReadFile(shipped, rel)
-		if err != nil {
-			return fmt.Errorf("read default %s/%s: %w", starterFactory, rel, err)
-		}
-		installRel := starterFactory + "/" + rel
-		if err := installFile(directory, installRel, body, output); err != nil {
-			return err
-		}
-		// Scripts are executable, so they can be run by hand too.
-		if strings.HasPrefix(rel, "scripts/") {
-			return os.Chmod(filepath.Join(directory, filepath.FromSlash(installRel)), 0o700)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-	written, err := factory.InitManifest(factoryDir)
-	if err != nil {
-		return err
-	}
-	if written {
-		fmt.Fprintf(output, "created %s/%s\n", starterFactory, factory.ManifestName)
-	}
 	return nil
 }
 

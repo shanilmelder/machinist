@@ -88,6 +88,7 @@ func TestEndToEndCustomBaseBranchCheckoutPublishMergeGateAndRerun(t *testing.T) 
 	var started struct {
 		ID         string `json:"id"`
 		BaseBranch string `json:"base_branch"`
+		Branch     string `json:"branch"`
 	}
 	if err := json.Unmarshal(body, &started); err != nil {
 		t.Fatalf("decode run response: %v", err)
@@ -152,7 +153,10 @@ func TestEndToEndCustomBaseBranchCheckoutPublishMergeGateAndRerun(t *testing.T) 
 	}
 
 	// Verify the pushed branch forked from feature/batch (has batch.txt + work.txt, 1 commit ahead of feature/batch).
-	branch := "machinist/" + started.ID
+	branch := started.Branch
+	if !strings.HasPrefix(branch, "feature/") {
+		t.Fatalf("started.Branch = %q, want a feature/ branch", branch)
+	}
 	ahead := git(t, s.remote, "rev-list", "--count", "refs/heads/feature/batch..refs/heads/"+branch)
 	if ahead != "1" {
 		t.Fatalf("commits ahead of feature/batch = %q, want 1", ahead)
