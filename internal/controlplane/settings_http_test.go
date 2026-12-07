@@ -94,6 +94,26 @@ func TestGitHubSettingsShowTheAppButNotItsKey(t *testing.T) {
 	}
 }
 
+func TestGitHubSettingsSaysAnEmptyRepositoryHasNoCommits(t *testing.T) {
+	f := newFixture(t)
+	f.server.intake.Repositories = []string{"owner/repo"}
+	f.server.app = newCountingApp("owner/repo")
+	f.github.SetEmpty()
+
+	status, body := f.get(t, "/api/v1/settings/github")
+	settings := decodeAs[GitHubSettings](t, status, http.StatusOK, body)
+	if len(settings.Repositories) != 1 {
+		t.Fatalf("repositories = %+v", settings.Repositories)
+	}
+	repo := settings.Repositories[0]
+	if repo.Problem != "" || !repo.Empty || repo.DefaultBranch != "main" {
+		t.Fatalf("repository = %+v", repo)
+	}
+	if len(repo.Warnings) != 1 || !strings.Contains(repo.Warnings[0], "no commits yet") {
+		t.Fatalf("warnings = %q", repo.Warnings)
+	}
+}
+
 func TestGitHubSettingsChecksInstallationsInParallel(t *testing.T) {
 	f := newFixture(t)
 	repos := []string{"owner/one", "owner/two", "owner/three"}

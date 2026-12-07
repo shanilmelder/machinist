@@ -62,6 +62,8 @@ type RepositoryAccess struct {
 	DefaultBranch string `json:"default_branch,omitempty"`
 	Protected     bool   `json:"protected"`
 	Admin         bool   `json:"admin"`
+	// Empty is true when the repository has no commits yet.
+	Empty bool `json:"empty"`
 	// Warnings say what could go wrong, such as a pull request merging
 	// with no checks.
 	Warnings []string `json:"warnings"`
@@ -147,7 +149,13 @@ func (s *Server) repositoryAccess(ctx context.Context, repository string, autoMe
 		view.Problem = "Machinist could not read this repository from GitHub: " + err.Error()
 		return view
 	}
-	view.DefaultBranch, view.Protected, view.Admin = access.DefaultBranch, access.Protected, access.Admin
+	view.DefaultBranch, view.Protected, view.Admin, view.Empty = access.DefaultBranch, access.Protected, access.Admin, access.Empty
+	if access.Empty {
+		// No branch exists to protect, so protection and admin warnings would
+		// only repeat this one.
+		view.Warnings = append(view.Warnings, "This repository has no commits yet, so a job has no "+access.DefaultBranch+" branch to start from. Push a first commit to use it.")
+		return view
+	}
 	if !access.Protected {
 		warning := access.DefaultBranch + " has no branch protection, so nothing requires checks or a review before a pull request merges."
 		if autoMerge {

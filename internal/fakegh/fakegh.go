@@ -127,7 +127,9 @@ case "$method $endpoint" in
 "GET repos/"*"/pulls/"*"/reviews"*)
   number=$(printf %%s "$endpoint" | sed -n 's/.*pulls\/\([0-9]*\)\/reviews.*/\1/p')
   show "$dir/reviews-$number" '[[]]';;
-"GET repos/"*"/branches/"*) show "$dir/branch" '{"protected":true}';;
+"GET repos/"*"/branches/"*)
+  if [ "$(cat "$dir/branch" 2>/dev/null)" = missing ]; then echo 'gh: Branch not found (HTTP 404)' >&2; exit 1; fi
+  show "$dir/branch" '{"protected":true}';;
 "GET repos/"*"/issues/"*)
   number=${endpoint##*/}
   if [ "$(cat "$dir/issue-$number" 2>/dev/null)" = missing ]; then echo 'gh: Not Found (HTTP 404)' >&2; exit 1; fi
@@ -263,6 +265,13 @@ func (g *GitHub) SetAccess(protected, admin bool) {
 	g.t.Helper()
 	g.write("branch", map[string]bool{"protected": protected})
 	g.write("repository", map[string]any{"default_branch": "main", "permissions": map[string]bool{"admin": admin}})
+}
+
+// SetEmpty makes the repository have no commits: GitHub still names a
+// default branch, but that branch does not exist.
+func (g *GitHub) SetEmpty() {
+	g.t.Helper()
+	g.writeText("branch", "missing")
 }
 
 // SetRepository sets what the repository's API answer holds, such as its

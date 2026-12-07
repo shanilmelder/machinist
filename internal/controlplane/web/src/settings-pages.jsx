@@ -235,7 +235,9 @@ export function GitHubPage({ onSignedOut }) {
     {loading && <GitHubSkeleton />}
     {settings && <>
       <Facts label="GitHub settings">
-        <Fact name="Handle" hint="github.handle: the login that owns the token. Jobs commit and comment under it."><code>{settings.handle}</code></Fact>
+        <Fact name="Handle" hint={settings.app
+          ? "github.handle: jobs' commits are authored as this login. The app pushes and comments as its bot."
+          : "github.handle: the login that owns the token. Jobs commit and comment under it."}><code>{settings.handle}</code></Fact>
         {settings.app
           ? <Fact name="GitHub App" hint={settings.app.error ? "" : `github.app.id ${settings.app.id}. The private key stays in its file.`}>
             {settings.app.error
@@ -294,7 +296,9 @@ function BranchRow({ repo }) {
       <strong>{repo.repo}</strong>
       {repo.default_branch && <span className="ticket-meta"><code>{repo.default_branch}</code></span>}
     </div>
-    {!repo.problem && <span className={`pill ${repo.protected ? "pill-success" : "pill-warning"}`}><Icon className="size-3.5" aria-hidden="true" />{repo.protected ? "Protected" : "Not protected"}</span>}
+    {!repo.problem && (repo.empty
+      ? <span className="pill pill-info">No commits yet</span>
+      : <span className={`pill ${repo.protected ? "pill-success" : "pill-warning"}`}><Icon className="size-3.5" aria-hidden="true" />{repo.protected ? "Protected" : "Not protected"}</span>)}
     {(repo.problem || repo.warnings.length > 0) && <ul className="settings-warnings">
       {repo.problem && <li className="form-error">{sentence(repo.problem)}</li>}
       {repo.warnings.map(warning => <li key={warning}><CircleAlert className="size-3.5" aria-hidden="true" />{warning}</li>)}
