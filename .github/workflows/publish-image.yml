@@ -105,31 +105,24 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Sign in to Nexus
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.NEXUS_USERNAME }}
-          password: ${{ secrets.NEXUS_PASSWORD }}
-
-      # The two targets share the web and Go build stages, so the runner build
-      # reuses the control plane's layers from the cache.
-      - name: Build and push the control plane
+      # Both images are built to local OCI layouts, then pushed by regctl, not
+      # by buildx: Nexus is behind Cloudflare, which refuses any request over
+      # 100 MB, and the runner's layers (the agent CLIs, Go) are bigger than
+      # that. Docker pushes a layer in one request; regctl splits it into
+      # chunks. The two targets share the web and Go build stages, so the
+      # runner build reuses the control plane's layers from the cache.
+      - name: Build the control plane
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
           target: control-plane
           platforms: linux/amd64
-          push: true
+          outputs: type=oci,dest=${{ runner.temp }}/control-plane,tar=false
           # Baked into the binary: machinist version prints it.
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
-          tags: |
-            ${{ env.CONTROL_PLANE_IMAGE }}:${{ steps.version.outputs.version }}
-            ${{ env.CONTROL_PLANE_IMAGE }}:latest
-          # Layer cache lives in the Actions cache, so a rebuild does not
-          # upload layers Nexus already has.
+          # Layer cache lives in the Actions cache.
           cache-from: type=gha
           cache-to: type=gha,mode=max
           labels: |
@@ -137,25 +130,55 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Build and push the runner
+      - name: Build the runner
         uses: docker/build-push-action@v6
         with:
           context: .
           file: deploy/docker/Dockerfile
           target: runner
           platforms: linux/amd64
-          push: true
+          outputs: type=oci,dest=${{ runner.temp }}/runner,tar=false
           build-args: |
             VERSION=${{ steps.version.outputs.version }}
-          tags: |
-            ${{ env.RUNNER_IMAGE }}:${{ steps.version.outputs.version }}
-            ${{ env.RUNNER_IMAGE }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Install regctl
+        env:
+          REGCTL_VERSION: v0.12.0
+          REGCTL_SHA256: 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/regctl" "https://github.com/regclient/regclient/releases/download/$REGCTL_VERSION/regctl-linux-amd64"
+          echo "$REGCTL_SHA256  $RUNNER_TEMP/regctl" | sha256sum --check
+          install -m 0755 "$RUNNER_TEMP/regctl" /usr/local/bin/regctl
+
+      - name: Push both images
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEXUS_PASSWORD" | regctl registry login "$REGISTRY" -u "$NEXUS_USERNAME" --pass-stdin
+          # Any blob over 50 MB goes up in 50 MB requests, half Cloudflare's
+          # limit.
+          regctl registry set "$REGISTRY" --blob-chunk 52428800 --blob-max 52428800
+
+          push() {
+            layout=$1 image=$2
+            # The layout holds one image; address it by digest.
+            digest=$(jq -r '.manifests[0].digest' "$layout/index.json")
+            regctl image copy "ocidir://$layout@$digest" "$image:$VERSION"
+            regctl image copy "ocidir://$layout@$digest" "$image:latest"
+            echo "Pushed $image:$VERSION ($digest)"
+          }
+          push "$RUNNER_TEMP/control-plane" "$CONTROL_PLANE_IMAGE"
+          push "$RUNNER_TEMP/runner" "$RUNNER_IMAGE"
 
       # Shows which commit an image came from. Not v*: release.yml treats
       # those tags as Machinist releases.
