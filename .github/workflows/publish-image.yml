@@ -181,12 +181,17 @@ jobs:
           push "$RUNNER_TEMP/runner" "$RUNNER_IMAGE"
 
       # Shows which commit an image came from. Not v*: release.yml treats
-      # those tags as Machinist releases.
+      # those tags as Machinist releases. GitHub refuses this token a ref to a
+      # commit that changes a workflow file, and the images are already out by
+      # then, so a refused tag is a warning, not a failed publish.
       - name: Tag the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: image-${{ steps.version.outputs.version }}
         run: |
-          tag="image-${{ steps.version.outputs.version }}"
-          git tag "$tag" "${{ github.sha }}"
-          git push origin "$tag"
+          if ! gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/$TAG" -f sha="${{ github.sha }}" >/dev/null; then
+            echo "::warning::Could not create tag $TAG for ${{ github.sha }}; the images were published. Create it by hand if you need it."
+          fi
 
       - name: Summary
         run: |
