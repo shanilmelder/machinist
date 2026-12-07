@@ -197,6 +197,10 @@ func TestRepositoryAccessReadsProtectionAndAdmin(t *testing.T) {
 	if access, err := client.RepositoryAccess(t.Context(), "owner/repo"); err != nil || access != (Access{DefaultBranch: "main", Admin: true}) {
 		t.Fatalf("access = %+v, err = %v", access, err)
 	}
+	github.SetEmpty()
+	if access, err := client.RepositoryAccess(t.Context(), "owner/repo"); err != nil || access != (Access{DefaultBranch: "main", Admin: true, Empty: true}) {
+		t.Fatalf("empty repository: access = %+v, err = %v", access, err)
+	}
 	if _, err := client.RepositoryAccess(t.Context(), "../repo"); err == nil {
 		t.Fatal("an invalid repository was read")
 	}

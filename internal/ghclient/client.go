@@ -612,10 +612,15 @@ type Access struct {
 	// Admin is true when the login can change settings, and so get around
 	// branch protection.
 	Admin bool
+	// Empty is true when the repository has no commits yet. GitHub still
+	// names a default branch, but the branch does not exist until the first
+	// push, so it cannot be protected and a job has nothing to start from.
+	Empty bool
 }
 
 // RepositoryAccess reads a repository's default branch, whether that branch
-// is protected and whether the login is an admin there.
+// is protected and whether the login is an admin there. A repository with no
+// commits is not an error: it reads as Empty.
 func (c *Client) RepositoryAccess(ctx context.Context, repository string) (Access, error) {
 	var access Access
 	if err := validRepository(repository); err != nil {
@@ -639,6 +644,12 @@ func (c *Client) RepositoryAccess(ctx context.Context, repository string) (Acces
 		return access, &Error{Kind: ErrorMalformed, Operation: "read repository", Detail: "no default branch"}
 	}
 	output, err = c.run(ctx, repository, "read branch", nil, "api", "--method", "GET", "repos/"+repository+"/branches/"+url.PathEscape(access.DefaultBranch))
+	if IsNotFound(err) {
+		// The repository was just read, so a missing default branch means it
+		// has no commits yet.
+		access.Empty = true
+		return access, nil
+	}
 	if err != nil {
 		return access, err
 	}
