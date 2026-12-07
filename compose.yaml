@@ -12,11 +12,16 @@
 
 name: machinist
 
-x-machinist: &machinist
-  image: machinist:local
+# Two images from deploy/docker/Dockerfile: a slim control plane, and a runner
+# that carries the agent CLIs and toolchains its steps use.
+x-control-plane-image: &control-plane-image
+  image: machinist-control-plane:local
   build:
     context: .
     dockerfile: deploy/docker/Dockerfile
+    target: control-plane
+
+x-machinist: &machinist
   init: true
   volumes:
     # config.yaml and runner.yaml: edit them on the host, then run
@@ -29,7 +34,7 @@ x-machinist: &machinist
 
 services:
   control-plane:
-    <<: *machinist
+    <<: [*machinist, *control-plane-image]
     command: ["start"]
     environment:
       GH_TOKEN: ${GH_TOKEN:-}
@@ -48,6 +53,11 @@ services:
 
   runner:
     <<: *machinist
+    image: machinist-runner:local
+    build:
+      context: .
+      dockerfile: deploy/docker/Dockerfile
+      target: runner
     command: ["runner", "start"]
     environment:
       GH_TOKEN: ${GH_TOKEN:-}
@@ -71,7 +81,7 @@ services:
 
   # One-off: docker compose run --rm setup --repo owner/name --handle <login>
   setup:
-    <<: *machinist
+    <<: [*machinist, *control-plane-image]
     entrypoint: ["machinist-docker", "setup"]
     # Replaced by the flags you pass to `run`; this default changes nothing.
     command: ["--login=false"]

@@ -74,10 +74,18 @@ if [ "${1:-}" = "setup" ]; then
   exit 0
 fi
 
+# The control plane reads config.yaml; a runner reads only runner.yaml, so a
+# runner whose control plane is on another machine needs no config.yaml.
 case "${1:-}" in
-  start | runner)
+  start)
     if [ ! -f "$config" ]; then
       fail "no config.yaml in the configuration directory.
+Create one first: docker compose run --rm setup --repo owner/name --handle <github-login>"
+    fi
+    ;;
+  runner)
+    if [ ! -f "$runner_config" ]; then
+      fail "no runner.yaml in the configuration directory.
 Create one first: docker compose run --rm setup --repo owner/name --handle <github-login>"
     fi
     ;;

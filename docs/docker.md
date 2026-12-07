@@ -5,13 +5,16 @@ Git, Go, Node, the GitHub CLI and the agent CLIs (`claude`, `codex`) are inside 
 This works the same on Linux, macOS and Windows with Docker Desktop, and it is the way to run
 Machinist on Windows, where the `machinist` binary does not run natively.
 
-[`compose.yaml`](../compose.yaml) at the root of this repository starts two containers from
-one image built from [`deploy/docker/Dockerfile`](../deploy/docker/Dockerfile):
+[`compose.yaml`](../compose.yaml) at the root of this repository starts two containers, each
+from its own image built from [`deploy/docker/Dockerfile`](../deploy/docker/Dockerfile):
 
-| Service | Runs | Storage |
-| --- | --- | --- |
-| `control-plane` | `machinist start`, on `http://127.0.0.1:7331` | the configuration directory, and the `state` volume for the database |
-| `runner` | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
+| Service | Image | Runs | Storage |
+| --- | --- | --- | --- |
+| `control-plane` | `control-plane` target: the binary, `gh` and CA certificates | `machinist start`, on `http://127.0.0.1:7331` | the configuration directory, and the `state` volume for the database |
+| `runner` | `runner` target: adds Git, Node, Go, build tools, `claude` and `codex` | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
+
+The control plane runs no agent steps, so its image carries no agent CLIs or toolchains. A
+runner needs only `runner.yaml`, so it can run on another machine than the control plane.
 
 Agent steps run in the runner container, which never mounts the `state` volume, so a step cannot
 read or change the database or the other tokens in it, and cannot edit the configuration.

@@ -1,0 +1,177 @@
+name: Publish images
+
+# Builds the two compose images from deploy/docker/Dockerfile, the control
+# plane and the runner, and pushes them to Nexus, where the machinist Portainer
+# stack pulls them from. Both get the same version. Every push to main
+# publishes the next patch version; run it by hand to publish an exact one.
+
+on:
+  push:
+    branches: [main]
+    # Documentation changes do not need a new image.
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".gitignore"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Publish this exact version instead of the next patch, such as 0.2.0"
+        required: false
+        type: string
+
+env:
+  REGISTRY: nexus.shanilmelder.com
+  CONTROL_PLANE_IMAGE: nexus.shanilmelder.com/machinist/control-plane
+  RUNNER_IMAGE: nexus.shanilmelder.com/machinist/runner
+  # Nexus serves the repository's Docker API under a path, which curl can use.
+  # The image reference uses the host root, which is what Docker can address.
+  # Both images share a version, so the control plane's tags decide the next.
+  TAGS_URL: https://nexus.shanilmelder.com/repository/machinist/v2/control-plane/tags/list
+  # major.minor of the image series. Raise it here to start a new series; the
+  # patch continues from whatever the registry already holds.
+  BASE_VERSION: "0.1"
+
+# One publish at a time, so two pushes cannot pick the same version.
+concurrency:
+  group: publish-image
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write # to push the image tag back to the repository
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: 1.26.6
+          cache: true
+
+      # An image that fails its own tests should never reach the registry.
+      - name: Vet and test
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Work out the next version
+        id: version
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+          REQUESTED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "$REQUESTED" ]; then
+            echo "version=$REQUESTED" >> "$GITHUB_OUTPUT"
+            echo "Publishing requested version $REQUESTED"
+            exit 0
+          fi
+
+          # A repository nothing was ever pushed to answers 404: no tags yet.
+          response=$(curl -sS -w '\n%{http_code}' -u "$NEXUS_USERNAME:$NEXUS_PASSWORD" "$TAGS_URL")
+          http_code=$(tail -n1 <<< "$response")
+          body=$(sed '$d' <<< "$response")
+          if [ "$http_code" = "404" ]; then
+            tags=""
+          elif [ "$http_code" -ge 200 ] && [ "$http_code" -lt 300 ]; then
+            tags=$(jq -r '.tags[]? // empty' <<< "$body")
+          else
+            echo "Unexpected response ($http_code) from $TAGS_URL" >&2
+            echo "$body" >&2
+            exit 1
+          fi
+
+          escaped=${BASE_VERSION//./\\.}
+          highest=$(printf '%s\n' "$tags" \
+            | { grep -E "^${escaped}\.[0-9]+$" || true; } \
+            | awk -F. '{print $3}' \
+            | sort -n \
+            | tail -1)
+          if [ -z "$highest" ]; then
+            version="$BASE_VERSION.0"
+          else
+            version="$BASE_VERSION.$((highest + 1))"
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Registry holds: $(printf '%s ' $tags)"
+          echo "Publishing $version"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Sign in to Nexus
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.NEXUS_USERNAME }}
+          password: ${{ secrets.NEXUS_PASSWORD }}
+
+      # The two targets share the web and Go build stages, so the runner build
+      # reuses the control plane's layers from the cache.
+      - name: Build and push the control plane
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: control-plane
+          platforms: linux/amd64
+          push: true
+          # Baked into the binary: machinist version prints it.
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          tags: |
+            ${{ env.CONTROL_PLANE_IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.CONTROL_PLANE_IMAGE }}:latest
+          # Layer cache lives in the Actions cache, so a rebuild does not
+          # upload layers Nexus already has.
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push the runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          target: runner
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          tags: |
+            ${{ env.RUNNER_IMAGE }}:${{ steps.version.outputs.version }}
+            ${{ env.RUNNER_IMAGE }}:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          labels: |
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      # Shows which commit an image came from. Not v*: release.yml treats
+      # those tags as Machinist releases.
+      - name: Tag the commit
+        run: |
+          tag="image-${{ steps.version.outputs.version }}"
+          git tag "$tag" "${{ github.sha }}"
+          git push origin "$tag"
+
+      - name: Summary
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          {
+            echo "### Published \`$version\`"
+            echo
+            echo "- \`${{ env.CONTROL_PLANE_IMAGE }}:$version\` (and \`:latest\`)"
+            echo "- \`${{ env.RUNNER_IMAGE }}:$version\` (and \`:latest\`)"
+            echo "- commit \`${{ github.sha }}\`, tagged \`image-$version\`"
+          } >> "$GITHUB_STEP_SUMMARY"
