@@ -112,6 +112,22 @@ from an administrator PowerShell:
 New-NetFirewallRule -DisplayName Machinist -Direction Inbound -Protocol TCP -LocalPort 7331 -Action Allow -Profile Private
 ```
 
+## Run the runner on another machine
+
+The control plane can run on a server while the runner stays on your own machine, where your
+agent logins are. The runner only dials out, so your machine needs no open ports.
+
+1. On the server, run only the control plane, behind HTTPS (a reverse proxy or a tunnel), with
+   `server.public_url` set to its address. Create a runner token there:
+   `machinist token create <name> --runner`.
+2. On your machine, set `control_plane:` in `runner.yaml` to that address, and save the token
+   in the runner's volume:
+   `docker compose run --rm --no-deps -T --entrypoint sh runner -c 'cat > /runner/runner.token'`.
+3. Start only the runner: `docker compose up -d --no-deps runner`.
+
+To run published images instead of building them, set `MACHINIST_CONTROL_PLANE_IMAGE` or
+`MACHINIST_RUNNER_IMAGE` in `.env`, then `docker compose pull`.
+
 ## Settings
 
 Set these in `.env` or the environment:
@@ -121,6 +137,7 @@ Set these in `.env` or the environment:
 | `MACHINIST_CONFIG_DIR` | `./machinist-config` | Host directory with `config.yaml` and `runner.yaml` (and, before the first start only, a `factory/` folder to import) |
 | `MACHINIST_PORT` | `7331` | Host port for the web app |
 | `MACHINIST_BIND` | `127.0.0.1` | Host address the web app is published on; `0.0.0.0` [shares it with your network](#share-it-with-your-team) |
+| `MACHINIST_CONTROL_PLANE_IMAGE`, `MACHINIST_RUNNER_IMAGE` | `machinist-control-plane:local`, `machinist-runner:local` | Images to run; set them to [published images](#run-the-runner-on-another-machine) to skip the build |
 | `GH_TOKEN` | | GitHub token for both services, unless the control plane has a [GitHub App](github-app.md) |
 | `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`, `OPENAI_API_KEY` | | Agent credentials, passed to steps only when listed in `env:` in `runner.yaml` |
 | `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET` | | [Linear](linear.md) app credentials for the control plane |

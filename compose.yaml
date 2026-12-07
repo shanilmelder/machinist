@@ -15,7 +15,10 @@ name: machinist
 # Two images from deploy/docker/Dockerfile: a slim control plane, and a runner
 # that carries the agent CLIs and toolchains its steps use.
 x-control-plane-image: &control-plane-image
-  image: machinist-control-plane:local
+  # Set these in .env to run published images instead of building, such as
+  # MACHINIST_RUNNER_IMAGE=nexus.example.com/machinist/runner:0.1.1, then
+  # docker compose pull.
+  image: ${MACHINIST_CONTROL_PLANE_IMAGE:-machinist-control-plane:local}
   build:
     context: .
     dockerfile: deploy/docker/Dockerfile
@@ -53,7 +56,7 @@ services:
 
   runner:
     <<: *machinist
-    image: machinist-runner:local
+    image: ${MACHINIST_RUNNER_IMAGE:-machinist-runner:local}
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile
