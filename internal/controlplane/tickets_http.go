@@ -53,6 +53,7 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
 	}
+	request.OwnerUserID = s.requestOwner(r)
 	ticket, created, err := s.intake.Assign(r.Context(), request, tokenName)
 	if err != nil {
 		writeTicketError(w, err)
@@ -998,6 +999,7 @@ func (s *Server) createAutomation(w http.ResponseWriter, r *http.Request, tokenN
 		return
 	}
 	automation.CreatedBy = tokenName
+	automation.OwnerUserID = s.requestOwner(r)
 	created, err := s.store.CreateAutomation(r.Context(), automation)
 	if err != nil {
 		if errors.Is(err, tickets.ErrAutomationExists) {
@@ -1163,6 +1165,7 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		overrides.Vars = maps.Clone(*request.Vars)
 		overrides.OverrideVars = true
 	}
+	overrides.OwnerUserID = s.requestOwner(r)
 	ticket, created, err := s.schedule.RunNow(r.Context(), r.PathValue("name"), tokenName, overrides)
 	if err != nil {
 		writeTicketError(w, err)

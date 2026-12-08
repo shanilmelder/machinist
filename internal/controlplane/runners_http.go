@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,7 +30,12 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeRunError(w, err)
 		return
 	}
-	run, err := s.engine.Assign(r.Context(), tokenName, request.Harnesses, labels, request.Probed)
+	owner, err := s.store.RunnerOwnership(r.Context(), tokenName)
+	if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+		writeRunError(w, err)
+		return
+	}
+	run, err := s.engine.Assign(r.Context(), tokenName, owner, request.Harnesses, labels, request.Probed)
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -59,27 +65,60 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		queue.Blocked = s.blocked(runners, specs)
+		withRunners, err := s.store.UsersWithRunners(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		logins, err := s.userLogins(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		queue.Blocked = s.blocked(runners, specs, withRunners, logins)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runners": runners, "queue": queue})
 }
 
-// blocked groups the queued runs that no online runner can take by the
-// harnesses and host labels they wait for. specs counts the queued runs by
-// preset and ticket-level overrides.
-func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec) []tickets.HarnessWait {
+// blocked groups the queued runs that no online runner can take by what they
+// wait for: a person's own runner, a shared one, or the harnesses and host
+// labels they need. specs counts the queued runs by preset, ticket-level
+// overrides and owner; withRunners is the people with runners of their own,
+// and logins names users.
+func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, withRunners map[string]bool, logins map[string]string) []tickets.HarnessWait {
 	online := s.onlineRunners(runners)
 	byMissing := map[string]*tickets.HarnessWait{}
+	add := func(key string, wait tickets.HarnessWait, count int) {
+		if byMissing[key] == nil {
+			byMissing[key] = &wait
+		}
+		byMissing[key].Waiting += count
+	}
 	for _, spec := range specs {
-		missingH, missingL := waitingForFrom(s.state().factory, online, spec.Preset, spec.Harness, spec.Model, spec.RunsOn)
+		// With no runner online at all, the page already says so.
+		if len(online) == 0 {
+			break
+		}
+		var allowed []tickets.Runner
+		for _, runner := range online {
+			if tickets.MayClaim(tickets.RunnerOwner{UserID: runner.OwnerUserID, Shareable: runner.Shareable}, spec.Owner, withRunners[spec.Owner]) {
+				allowed = append(allowed, runner)
+			}
+		}
+		if len(allowed) == 0 {
+			if withRunners[spec.Owner] {
+				login := cmp.Or(logins[spec.Owner], spec.Owner)
+				add("owner|"+login, tickets.HarnessWait{Owner: login}, spec.Waiting)
+			} else {
+				add("shared", tickets.HarnessWait{Shared: true}, spec.Waiting)
+			}
+			continue
+		}
+		missingH, missingL := waitingForFrom(s.state().factory, allowed, spec.Preset, spec.Harness, spec.Model, spec.RunsOn)
 		if len(missingH) == 0 && len(missingL) == 0 {
 			continue
 		}
-		key := strings.Join(missingH, ",") + "|" + strings.Join(missingL, ",")
-		if byMissing[key] == nil {
-			byMissing[key] = &tickets.HarnessWait{Harnesses: missingH, Labels: missingL}
-		}
-		byMissing[key].Waiting += spec.Waiting
+		add(strings.Join(missingH, ",")+"|"+strings.Join(missingL, ","), tickets.HarnessWait{Harnesses: missingH, Labels: missingL}, spec.Waiting)
 	}
 	keys := make([]string, 0, len(byMissing))
 	for key := range byMissing {

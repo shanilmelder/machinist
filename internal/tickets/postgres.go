@@ -410,6 +410,17 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS branch TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// Personal runners: a runner token and a job each belong to a person,
+		// and a runner takes only the jobs MayClaim allows.
+		version: 15,
+		statements: []string{
+			`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS shareable INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

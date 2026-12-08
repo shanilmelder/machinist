@@ -872,6 +872,7 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 			overrides.Model = model
 			overrides.OverrideModel = true
 		}
+		overrides.OwnerUserID = auth.OwnerUserID
 		ticket, created, err = s.schedule.RunNow(ctx, automation, auth.Name, overrides)
 		if errors.Is(err, tickets.ErrNotFound) {
 			return nil, fmt.Errorf("automation %q not found", automation)
@@ -907,6 +908,8 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 			Harness:    harnessName,
 			Model:      model,
 			Origin:     tickets.OriginMCP,
+			// The job is the token owner's, and runs on their runner.
+			OwnerUserID: auth.OwnerUserID,
 		}, auth.Name)
 		if err != nil {
 			return nil, err

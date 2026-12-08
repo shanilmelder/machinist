@@ -135,6 +135,7 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
       if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: ["github"], token_signin_enabled: false });
       if (url === "/api/v1/me") return reply(200, { auth_method: "github", role: "member", version: "v1.0.0", user: { id: "usr_2", github_login: "dev", name: "Dev", email: "dev@example.com", avatar_url: "" } });
       if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+      if (url === "/api/v1/me/runners") return reply(200, { runners: [] });
       if (url.startsWith("/api/v1/stats")) return reply(200, { days: 14, repositories: [], jobs: { total: 0 }, runs: { total: 0 }, prs: { opened: 0, merged: 0 }, daily: [], presets: [], repos: [], sources: [], models: [], model_steps: [] });
       if (url.startsWith("/api/v1/tickets")) return reply(200, { tickets: [], total: 0, limit: 50, offset: 0, has_more: false, done_total: 0, done_limit: 20 });
       if (url === "/api/v1/pipelines") return reply(200, { default: "coding", pipelines: [{ name: "coding", description: "Code.", steps: [] }] });
@@ -148,14 +149,15 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
   await eventually(() => assert.ok(document.querySelector(".dashboard-empty")));
   assert.ok(document.querySelector('.dashboard-empty a[href="#/projects"]'), "member sees New job CTA on empty Dashboard");
 
-  // Runners empty state hides admin-only Tokens link from member.
+  // A member signed in with GitHub adds a runner of their own, and never
+  // sees the admin-only Tokens link.
   await act(async () => {
     window.location.hash = "#/runners";
     window.dispatchEvent(new window.HashChangeEvent("hashchange"));
   });
-  await eventually(() => assert.ok(document.querySelector(".runners-empty")));
+  await eventually(() => assert.ok([...document.querySelectorAll(".my-runners button")].some(button => /Add runner/.test(button.textContent))));
+  assert.equal(document.querySelector(".runners-empty"), null, "a member with runners of their own needs no admin");
   assert.equal(document.querySelector('a[href="#/settings/tokens"]'), null, "member must not see admin-only Tokens link on Runners");
-  assert.match(document.querySelector(".runners-empty").textContent, /Ask an admin/);
 
   // A member can make a project, but with no free repository is told to ask
   // an admin, without the admin-only Repositories link.

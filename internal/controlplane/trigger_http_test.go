@@ -196,7 +196,7 @@ func TestTriggerParentChildHTTPAndMCP(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || runReq == nil {
 		t.Fatalf("Assign = %+v, err = %v", runReq, err)
 	}
@@ -438,7 +438,7 @@ func TestOnMergeControlPlaneFakeGHCapturesMergeSHA(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || runReq == nil {
 		t.Fatalf("Assign = %+v, err = %v", runReq, err)
 	}
@@ -541,7 +541,7 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || parentReq == nil {
 		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
 	}
@@ -584,7 +584,7 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), child.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	childReq1, err := f.server.engine.Assign(t.Context(), "vm-deploy-1", []string{protocol.StepsHarness}, nil, false)
+	childReq1, err := f.server.engine.Assign(t.Context(), "vm-deploy-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || childReq1 == nil {
 		t.Fatalf("Assign child run 1 = %+v, err = %v", childReq1, err)
 	}
@@ -642,7 +642,7 @@ func TestChildJobViewsEnrichedLifecycle(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), child.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	childReq2, err := f.server.engine.Assign(t.Context(), "vm-deploy-2", []string{protocol.StepsHarness}, nil, false)
+	childReq2, err := f.server.engine.Assign(t.Context(), "vm-deploy-2", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || childReq2 == nil {
 		t.Fatalf("Assign child run 2 = %+v, err = %v", childReq2, err)
 	}
@@ -726,7 +726,7 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), parentJob.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	parentReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || parentReq == nil {
 		t.Fatalf("Assign parent = %+v, err = %v", parentReq, err)
 	}
@@ -751,7 +751,7 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), gatedID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	gatedReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	gatedReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || gatedReq == nil {
 		t.Fatalf("Assign gated = %+v, err = %v", gatedReq, err)
 	}
@@ -775,7 +775,7 @@ func TestChildJobViewsDeniedGateAndFailureSummary(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), simpleID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	simpleReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	simpleReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || simpleReq == nil {
 		t.Fatalf("Assign simple = %+v, err = %v", simpleReq, err)
 	}

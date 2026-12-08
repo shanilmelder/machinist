@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -33,15 +34,18 @@ type RunOverrides struct {
 	Repo               string
 	BaseBranch         string
 	OverrideBaseBranch bool
-	Preset             string
-	Harness            string
-	OverrideHarness    bool
-	Model              string
-	OverrideModel      bool
-	RunsOn             []string
-	OverrideRunsOn     bool
-	Vars               map[string]string
-	OverrideVars       bool
+	// OwnerUserID is who started the run by hand; the job is theirs. Empty
+	// leaves it to the automation's owner.
+	OwnerUserID     string
+	Preset          string
+	Harness         string
+	OverrideHarness bool
+	Model           string
+	OverrideModel   bool
+	RunsOn          []string
+	OverrideRunsOn  bool
+	Vars            map[string]string
+	OverrideVars    bool
 }
 
 // Schedule starts automation tickets when their cron schedules come due.
@@ -129,6 +133,9 @@ func (s *Schedule) allAutomations(ctx context.Context) ([]resolvedAutomation, er
 					Vars:       maps.Clone(a.Vars),
 					Prompt:     a.Prompt,
 					Cron:       cron,
+					// The person who made it in the web app; its scheduled
+					// jobs are theirs.
+					OwnerUserID: a.OwnerUserID,
 				},
 				editable: true,
 			})
@@ -299,7 +306,10 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		RunsOn:     runsOn,
 		Vars:       vars,
 		CreatedBy:  by,
-		SourceKey:  "schedule:" + automation.Name + ":" + occurrence,
+		// Run by hand, the job is whoever ran it's; on schedule, the
+		// automation owner's.
+		OwnerUserID: cmp.Or(overrides.OwnerUserID, automation.OwnerUserID),
+		SourceKey:   "schedule:" + automation.Name + ":" + occurrence,
 	})
 }
 

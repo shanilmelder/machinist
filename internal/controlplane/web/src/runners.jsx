@@ -7,6 +7,7 @@ import { HarnessMark } from "./harness-mark.jsx";
 import { relativeTime } from "./display.jsx";
 import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
+import { canHaveRunners, MyRunners } from "./my-runners.jsx";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { copyText } from "@/lib/clipboard";
@@ -66,11 +67,29 @@ export function queueLine(queue, now = Date.now()) {
 // harnessWaits says which queued runs no online runner can take, because none
 // has the harnesses or host labels they require.
 export function harnessWaits(queue) {
-  return (queue?.blocked || []).map(wait => {
+  return requirementWaits(queue).map(wait => {
     const parts = [];
     if (wait.harnesses?.length) parts.push(harnessList(wait.harnesses));
     if (wait.labels?.length) parts.push(labelList(wait.labels));
     return `${wait.waiting === 1 ? "1 run is" : `${wait.waiting} runs are`} waiting for a runner with ${parts.join(" and ")}`;
+  });
+}
+
+// requirementWaits are the blocked runs that wait for harnesses or labels,
+// rather than for a particular person's runner.
+function requirementWaits(queue) {
+  return (queue?.blocked || []).filter(wait => !wait.owner && !wait.shared);
+}
+
+// ownerWaits says which queued runs wait because of whose they are: a person's
+// runs wait for their own runner, and runs no one started, or of people with
+// no runner, wait for a shared or shareable one.
+export function ownerWaits(queue) {
+  return (queue?.blocked || []).filter(wait => wait.owner || wait.shared).map(wait => {
+    const runs = wait.waiting === 1 ? "1 run is" : `${wait.waiting} runs are`;
+    return wait.owner
+      ? `${runs} waiting for @${wait.owner}'s own runner, which is offline`
+      : `${runs} waiting for a shared runner: no online runner is shared or shareable`;
   });
 }
 
@@ -166,7 +185,7 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
   const labels = runnerLabels(runner);
   return <li>
     <div className="runner-row">
-      <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}</span>
+      <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}<RunnerOwner runner={runner} /></span>
       <span className="runner-slots"><SlotMeter busy={jobs.length} slots={slots} /><span className="ticket-meta">{jobs.length} of {slots} {slotWord(slots)} busy</span></span>
       <time className="ticket-meta" dateTime={runner.last_contact}>Last contact {relativeTime(runner.last_contact)}</time>
       <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : "Not responding"}</span>
@@ -179,6 +198,21 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
       <time className="ticket-meta" dateTime={job.started_at}>{elapsed(job.started_at)}</time>
     </li>)}</ul>}
   </li>;
+}
+
+// RunnerOwner says whose runner it is: a person's runs only their jobs, unless
+// they share it.
+export function runnerOwnerLabel(runner) {
+  if (!runner.owner_user_id) return { label: "Shared", about: "Runs anyone's jobs, and jobs no one started." };
+  const who = runner.owner_login ? `@${runner.owner_login}` : "a person";
+  return runner.shareable
+    ? { label: `${who} · shareable`, about: `Runs ${who}'s jobs, and helps people who have no runner of their own.` }
+    : { label: who, about: `Runs only ${who}'s jobs.` };
+}
+
+function RunnerOwner({ runner }) {
+  const { label, about } = runnerOwnerLabel(runner);
+  return <span className="pill" title={about}>{label}</span>;
 }
 
 const runnerSkeletonRows = [
@@ -264,7 +298,7 @@ function RunnersEmpty({ isAdmin }) {
   </section>;
 }
 
-export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", onChange, onSignedOut }) {
+export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", me, onChange, onSignedOut }) {
   const [retrying, setRetrying] = useState(false);
   const retry = useCallback(async () => {
     if (!onChange) return;
@@ -279,6 +313,7 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
   const loading = !loaded && !error;
   const waiting = queueLine(queue);
   const waits = harnessWaits(queue);
+  const ownership = ownerWaits(queue);
   const missingH = missingHarnesses(queue);
   const missingL = missingLabels(queue);
   const totalMissing = missingH.length + missingL.length;
@@ -300,8 +335,11 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
     </header>
     {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
     {loading && <RunnersSkeleton />}
-    {loaded && !runners.length && <RunnersEmpty isAdmin={canRemove} />}
+    {canHaveRunners(me) && <MyRunners me={me} fleet={runners} onFleetChange={onChange} onSignedOut={onSignedOut} />}
+    {loaded && !runners.length && (canRemove || !canHaveRunners(me)) && <RunnersEmpty isAdmin={canRemove} />}
+    {runners.length > 0 && canHaveRunners(me) && <h2 className="chart-title runners-fleet-title">All runners</h2>}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
+    {ownership.length > 0 && <p className="page-warning" role="status">{ownership.join(". ")}.</p>}
     {waits.length > 0 && <div className="page-warning" role="status">
       <p>{waits.join(". ")}. No online runner has {totalMissing === 1 ? "it" : "them"}.</p>
       <p>{blockedHint}</p>

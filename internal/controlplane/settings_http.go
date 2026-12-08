@@ -244,10 +244,15 @@ func (s *Server) linearSettings(w http.ResponseWriter, _ *http.Request, _ string
 
 // TokenView is one API token, without the token itself.
 type TokenView struct {
-	Name       string     `json:"name"`
-	Role       string     `json:"role"`
-	Scope      string     `json:"scope,omitempty"`
-	Prefix     string     `json:"prefix,omitempty"`
+	Name   string `json:"name"`
+	Role   string `json:"role"`
+	Scope  string `json:"scope,omitempty"`
+	Prefix string `json:"prefix,omitempty"`
+	// OwnerLogin is the GitHub login of the person the token belongs to;
+	// empty for a shared token. Shareable is set on a person's runner that
+	// also takes other people's jobs.
+	OwnerLogin string     `json:"owner_login,omitempty"`
+	Shareable  bool       `json:"shareable,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
@@ -279,6 +284,10 @@ func (s *Server) tokenViews(ctx context.Context, tokenName string) ([]TokenView,
 	if err != nil {
 		return nil, err
 	}
+	logins, err := s.userLogins(ctx)
+	if err != nil {
+		return nil, err
+	}
 	views := make([]TokenView, 0, len(tokens))
 	for _, token := range tokens {
 		views = append(views, TokenView{
@@ -286,6 +295,8 @@ func (s *Server) tokenViews(ctx context.Context, tokenName string) ([]TokenView,
 			Role:       roleName(token.Role),
 			Scope:      token.Scope,
 			Prefix:     token.Prefix,
+			OwnerLogin: logins[token.OwnerUserID],
+			Shareable:  token.Shareable,
 			CreatedAt:  token.CreatedAt,
 			LastUsedAt: token.LastUsedAt,
 			RevokedAt:  token.RevokedAt,
@@ -345,7 +356,14 @@ func (s *Server) createToken(w http.ResponseWriter, r *http.Request, tokenName s
 		writeError(w, http.StatusBadRequest, errors.New("runner tokens cannot have a scope"))
 		return
 	}
-	token, err := s.store.CreateScopedToken(r.Context(), name, request.Role, scope)
+	// An API token acts for the person who made it, so the jobs it starts run
+	// on their runner. A runner token made here is shared: people make their
+	// own runners on the Runners page.
+	owner := ""
+	if request.Role == tickets.RoleOperator {
+		owner = s.requestOwner(r)
+	}
+	token, err := s.store.CreateOwnedToken(r.Context(), tickets.NewToken{Name: name, Role: request.Role, Scope: scope, OwnerUserID: owner})
 	if errors.Is(err, tickets.ErrTokenExists) {
 		writeError(w, http.StatusConflict, err)
 		return

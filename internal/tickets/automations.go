@@ -28,16 +28,19 @@ type Automation struct {
 	RunsOn     []string          `json:"runs_on,omitempty"`
 	Vars       map[string]string `json:"vars,omitempty"`
 	CreatedBy  string            `json:"created_by,omitempty"`
-	CreatedAt  time.Time         `json:"created_at"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	// OwnerUserID is the person who made the automation; its scheduled jobs
+	// run on their runner.
+	OwnerUserID string    `json:"-"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
-const automationColumns = `name,repo,COALESCE(base_branch,''),preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,created_at,updated_at`
+const automationColumns = `name,repo,COALESCE(base_branch,''),preset,prompt,schedule,timezone,harness,model,COALESCE(runs_on,''),COALESCE(vars,''),created_by,COALESCE(owner_user_id,''),created_at,updated_at`
 
 func scanAutomation(row scanner) (Automation, error) {
 	var a Automation
 	var runsOn, rawVars, created, updated string
-	if err := row.Scan(&a.Name, &a.Repo, &a.BaseBranch, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &created, &updated); err != nil {
+	if err := row.Scan(&a.Name, &a.Repo, &a.BaseBranch, &a.Preset, &a.Prompt, &a.Schedule, &a.Timezone, &a.Harness, &a.Model, &runsOn, &rawVars, &a.CreatedBy, &a.OwnerUserID, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Automation{}, ErrNotFound
 		}
@@ -101,8 +104,8 @@ func (s *Store) CreateAutomation(ctx context.Context, a Automation) (Automation,
 	}
 	now := stamp(s.now())
 	_, err = s.q().ExecContext(ctx,
-		`INSERT INTO automations(name,repo,base_branch,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		a.Name, a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, now, now)
+		`INSERT INTO automations(name,repo,base_branch,preset,prompt,schedule,timezone,harness,model,runs_on,vars,created_by,owner_user_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		a.Name, a.Repo, a.BaseBranch, pipeline, a.Prompt, a.Schedule, a.Timezone, a.Harness, a.Model, strings.Join(runsOn, ","), encodedVars, a.CreatedBy, a.OwnerUserID, now, now)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return Automation{}, ErrAutomationExists

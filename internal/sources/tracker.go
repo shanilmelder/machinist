@@ -562,6 +562,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		kind:         tickets.KindFromLabels(assignment.Labels),
 		preResolved:  true,
 		resolvedVars: resolvedVars,
+		owner:        p.owner(ctx, assignment),
 	}
 	ticket, created, err := p.Intake.start(ctx, job)
 	if errors.Is(err, ErrInvalidRequest) {
@@ -847,4 +848,19 @@ func (p *Poller) cancelMoved(ctx context.Context, watched map[string]tickets.Tra
 		fmt.Fprintf(p.log(), "machinist: %s issue %s left In Progress or Machinist; cancelled job %s\n", name, issue, job.TicketID)
 	}
 	return nil
+}
+
+// owner is the Machinist user behind an assignment, whose runner runs its job:
+// for GitHub issues, the person with the GitHub login that added the label.
+// Linear names a Linear user, who has no Machinist account to match, so a
+// Linear job, like a job whose labeler has no account, belongs to no one.
+func (p *Poller) owner(ctx context.Context, assignment Assignment) string {
+	if p.Tracker.Name() != "github" || strings.TrimSpace(assignment.Actor) == "" {
+		return ""
+	}
+	user, err := p.Store.FindUserByIDOrLogin(ctx, assignment.Actor)
+	if err != nil || user.DisabledAt != nil || !strings.EqualFold(user.GitHubLogin, strings.TrimPrefix(strings.TrimSpace(assignment.Actor), "@")) {
+		return ""
+	}
+	return user.ID
 }

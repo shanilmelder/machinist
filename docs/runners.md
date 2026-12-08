@@ -81,6 +81,41 @@ the Settings overview says which harness or label is missing. Queued jobs that w
 named on the Runners page and on the job's page, with the harnesses or labels they wait for. A
 `machinist agent <name>` call in a shell comment does not count.
 
+### Personal runners
+
+With [GitHub sign-in](configuration.md), each person can connect a machine of their own:
+on the Runners page, **My runners → Add runner** makes a runner token that belongs to them,
+shown once along with the `runner.yaml` and commands to start it. Their jobs then run on
+their own runners, with that machine's logins (`login: true`), and nowhere else.
+
+A runner takes a job when:
+
+| The runner is | It takes |
+|---|---|
+| Someone's own | only that person's jobs |
+| Someone's own, **shared with teammates** | that person's jobs, jobs of people who have no runner of their own, and jobs no one started |
+| Shared (made on Tokens or with `machinist token create --runner`) | jobs of people who have no runner of their own, and jobs no one started |
+
+Once someone has a runner of their own, their jobs wait for it even while it is offline; no
+other machine takes them. Remove the runner to send their jobs back to shared runners.
+
+A job belongs to whoever started it:
+
+| Job | Belongs to |
+|---|---|
+| Started in the web app | the person signed in |
+| Started with an API or MCP token | the person who made the token in the web app (a token from the CLI belongs to no one) |
+| An automation run by hand | the person who ran it |
+| An automation on its schedule | the person who made it in the web app |
+| A GitHub issue | the Machinist user with the GitHub login that added the label |
+| A trigger or on-merge job | the job that started it |
+| A Linear issue | no one: Linear names a Linear user, not a Machinist account |
+
+Replies, reruns and CI fixes keep the job's owner. Runners made before personal runners, and
+every runner on an install without GitHub sign-in, are shared, so nothing changes until
+someone adds a runner of their own. The Runners page shows whose each runner is, and says
+when queued runs wait for a person's runner or for a shared one.
+
 ## Docker runner
 
 Run each job in an ephemeral, hardened container on a single Linux or macOS host, without

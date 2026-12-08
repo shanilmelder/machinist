@@ -168,6 +168,7 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request, tokenName string
 		return
 	}
 	request.Origin = requestOrigin(r)
+	request.OwnerUserID = s.requestOwner(r)
 	ticket, created, err := s.intake.Run(r.Context(), request, tokenName)
 	if err != nil {
 		writeTicketError(w, err)
