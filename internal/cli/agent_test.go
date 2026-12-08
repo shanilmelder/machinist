@@ -35,7 +35,7 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 	t.Setenv("MACHINIST_HARNESS", "")
 	t.Setenv("MACHINIST_MODEL", "")
 
-	system, task, agent, err := agentTurn(control, "review")
+	system, task, agent, err := agentTurn(control, "review", filepath.Join(control, "prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +46,49 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 	if system != want {
 		t.Fatalf("system =\n%s\nwant\n%s", system, want)
 	}
-	if _, _, _, err := agentTurn(control, "missing"); err == nil || !strings.Contains(err.Error(), "agent missing is not in the factory's agents/") {
+	if _, _, _, err := agentTurn(control, "missing", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "agent missing is not in the factory's agents/") {
 		t.Fatalf("missing agent error = %v", err)
+	}
+}
+
+// --task-file hands the agent a brief instead of the job's prompt, so a step can
+// give one agent only part of the job. A brief that is missing or empty fails
+// before any agent runs.
+func TestAgentWorksOnATaskFile(t *testing.T) {
+	control := t.TempDir()
+	for path, body := range map[string]string{
+		"agents/review.md": "---\nharness: claude\n---\nReview the branch.\n",
+		"prompt.md":        "The whole job, which this reviewer must not see.",
+		"briefs/blind.md":  "Review the diff in diff.patch.",
+		"briefs/empty.md":  " \n",
+	} {
+		full := filepath.Join(control, path)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("MACHINIST_HARNESS", "")
+	t.Setenv("MACHINIST_MODEL", "")
+
+	_, task, _, err := agentTurn(control, "review", filepath.Join(control, "briefs/blind.md"))
+	if err != nil || task != "Review the diff in diff.patch." {
+		t.Fatalf("task = %q, err = %v", task, err)
+	}
+	if _, _, _, err := agentTurn(control, "review", filepath.Join(control, "briefs/empty.md")); err == nil || !strings.Contains(err.Error(), "is empty") {
+		t.Fatalf("empty brief error = %v", err)
+	}
+
+	t.Setenv("MACHINIST_DIR", control)
+	var stdout, stderr bytes.Buffer
+	missing := filepath.Join(control, "briefs/missing.md")
+	if code := Execute(t.Context(), []string{"agent", "review", "--task-file", missing}, strings.NewReader(""), &stdout, &stderr, "test"); code == 0 || !strings.Contains(stderr.String(), "read the task file") {
+		t.Fatalf("code = %d, stderr = %q", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(control, harness.UsageFile)); !os.IsNotExist(err) {
+		t.Fatalf("a brief that could not be read recorded an agent: %v", err)
 	}
 }
 
@@ -76,7 +117,7 @@ func TestAgentRespectsHarnessAndModelEnvOverrides(t *testing.T) {
 
 	t.Setenv("MACHINIST_HARNESS", "agy")
 	t.Setenv("MACHINIST_MODEL", "gemini-4-neon-high")
-	_, _, agent, err := agentTurn(control, "review")
+	_, _, agent, err := agentTurn(control, "review", filepath.Join(control, "prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +128,7 @@ func TestAgentRespectsHarnessAndModelEnvOverrides(t *testing.T) {
 	// Harness override without model clears the agent file's model and custom program.
 	t.Setenv("MACHINIST_HARNESS", "codex")
 	t.Setenv("MACHINIST_MODEL", "")
-	_, _, agent, err = agentTurn(control, "review")
+	_, _, agent, err = agentTurn(control, "review", filepath.Join(control, "prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +139,7 @@ func TestAgentRespectsHarnessAndModelEnvOverrides(t *testing.T) {
 	// Model-only override keeps the agent file's harness and command.
 	t.Setenv("MACHINIST_HARNESS", "")
 	t.Setenv("MACHINIST_MODEL", "opus")
-	_, _, agent, err = agentTurn(control, "review")
+	_, _, agent, err = agentTurn(control, "review", filepath.Join(control, "prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +150,7 @@ func TestAgentRespectsHarnessAndModelEnvOverrides(t *testing.T) {
 	// Invalid harness override fails clearly.
 	t.Setenv("MACHINIST_HARNESS", "bogus")
 	t.Setenv("MACHINIST_MODEL", "")
-	if _, _, _, err := agentTurn(control, "review"); err == nil || !strings.Contains(err.Error(), "MACHINIST_HARNESS") {
+	if _, _, _, err := agentTurn(control, "review", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "MACHINIST_HARNESS") {
 		t.Fatalf("error = %v", err)
 	}
 }

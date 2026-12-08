@@ -12,12 +12,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -189,26 +191,71 @@ func isLinkBoundary(b byte) bool {
 // The runner reads it after the step and adds it to the step's result.
 const UsageFile = "usage.json"
 
+// NoSlot is the slot of usage that belongs to no recorded agent, such as an
+// agent run with machinist agent-log. Its model goes to the last agent recorded.
+const NoSlot = -1
+
 // addUsage adds usage to what earlier agents in the same step left at path,
-// so a step that runs two agents reports both.
-func addUsage(path string, usage Usage) {
+// so a step that runs two agents reports both. The model the harness reported
+// goes to the agent in slot, the one RecordAgent returned for it, when that
+// agent named none.
+func addUsage(path string, slot int, usage Usage) {
+	defer lockUsage(path)()
 	earlier := readUsage(path)
 	earlier.Tokens += usage.Tokens
 	earlier.Cost += usage.Cost
 	earlier.CostUnknown = earlier.CostUnknown || usage.CostUnknown
-	if last := len(earlier.Agents) - 1; usage.Model != "" && last >= 0 && earlier.Agents[last].Model == "" {
-		earlier.Agents[last].Model = usage.Model
+	if slot == NoSlot {
+		slot = len(earlier.Agents) - 1
+	}
+	if usage.Model != "" && slot >= 0 && slot < len(earlier.Agents) && earlier.Agents[slot].Model == "" {
+		earlier.Agents[slot].Model = usage.Model
 	}
 	writeUsage(path, earlier)
 }
 
 // RecordAgent adds the agent about to run to the step's usage file, before it
 // starts, so a step shows what ran it even when the agent fails or reports no
-// usage. A step that runs two agents lists both.
-func RecordAgent(path string, agent protocol.Agent) {
+// usage. A step that runs two agents lists both. It returns the agent's slot,
+// for Run.
+func RecordAgent(path string, agent protocol.Agent) int {
+	defer lockUsage(path)()
 	usage := readUsage(path)
 	usage.Agents = append(usage.Agents, agent)
 	writeUsage(path, usage)
+	return len(usage.Agents) - 1
+}
+
+// How long to wait for the usage file's lock, and when a lock is old enough
+// that the process holding it must have died. Holding it takes microseconds.
+const (
+	usageLockWait  = 15 * time.Second
+	usageLockStale = 10 * time.Second
+)
+
+// lockUsage takes the usage file's lock and returns the function that frees
+// it. Agents a step runs side by side are separate processes that each read,
+// change and write the file, so without the lock one would lose the other's
+// usage. Past usageLockWait it gives up and records without the lock, since
+// losing a race is better than losing the usage.
+func lockUsage(path string) func() {
+	lock := path + ".lock"
+	deadline := time.Now().Add(usageLockWait)
+	for {
+		file, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if err == nil {
+			_ = file.Close()
+			return func() { _ = os.Remove(lock) }
+		}
+		if !errors.Is(err, fs.ErrExist) || time.Now().After(deadline) {
+			return func() {}
+		}
+		if info, err := os.Stat(lock); err == nil && time.Since(info.ModTime()) > usageLockStale {
+			_ = os.Remove(lock)
+			continue
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // withModel notes the model a harness started with on its usage, making the
@@ -243,8 +290,9 @@ type Formatter func(r io.Reader, w io.Writer, cwd string) (*Usage, error)
 
 // Run starts command with stdin, formats its stdout onto stdout, and passes
 // its stderr through. It adds the reported usage to usagePath, when the agent
-// reported any and usagePath is set, and returns the command's exit code.
-func Run(ctx context.Context, format Formatter, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string) (int, error) {
+// reported any and usagePath is set, crediting the model to the agent in slot
+// (from RecordAgent, or NoSlot), and returns the command's exit code.
+func Run(ctx context.Context, format Formatter, command []string, stdin io.Reader, stdout, stderr io.Writer, usagePath string, slot int) (int, error) {
 	if len(command) == 0 {
 		return 2, errors.New("name the agent command after --")
 	}
@@ -265,7 +313,7 @@ func Run(ctx context.Context, format Formatter, command []string, stdin io.Reade
 	}
 	waitErr := process.Wait()
 	if usage != nil && usagePath != "" {
-		addUsage(usagePath, *usage)
+		addUsage(usagePath, slot, *usage)
 	}
 	var exit *exec.ExitError
 	if errors.As(waitErr, &exit) {

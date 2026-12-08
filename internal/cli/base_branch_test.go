@@ -157,7 +157,7 @@ func TestAgentTurnIncludesCustomBaseBranchWhenSet(t *testing.T) {
 	t.Setenv("MACHINIST_HARNESS", "")
 	t.Setenv("MACHINIST_MODEL", "")
 
-	system, _, _, err := agentTurn(control, "publish")
+	system, _, _, err := agentTurn(control, "publish", filepath.Join(control, "prompt.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,7 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 			if directory := os.Getenv("MACHINIST_DIR"); directory != "" {
 				usagePath = filepath.Join(directory, harness.UsageFile)
 			}
-			code, err := harness.Run(command.Context(), harness.Format, args, options.stdin, options.stdout, options.stderr, usagePath)
+			code, err := harness.Run(command.Context(), harness.Format, args, options.stdin, options.stdout, options.stderr, usagePath, harness.NoSlot)
 			if err != nil {
 				return err
 			}

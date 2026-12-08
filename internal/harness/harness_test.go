@@ -3,10 +3,14 @@ package harness
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -203,12 +207,72 @@ a warning line
 func TestRecordAgentListsEveryAgentInAStep(t *testing.T) {
 	path := filepath.Join(t.TempDir(), UsageFile)
 	RecordAgent(path, protocol.Agent{Name: "revise", Harness: "claude"})
-	addUsage(path, Usage{Tokens: 10, Cost: 0.5})
+	addUsage(path, NoSlot, Usage{Tokens: 10, Cost: 0.5})
 	RecordAgent(path, protocol.Agent{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"})
-	addUsage(path, Usage{Tokens: 5})
+	addUsage(path, NoSlot, Usage{Tokens: 5})
 	usage := readUsage(path)
 	want := []protocol.Agent{{Name: "revise", Harness: "claude"}, {Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
 	if !slices.Equal(usage.Agents, want) || usage.Tokens != 15 || usage.Cost != 0.5 {
+		t.Fatalf("usage = %+v", usage)
+	}
+}
+
+// Agents a step runs side by side record into one usage file at once. None
+// loses another's agent or usage, and each model goes to the agent that ran
+// on it, whichever finishes first.
+func TestAgentsRunSideBySideKeepEachOthersUsage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), UsageFile)
+	const agents = 12
+	slots := make(chan int, agents)
+	var started sync.WaitGroup
+	for i := range agents {
+		started.Add(1)
+		go func() {
+			defer started.Done()
+			slots <- RecordAgent(path, protocol.Agent{Name: fmt.Sprintf("agent-%d", i), Harness: "claude"})
+		}()
+	}
+	started.Wait()
+	close(slots)
+	var finished sync.WaitGroup
+	for slot := range slots {
+		finished.Add(1)
+		go func() {
+			defer finished.Done()
+			addUsage(path, slot, Usage{Tokens: 10, Cost: 0.25, Model: fmt.Sprintf("model-%d", slot)})
+		}()
+	}
+	finished.Wait()
+
+	usage := readUsage(path)
+	if len(usage.Agents) != agents || usage.Tokens != 10*agents || usage.Cost != 0.25*agents {
+		t.Fatalf("usage = %+v", usage)
+	}
+	for slot, agent := range usage.Agents {
+		if agent.Model != fmt.Sprintf("model-%d", slot) {
+			t.Fatalf("agent %d = %+v, want model-%d", slot, agent, slot)
+		}
+	}
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("lock left behind: %v", err)
+	}
+}
+
+// A lock left by an agent that died holding it does not stop the next one
+// from recording.
+func TestAStaleUsageLockIsTakenOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), UsageFile)
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * usageLockStale)
+	if err := os.Chtimes(path+".lock", old, old); err != nil {
+		t.Fatal(err)
+	}
+	if slot := RecordAgent(path, protocol.Agent{Name: "review", Harness: "claude"}); slot != 0 {
+		t.Fatalf("slot = %d", slot)
+	}
+	if usage := readUsage(path); len(usage.Agents) != 1 {
 		t.Fatalf("usage = %+v", usage)
 	}
 }
@@ -230,9 +294,9 @@ func TestInstalledListsTheHarnessesOnPath(t *testing.T) {
 func TestAStepShowsTheModelItsHarnessChoseAndAnUnknownCost(t *testing.T) {
 	path := filepath.Join(t.TempDir(), UsageFile)
 	RecordAgent(path, protocol.Agent{Name: "implement", Harness: "claude"})
-	addUsage(path, Usage{Tokens: 10, Cost: 0.5, Model: "claude-opus-5-5"})
+	addUsage(path, NoSlot, Usage{Tokens: 10, Cost: 0.5, Model: "claude-opus-5-5"})
 	RecordAgent(path, protocol.Agent{Name: "review", Harness: "agy", Model: "gemini-4-neon-high"})
-	addUsage(path, Usage{Tokens: 5, CostUnknown: true, Model: "gemini-4-neon"})
+	addUsage(path, NoSlot, Usage{Tokens: 5, CostUnknown: true, Model: "gemini-4-neon"})
 	usage := readUsage(path)
 	want := []protocol.Agent{{Name: "implement", Harness: "claude", Model: "claude-opus-5-5"}, {Name: "review", Harness: "agy", Model: "gemini-4-neon-high"}}
 	if !slices.Equal(usage.Agents, want) || usage.Tokens != 15 || usage.Cost != 0.5 || !usage.CostUnknown {
