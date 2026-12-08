@@ -244,7 +244,7 @@ function App() {
       {route.view === "job" && <JobPage key={route.jobID} jobID={route.jobID} role={role} onSignedOut={signedOut} />}
       {route.view === "dashboard" && <DashboardPage role={role} onSignedOut={signedOut} />}
       {route.view === "settings" && <SettingsPage page={route.page} item={route.item || null} setup={setup} me={session.me} role={role} onSignedOut={signedOut} onSetupChange={setSetup} />}
-      {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
+      {route.view === "runners" && <RunnersPage runners={status.runners} queue={status.queue} loaded={loaded} error={error} role={role} me={session.me} onChange={() => loader.current.refresh()} onSignedOut={signedOut} />}
     </main>
   </div>;
 }

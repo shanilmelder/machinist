@@ -47,7 +47,7 @@ func pauseJobAtGate(t *testing.T, f *fixture, key, details string) tickets.Ticke
 	if _, err := f.store.QueueRun(t.Context(), created.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	runReq, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || runReq == nil || runReq.TicketID != created.ID {
 		t.Fatalf("assign = %+v (want ticket %s), err = %v", runReq, created.ID, err)
 	}
@@ -282,7 +282,7 @@ func TestGateApproveAndDenyHTTP(t *testing.T) {
 	if _, err := f.store.QueueRun(t.Context(), waiting1.ID, protocol.StepsHarness); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := f.server.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	resumed, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || resumed == nil {
 		t.Fatalf("resumed assign = %+v, err = %v", resumed, err)
 	}
@@ -406,7 +406,7 @@ func TestGateRBACAndTokens(t *testing.T) {
 		if _, err := of.store.QueueRun(t.Context(), created.ID, protocol.StepsHarness); err != nil {
 			t.Fatal(err)
 		}
-		runReq, err := of.server.engine.Assign(t.Context(), "vm-runner", []string{protocol.StepsHarness}, nil, false)
+		runReq, err := of.server.engine.Assign(t.Context(), "vm-runner", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 		if err != nil || runReq == nil || runReq.TicketID != created.ID {
 			t.Fatalf("assign = %+v (want ticket %s), err = %v", runReq, created.ID, err)
 		}
@@ -544,7 +544,7 @@ steps:
 		if err := srv.engine.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		runReq, err := srv.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+		runReq, err := srv.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 		if err != nil || runReq == nil {
 			t.Fatalf("assign = %+v, err = %v", runReq, err)
 		}
@@ -592,7 +592,7 @@ steps:
 	if err := srv.engine.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	resumed, err := srv.engine.Assign(t.Context(), "runner-1", []string{protocol.StepsHarness}, nil, false)
+	resumed, err := srv.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
 	if err != nil || resumed == nil {
 		t.Fatalf("assign resumed = %+v, err = %v", resumed, err)
 	}

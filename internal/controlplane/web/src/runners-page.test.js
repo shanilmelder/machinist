@@ -117,6 +117,80 @@ test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml a
   }
 });
 
+test("Runners: a member adds a runner of their own, sees its setup once, and can share it", { timeout: 30000 }, async context => {
+  const dom = new JSDOM('<div id="root"></div>', { url: "https://machinist.example/#/runners" });
+  const previous = new Map();
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
+    previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
+  }
+  let mine = [];
+  const requests = [];
+  const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
+  globalThis.fetch = async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : undefined;
+    requests.push({ url, method: options.method || "GET", body });
+    if (url === "/api/v1/me/runners" && options.method === "POST") {
+      mine = [{ name: body.name, shareable: body.shareable, prefix: "mrt_ab", created_at: "2026-12-07T00:00:00Z" }];
+      return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runners: mine });
+    }
+    if (url === "/api/v1/me/runners") return reply(200, { runners: mine });
+    if (url.startsWith("/api/v1/me/runners/") && options.method === "PATCH") {
+      mine = mine.map(runner => ({ ...runner, shareable: body.shareable }));
+      return reply(200, { runners: mine });
+    }
+    return reply(404, { error: `no route ${url}` });
+  };
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    dom.window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
+  });
+
+  const { RunnersPage } = await server.ssrLoadModule("/src/runners.jsx");
+  const me = { auth_method: "github", role: "member", user: { id: "usr_dev", github_login: "Dev" } };
+  const fleet = [
+    { name: "shared-box", kind: "local", last_contact: new Date().toISOString(), jobs: [] },
+    { name: "boss-pc", kind: "local", last_contact: new Date().toISOString(), jobs: [], owner_user_id: "usr_boss", owner_login: "boss", shareable: true },
+  ];
+  await act(async () => root.render(React.createElement(RunnersPage, { runners: fleet, queue: { waiting: 0 }, loaded: true, role: "member", me })));
+  await eventually(() => assert.ok(document.querySelector('[aria-labelledby="my-runners-title"] button')));
+
+  // Every runner says whose it is.
+  const rows = document.querySelectorAll("ul.list > li");
+  assert.match(rows[0].textContent, /Shared/);
+  assert.match(rows[1].textContent, /@boss · shareable/);
+
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Add runner")).click());
+  const nameField = document.getElementById("my-runner-name");
+  assert.equal(nameField.value, "dev-pc", "suggests a name from the login");
+  await act(async () => document.querySelector('form[aria-label="New runner"]').dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
+
+  const create = requests.find(request => request.method === "POST");
+  assert.deepEqual(create.body, { name: "dev-pc", shareable: false });
+  const reveal = document.querySelector('section[aria-label="New runner setup"]');
+  assert.ok(reveal, "shows the setup once");
+  assert.match(reveal.textContent, /control_plane: https:\/\/machinist\.example/);
+  assert.match(reveal.textContent, /mrt_secret/);
+
+  const share = document.querySelector('ul[aria-label="My runners"] input[type="checkbox"]');
+  assert.equal(share.checked, false);
+  await act(async () => share.click());
+  await eventually(() => assert.equal(document.querySelector('ul[aria-label="My runners"] input[type="checkbox"]').checked, true));
+  assert.deepEqual(requests.find(request => request.method === "PATCH"), { url: "/api/v1/me/runners/dev-pc", method: "PATCH", body: { shareable: true } });
+
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Done")).click());
+  assert.equal(document.querySelector('section[aria-label="New runner setup"]'), null, "the token is gone once dismissed");
+});
+
 async function eventually(check, attempts = 60) {
   for (let i = 0; i < attempts; i++) {
     try { check(); return; } catch (error) { if (i === attempts - 1) throw error; }

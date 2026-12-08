@@ -568,6 +568,8 @@ function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate,
       {token.current && <span className="pill pill-info">You</span>}
       <span className="pill" title={about}>{role}</span>
       {scope && <span className="pill" title={scope[1]}>{scope[0]}</span>}
+      {token.owner_login && <span className="pill" title={token.role === "runner" ? `@${token.owner_login}'s own runner` : `Acts for @${token.owner_login}: the jobs it starts are theirs`}>@{token.owner_login}</span>}
+      {token.shareable && <span className="pill pill-info" title="Also runs jobs for people who have no runner of their own">Shareable</span>}
     </div>
     <div className="token-actions">
       {revoked && <span className="pill pill-danger">Revoked</span>}

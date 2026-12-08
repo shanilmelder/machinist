@@ -277,10 +277,13 @@ type Ticket struct {
 	// PreviousPRNumber is the highest pull request number that merged or closed
 	// before a rerun or reply cleared it, so later runs on the reused branch do
 	// not re-attach historical pull requests.
-	PreviousPRNumber int        `json:"-"`
-	CreatedBy        string     `json:"created_by"`
-	HumanCommits     *int       `json:"human_commits,omitempty"`
-	MergedAt         *time.Time `json:"merged_at,omitempty"`
+	PreviousPRNumber int    `json:"-"`
+	CreatedBy        string `json:"created_by"`
+	// OwnerUserID is the person the job belongs to, whose runner runs it. It
+	// is empty when no person is behind the job. See MayClaim.
+	OwnerUserID  string     `json:"owner_user_id,omitempty"`
+	HumanCommits *int       `json:"human_commits,omitempty"`
+	MergedAt     *time.Time `json:"merged_at,omitempty"`
 	// PRState is open, merged or closed, and PRStateAt is when Machinist saw
 	// it change. Both are empty until the job has a pull request.
 	PRState   string     `json:"pr_state,omitempty"`
@@ -430,7 +433,9 @@ type NewTicket struct {
 	// Kind is feature or bug; empty is a feature. It names the job's branch.
 	Kind      string
 	CreatedBy string
-	SourceKey string
+	// OwnerUserID is the user whose runner runs the job; empty for none.
+	OwnerUserID string
+	SourceKey   string
 }
 
 // Input is new text for an existing ticket. SourceKey makes it idempotent.
@@ -615,6 +620,20 @@ func openSQLite(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = addColumns(db, "runners", "probed INTEGER NOT NULL DEFAULT 0", "labels TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// Personal runners: a runner token and a job each belong to a person, and
+	// a runner takes only the jobs MayClaim allows.
+	if err = addColumns(db, "tokens", "owner_user_id TEXT NOT NULL DEFAULT ''", "shareable INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "tickets", "owner_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "automations", "owner_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -837,7 +856,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -847,7 +866,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1193,11 +1212,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.ProjectID, kind, branch, request.CreatedBy, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.ProjectID, kind, branch, request.CreatedBy, request.OwnerUserID, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -2775,7 +2794,28 @@ func (s *Store) CreateToken(ctx context.Context, name, role string) (string, err
 // CreateScopedToken stores a new token with a role and optional scope,
 // returning its only plaintext copy.
 func (s *Store) CreateScopedToken(ctx context.Context, name, role, scope string) (string, error) {
-	name = strings.TrimSpace(name)
+	return s.CreateOwnedToken(ctx, NewToken{Name: name, Role: role, Scope: scope})
+}
+
+// NewToken describes a token to create.
+type NewToken struct {
+	Name  string
+	Role  string
+	Scope string
+	// OwnerUserID is the person the token belongs to: the jobs it starts are
+	// theirs and, for a runner token, the runner is theirs. Empty for none.
+	OwnerUserID string
+	// Shareable lets a person's runner also take the jobs of people who have
+	// no runner of their own. Only for an owned runner token.
+	Shareable bool
+}
+
+// CreateOwnedToken stores a new token, returning its only plaintext copy.
+func (s *Store) CreateOwnedToken(ctx context.Context, request NewToken) (string, error) {
+	name, role, scope := strings.TrimSpace(request.Name), request.Role, request.Scope
+	if request.Shareable && (role != RoleRunner || request.OwnerUserID == "") {
+		return "", errors.New("only a person's runner token can be shareable")
+	}
 	if name == "" {
 		return "", errors.New("token name is required")
 	}
@@ -2812,7 +2852,7 @@ func (s *Store) CreateScopedToken(ctx context.Context, name, role, scope string)
 		if taken > 0 {
 			return ErrTokenExists
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope) VALUES(?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope)
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope, request.OwnerUserID, boolToInt(request.Shareable))
 		return err
 	})
 	if err != nil {
@@ -2844,8 +2884,9 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 		return "", "", err
 	}
 	err = s.inTx(ctx, func(tx querier) error {
-		var oldID, role, scope string
-		err := tx.QueryRowContext(ctx, `SELECT id,role,scope FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope)
+		var oldID, role, scope, owner string
+		var shareable bool
+		err := tx.QueryRowContext(ctx, `SELECT id,role,scope,owner_user_id,(shareable<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope, &owner, &shareable)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -2862,7 +2903,7 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 		if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE name=?`, name); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope) VALUES(?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope)
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope, owner, boolToInt(shareable))
 		return err
 	})
 	if err != nil {
@@ -2873,18 +2914,20 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 
 // TokenInfo describes a token without revealing it.
 type TokenInfo struct {
-	Name       string
-	Role       string
-	Scope      string
-	Prefix     string
-	CreatedAt  time.Time
-	LastUsedAt *time.Time
-	RevokedAt  *time.Time
+	Name        string
+	Role        string
+	Scope       string
+	OwnerUserID string
+	Shareable   bool
+	Prefix      string
+	CreatedAt   time.Time
+	LastUsedAt  *time.Time
+	RevokedAt   *time.Time
 }
 
 // ListTokens returns every token, oldest first.
 func (s *Store) ListTokens(ctx context.Context) ([]TokenInfo, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT name,role,scope,prefix,created_at,last_used_at,revoked_at FROM tokens ORDER BY created_at,id`)
+	rows, err := s.q().QueryContext(ctx, `SELECT name,role,scope,owner_user_id,(shareable<>0),prefix,created_at,last_used_at,revoked_at FROM tokens ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -2894,7 +2937,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]TokenInfo, error) {
 		var info TokenInfo
 		var created string
 		var used, revoked sql.NullString
-		if err := rows.Scan(&info.Name, &info.Role, &info.Scope, &info.Prefix, &created, &used, &revoked); err != nil {
+		if err := rows.Scan(&info.Name, &info.Role, &info.Scope, &info.OwnerUserID, &info.Shareable, &info.Prefix, &created, &used, &revoked); err != nil {
 			return nil, err
 		}
 		info.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
@@ -2960,6 +3003,9 @@ type TokenAuth struct {
 	Name  string
 	Role  string
 	Scope string
+	// OwnerUserID is the person the token belongs to; empty for none.
+	OwnerUserID string
+	Shareable   bool
 }
 
 // Authenticate returns the ID, name, role and scope of a valid token and
@@ -2971,7 +3017,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (TokenAuth, erro
 	cutoff := stamp(now.Add(-tokenUseInterval))
 	var auth TokenAuth
 	var stale bool
-	err := s.q().QueryRowContext(ctx, `SELECT id,name,role,scope,(last_used_at IS NULL OR last_used_at<?) FROM tokens WHERE token_hash=? AND revoked_at IS NULL`, cutoff, hash).Scan(&auth.ID, &auth.Name, &auth.Role, &auth.Scope, &stale)
+	err := s.q().QueryRowContext(ctx, `SELECT id,name,role,scope,owner_user_id,(shareable<>0),(last_used_at IS NULL OR last_used_at<?) FROM tokens WHERE token_hash=? AND revoked_at IS NULL`, cutoff, hash).Scan(&auth.ID, &auth.Name, &auth.Role, &auth.Scope, &auth.OwnerUserID, &auth.Shareable, &stale)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenAuth{}, ErrNotFound
 	}

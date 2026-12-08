@@ -545,6 +545,31 @@ func TestGitHubIssuesAssignmentsSecurityAndFiltering(t *testing.T) {
 	}
 }
 
+// A GitHub issue's job belongs to the Machinist user who added the label, so
+// it runs on their own runner. A labeler with no account leaves it ownerless.
+func TestGitHubIssueJobsBelongToWhoeverAddedTheLabel(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	p.poller.Rules.AllowedUsers = []string{"alice", "bob"}
+	alice, err := p.store.ResolveGitHubLogin(t.Context(), tickets.GitHubProfile{ID: "1", Login: "Alice"}, "github:alice", "")
+	if err != nil || alice.User.ID == "" {
+		t.Fatalf("make alice: %+v, %v", alice, err)
+	}
+	p.poll(t)
+
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 20, "Alice's issue", "Body", "machinist", "alice", p.now)
+	p.fake.addIssue("owner/repo", 21, "Bob's issue", "Body", "machinist", "bob", p.now.Add(time.Second))
+	p.poll(t)
+
+	owners := map[string]string{}
+	for _, job := range p.tickets(t) {
+		owners[job.Title] = job.OwnerUserID
+	}
+	if owners["Alice's issue"] != alice.User.ID || owners["Bob's issue"] != "" || len(owners) != 2 {
+		t.Fatalf("owners = %v, want alice's job to be %s and bob's no one's", owners, alice.User.ID)
+	}
+}
+
 func TestGitHubIssuesInProgressLabelAndLifecycle(t *testing.T) {
 	p := newGHPolling(t, "owner/repo")
 	p.tracker.InProgressLabel = "in-progress"

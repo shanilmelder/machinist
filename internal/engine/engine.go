@@ -445,12 +445,21 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // Every runner only claims jobs whose effective runs_on labels it advertises
 // (an empty runs_on matches any runner). A probed runner, one that said which
 // harnesses it has, also gets only jobs whose preset's agents it can run.
-func (e *Engine) Assign(ctx context.Context, runnerName string, harnesses, labels []string, probed bool) (*runner.RunRequest, error) {
+// A person's runner, named by owner, gets only the jobs tickets.MayClaim
+// allows it.
+func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool) (*runner.RunRequest, error) {
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
 	e.mu.RUnlock()
+	withRunners, err := e.Store.UsersWithRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
 	accept := func(ticket tickets.Ticket) bool {
+		if !tickets.MayClaim(owner, ticket.OwnerUserID, withRunners[ticket.OwnerUserID]) {
+			return false
+		}
 		cfg := current
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
 			cfg = pin.config

@@ -591,9 +591,9 @@ func TestPostgresMigrationV13AddsTheFactory(t *testing.T) {
 }
 
 func TestPostgresMigrationV14NamesBranchesByKind(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[13]
 	if last.version != 14 {
-		t.Fatalf("latest postgres migration = v%d, want v14", last.version)
+		t.Fatalf("postgres migration [13] = v%d, want v14", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -602,6 +602,24 @@ func TestPostgresMigrationV14NamesBranchesByKind(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v14 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV15GivesRunnersAndJobsOwners(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 15 {
+		t.Fatalf("latest postgres migration = v%d, want v15", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS shareable INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE automations ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v15 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

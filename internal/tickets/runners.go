@@ -20,7 +20,13 @@ type Runner struct {
 	Labels    []string `json:"labels"`
 	// Probed is true when the runner looked up its harnesses, so a list with
 	// no agent harness means it has none, not that it did not say.
-	Probed      bool        `json:"probed"`
+	Probed bool `json:"probed"`
+	// OwnerUserID and OwnerLogin name the person the runner belongs to; both
+	// are empty for a shared runner. Shareable is set when a person's runner
+	// also takes other people's jobs. See MayClaim.
+	OwnerUserID string      `json:"owner_user_id,omitempty"`
+	OwnerLogin  string      `json:"owner_login,omitempty"`
+	Shareable   bool        `json:"shareable,omitempty"`
 	Slots       int         `json:"slots"`
 	LastContact time.Time   `json:"last_contact"`
 	Jobs        []RunnerJob `json:"jobs"`
@@ -60,7 +66,13 @@ type Queue struct {
 type HarnessWait struct {
 	Harnesses []string `json:"harnesses,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
-	Waiting   int      `json:"waiting"`
+	// Owner is the GitHub login of a person whose runs wait for their own
+	// runner, none of which is online. Shared is set for runs that wait for
+	// a shared or shareable runner: runs no one started, or of people with no
+	// runner of their own.
+	Owner   string `json:"owner,omitempty"`
+	Shared  bool   `json:"shared,omitempty"`
+	Waiting int    `json:"waiting"`
 }
 
 // RecordRunner stores what a runner said about itself when it asked for work.
@@ -169,13 +181,15 @@ type QueuedSpec struct {
 	Harness string
 	Model   string
 	RunsOn  []string
+	// Owner is the user the runs belong to; empty for no one.
+	Owner   string
 	Waiting int
 }
 
 // QueuedSpecs counts the agent runs no runner has taken yet by preset and
 // ticket-level harness/model/runs_on overrides.
 func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,'')`, RunQueued, RunKindAgent)
+	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.owner_user_id,''),COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.owner_user_id,'')`, RunQueued, RunKindAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +198,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 	for rows.Next() {
 		var spec QueuedSpec
 		var runsOn string
-		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Waiting); err != nil {
+		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Owner, &spec.Waiting); err != nil {
 			return nil, err
 		}
 		spec.RunsOn = splitLabels(runsOn)
@@ -194,7 +208,12 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 }
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT name,kind,harnesses,COALESCE(labels,''),slots,last_contact,probed FROM runners ORDER BY name`)
+	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),r.slots,r.last_contact,r.probed,
+  COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(u.github_login,'')
+  FROM runners r
+  LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
+  LEFT JOIN users u ON u.id=k.owner_user_id
+  ORDER BY r.name`)
 	if err != nil {
 		return nil, err
 	}
@@ -204,11 +223,12 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		runner := Runner{Harnesses: []string{}, Labels: []string{}, Jobs: []RunnerJob{}}
 		var harnesses, labels string
 		var contact sql.NullString
-		var probed int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &runner.Slots, &contact, &probed); err != nil {
+		var probed, shareable int
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0
+		runner.Shareable = shareable != 0
 		if harnesses != "" {
 			runner.Harnesses = strings.Split(harnesses, ",")
 		}

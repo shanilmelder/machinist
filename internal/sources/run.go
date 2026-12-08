@@ -53,6 +53,9 @@ type RunRequest struct {
 	// Origin is where the request came from: tickets.OriginWeb for the web
 	// app, and tickets.OriginAPI otherwise. The caller sets it, not the body.
 	Origin string `json:"-"`
+	// OwnerUserID is the person the job belongs to, whose runner runs it. The
+	// caller sets it from who is signed in, not the body.
+	OwnerUserID string `json:"-"`
 }
 
 // Run returns the job for a request. A repeated key returns the first job, so
@@ -100,6 +103,7 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		model:      model,
 		runsOn:     runsOn,
 		by:         by,
+		owner:      request.OwnerUserID,
 	})
 }
 
@@ -130,6 +134,15 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 	if by == "" {
 		by = tickets.OriginTrigger
 	}
+	// A child job belongs to whoever its parent job belongs to.
+	owner := ""
+	if request.ParentTicketID != "" {
+		parent, err := i.Store.Ticket(ctx, request.ParentTicketID)
+		if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+			return tickets.Ticket{}, false, err
+		}
+		owner = parent.OwnerUserID
+	}
 	return i.start(ctx, start{
 		source:         tickets.OriginTrigger,
 		origin:         tickets.OriginTrigger,
@@ -142,6 +155,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 		parentTicketID: request.ParentTicketID,
 		mergeSHA:       request.MergeSHA,
 		by:             by,
+		owner:          owner,
 	})
 }
 
@@ -150,6 +164,8 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 // of the original issue or message, if there is one.
 type start struct {
 	source, origin, link, key, preset, project, repo, baseBranch, prompt, harness, model, by string
+	// owner is the user whose runner runs the job; empty for no one.
+	owner string
 	// kind is feature or bug; empty is a feature.
 	kind                     string
 	parentTicketID, mergeSHA string
@@ -226,6 +242,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		MergeSHA:       job.mergeSHA,
 		Kind:           job.kind,
 		CreatedBy:      job.by,
+		OwnerUserID:    job.owner,
 		SourceKey:      job.key,
 	})
 }

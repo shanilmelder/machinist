@@ -316,6 +316,9 @@ type Automation struct {
 	Vars       map[string]string
 	Prompt     string
 	Cron       *triggers.Cron
+	// OwnerUserID is the person whose runner runs the automation's scheduled
+	// jobs. Only automations made in the web app have one.
+	OwnerUserID string
 }
 
 type Factory struct {
