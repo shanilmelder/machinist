@@ -469,6 +469,21 @@ if there is one, then the agent's prompt. The job's prompt is the work. It runs 
 harness headless with every permission, prints its progress as it goes, and records the
 tokens and cost the harness reports. The step fails when the agent exits non-zero.
 
+To give an agent only part of the job, write its task to a file and run
+`machinist agent <name> --task-file <file>`. The agent works on that file instead of the
+job's prompt; a missing or empty file fails the step before any agent starts. A step can
+run several agents side by side this way, each on its own brief, and each one's tokens,
+cost and model are recorded:
+
+```sh
+machinist agent blind-hunter --task-file "$MACHINIST_DIR/briefs/blind.md" & blind=$!
+machinist agent edge-case-hunter --task-file "$MACHINIST_DIR/briefs/edge.md" & edge=$!
+failed=0
+wait "$blind" || failed=1   # a bare `wait` returns 0 even when an agent failed
+wait "$edge" || failed=1
+exit "$failed"
+```
+
 | Harness | Runs |
 | --- | --- |
 | `claude` | `claude --print --output-format stream-json` with the system prompt appended to Claude Code's own |

@@ -16,27 +16,34 @@ import (
 // newAgentCommand runs one of the factory's agents inside a step. A preset
 // step with agent: <name> runs it.
 func newAgentCommand(options *commandOptions) *cobra.Command {
-	return &cobra.Command{
+	var taskFile string
+	command := &cobra.Command{
 		Use:   "agent <name>",
 		Short: "Run one of the factory's agents inside a step",
 		Long: "Run the agent in $MACHINIST_DIR/agents/<name>.md on the job's prompt. Its system prompt is where it is working, " +
 			"then prompts/rules.md if there is one, then the agent file's prompt. MACHINIST_HARNESS and MACHINIST_MODEL, when set, " +
 			"override the harness and model from the agent file. Progress prints as readable lines, " +
-			"and the tokens and cost the agent reports are recorded. It exits with the agent's exit code.",
+			"and the tokens and cost the agent reports are recorded. It exits with the agent's exit code.\n\n" +
+			"With --task-file, the agent works on that file instead of the job's prompt, so a step can hand one agent " +
+			"only part of the job. Agents run side by side in one step each record their own usage.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			control := os.Getenv("MACHINIST_DIR")
 			if control == "" {
 				return errors.New("machinist agent runs inside a step, where MACHINIST_DIR is set")
 			}
-			system, task, agent, err := agentTurn(control, args[0])
+			task := filepath.Join(control, "prompt.md")
+			if taskFile != "" {
+				task = taskFile
+			}
+			system, prompt, agent, err := agentTurn(control, args[0], task)
 			if err != nil {
 				return err
 			}
-			argv, stdin := agent.Command(system, task)
+			argv, stdin := agent.Command(system, prompt)
 			usagePath := filepath.Join(control, harness.UsageFile)
-			harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
-			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath)
+			slot := harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
+			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, slot)
 			if err != nil {
 				return fmt.Errorf("agent %s: %w", agent.Name, err)
 			}
@@ -46,10 +53,13 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			return nil
 		},
 	}
+	command.Flags().StringVar(&taskFile, "task-file", "", "work on this file instead of the job's prompt ($MACHINIST_DIR/prompt.md)")
+	return command
 }
 
-// agentTurn reads the agent file and builds its system prompt and task.
-func agentTurn(control, name string) (system, task string, agent harness.Agent, err error) {
+// agentTurn reads the agent file and builds its system prompt, and reads its
+// task from taskPath: the job's prompt, or the file --task-file names.
+func agentTurn(control, name, taskPath string) (system, task string, agent harness.Agent, err error) {
 	body, err := os.ReadFile(filepath.Join(control, "agents", name+".md"))
 	if err != nil {
 		return "", "", harness.Agent{}, fmt.Errorf("agent %s is not in the factory's agents/: %w", name, err)
@@ -77,9 +87,16 @@ func agentTurn(control, name string) (system, task string, agent harness.Agent, 
 		parts = append(parts, strings.TrimSpace(string(rules)))
 	}
 	parts = append(parts, agent.Prompt)
-	prompt, err := os.ReadFile(filepath.Join(control, "prompt.md"))
-	if err != nil {
-		return "", "", harness.Agent{}, fmt.Errorf("read the job's prompt: %w", err)
+	prompt, err := os.ReadFile(taskPath)
+	if taskPath == filepath.Join(control, "prompt.md") {
+		if err != nil {
+			return "", "", harness.Agent{}, fmt.Errorf("read the job's prompt: %w", err)
+		}
+	} else if err != nil {
+		return "", "", harness.Agent{}, fmt.Errorf("read the task file: %w", err)
+	} else if strings.TrimSpace(string(prompt)) == "" {
+		// A brief another step forgot to write must not run an agent on nothing.
+		return "", "", harness.Agent{}, fmt.Errorf("the task file %s is empty", taskPath)
 	}
 	return strings.Join(parts, "\n\n"), string(prompt), agent, nil
 }
