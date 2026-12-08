@@ -92,12 +92,13 @@ jobs:
           test "$(bin/machinist version)" = "ci"
 
   # GitHub sometimes has no macos-15 runner to give: the job waits, is
-  # cancelled after 15 minutes, and never runs a step. Then the same checks
-  # run here, on macos-14. Keep the steps the same as the macos job's.
+  # cancelled after 15 minutes, and never runs a step; its result is then
+  # "abandoned" (or "cancelled"). Then the same checks run here, on
+  # macos-14. Keep the steps the same as the macos job's.
   macos-fallback:
     name: macOS checks (macos-14)
     needs: macos
-    if: always() && needs.macos.result == 'cancelled'
+    if: always() && (needs.macos.result == 'cancelled' || needs.macos.result == 'abandoned')
     runs-on: macos-14
     timeout-minutes: 20
     steps:
@@ -178,14 +179,19 @@ jobs:
             exit 0
           fi
 
-          # A macOS job that was cancelled without running a single step never
-          # got a runner: GitHub had none to give, which says nothing about the
-          # code. One that ran and was cancelled (a timeout, say) failed.
+          # A macOS job that ended "abandoned" or "cancelled" without running a
+          # single step never got a runner: GitHub had none to give, which says
+          # nothing about the code. One that ran and was cancelled (a timeout,
+          # say) failed.
           never_started() {
+            case "$2" in
+              abandoned | cancelled) ;;
+              *) return 1 ;;
+            esac
             steps=$(gh api "$RUN_JOBS" --jq "[.jobs[] | select(.name == \"$1\") | .steps[]?] | length")
             [ "$steps" = 0 ]
           }
-          if [ "$MACOS_RESULT" != cancelled ] || ! never_started "macOS checks"; then
+          if ! never_started "macOS checks" "$MACOS_RESULT"; then
             echo "macOS checks: $MACOS_RESULT"
             exit 1
           fi
@@ -193,7 +199,7 @@ jobs:
             echo "::warning title=macOS checks::GitHub had no macos-15 runner, so the macOS checks ran on macos-14."
             exit 0
           fi
-          if [ "$MACOS_FALLBACK_RESULT" = cancelled ] && never_started "macOS checks (macos-14)"; then
+          if never_started "macOS checks (macos-14)" "$MACOS_FALLBACK_RESULT"; then
             echo "::warning title=macOS checks skipped::GitHub had no macOS runner at all, so the macOS checks did not run. Linux ran the same tests."
             exit 0
           fi
