@@ -460,3 +460,51 @@ test("A project with no jobs points members at the New job form above, and viewe
   assert.equal(document.querySelector(".project-jobs .jobs-empty").textContent, "No jobs in this project yet.");
   assert.equal(document.querySelector(".project-jobs a"), null, "jobs have no page of their own to link to");
 });
+
+test("Hide scheduled leaves out scheduled jobs, asks the server to, and is remembered", { timeout: 30000 }, async context => {
+  const { dom, cleanup } = setupDOM("list");
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  const { createRoot } = await import("react-dom/client");
+  let root = createRoot(document.getElementById("root"));
+  context.after(async () => {
+    await act(async () => root.unmount());
+    await server.close();
+    cleanup();
+  });
+
+  const tickets = [
+    { ...makeTicket(1, { source: "schedule" }), title: "Nightly sweep" },
+    { ...makeTicket(2, { source: "web" }), title: "Fix the login form" },
+  ];
+  const titles = () => [...document.querySelectorAll("table.jobs .job-title")].map(cell => cell.textContent);
+  const checkbox = () => document.querySelector(".filter-check input");
+  const sourceOptions = () => [...document.querySelectorAll(".source-filter option")].map(option => option.value);
+
+  const { JobsPage } = await server.ssrLoadModule("/src/jobs-page.jsx");
+  await act(async () => root.render(React.createElement(JobsPage, { tickets, runners: [], loaded: true })));
+  assert.deepEqual(titles(), ["Nightly sweep", "Fix the login form"]);
+  assert.equal(checkbox().checked, false);
+  assert.ok(sourceOptions().includes("schedule"));
+
+  await act(async () => checkbox().click());
+  assert.deepEqual(titles(), ["Fix the login form"]);
+  assert.equal(dom.window.localStorage.getItem("machinist-jobs-hide-scheduled"), "true");
+  assert.ok(!sourceOptions().includes("schedule"), "the Schedule source is not offered while it is hidden");
+
+  // A fresh page starts with the saved choice and asks the server to leave scheduled jobs out.
+  await act(async () => root.unmount());
+  root = createRoot(document.getElementById("root"));
+  const paths = [];
+  globalThis.fetch = async path => {
+    paths.push(String(path));
+    return { ok: true, status: 200, json: async () => ({ tickets: [tickets[1]], total: 1, offset: 0, has_more: false, counts: {}, sources: ["schedule", "web"] }) };
+  };
+  await act(async () => root.render(React.createElement(JobsPage, { runners: [], onSignedOut() {} })));
+  await eventually(() => assert.deepEqual(titles(), ["Fix the login form"]));
+  assert.equal(checkbox().checked, true);
+  assert.match(paths[0], /exclude_source=schedule/);
+
+  await act(async () => checkbox().click());
+  assert.equal(dom.window.localStorage.getItem("machinist-jobs-hide-scheduled"), "false");
+  await eventually(() => assert.ok(paths.some(path => !path.includes("exclude_source"))));
+});

@@ -149,6 +149,7 @@ test("filtering by source shows only that source's jobs", () => {
   assert.deepEqual(filterJobs(tickets, { source: "linear" }).map(job => job.id), ["a", "c"]);
   assert.deepEqual(filterJobs(tickets, {}).map(job => job.id), ["a", "b", "c"]);
   assert.deepEqual(filterJobs(tickets, { source: "jira" }), []);
+  assert.deepEqual(filterJobs(tickets, { exclude: ["linear"] }).map(job => job.id), ["b"]);
 });
 
 test("quick filters pick jobs by state, and count within the source", () => {
@@ -171,6 +172,7 @@ test("quick filters pick jobs by state, and count within the source", () => {
   assert.deepEqual(filterJobs(tickets, { source: "linear", quick: "done" }, running).map(job => job.id), ["review"]);
   assert.deepEqual(quickCounts(tickets, "", running), { running: 1, done: 2, failed: 1, needs_person: 2, cancelled: 1 });
   assert.deepEqual(quickCounts(tickets, "linear", running), { running: 1, done: 1, failed: 0, needs_person: 2, cancelled: 0 });
+  assert.deepEqual(quickCounts(tickets, "", running, ["linear"]), quickCounts(tickets.filter(job => job.source !== "linear"), "", running));
 });
 
 test("a job's pull request chip has its number, state and GitHub link", () => {
@@ -219,6 +221,7 @@ test("ticketsPath builds board and paginated list queries with filters", () => {
   assert.equal(ticketsPath({ view: "list", page: 1, pageSize: 25, source: "api", quick: "done" }), "/api/v1/tickets?source=api&state=done%2Cpr_ready&limit=25&offset=25");
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "running" }), `/api/v1/tickets?state=running&limit=${listPageSize}&offset=0`);
+  assert.equal(ticketsPath({ view: "board", exclude: ["schedule"] }), "/api/v1/tickets?exclude_source=schedule&view=board&done_limit=20");
 });
 
 test("paginationOf computes page bounds and navigation flags beyond 200 jobs", () => {

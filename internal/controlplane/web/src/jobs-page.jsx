@@ -18,12 +18,20 @@ import { Source } from "./source-mark.jsx";
 import { createStatusLoader } from "./status-loader.js";
 
 const viewKey = "machinist-jobs-view";
+const hideScheduledKey = "machinist-jobs-hide-scheduled";
+const scheduleSource = "schedule";
 const pollMillis = 2000;
 
 function savedView() {
   try {
     return localStorage.getItem(viewKey) === "list" ? "list" : "board";
   } catch { return "board"; }
+}
+
+function savedHideScheduled() {
+  try {
+    return localStorage.getItem(hideScheduledKey) === "true";
+  } catch { return false; }
 }
 
 function JobRow({ ticket, running }) {
@@ -134,8 +142,8 @@ function JobBoard({ tickets, running, progress, doneTotal, onViewList }) {
 
 // JobFilters are the quick filters by state and the filter by source. Each
 // quick filter counts the jobs it would show.
-function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
-  const options = orderSources(source ? [...sources, source] : sources);
+function JobFilters({ counts, sources, source, quick, hideScheduled, onSource, onQuick, onHideScheduled }) {
+  const options = orderSources(source ? [...sources, source] : sources).filter(name => !hideScheduled || name !== scheduleSource);
   return <div className="job-filters">
     <div className="quick-filters" role="group" aria-label="Show jobs that are">
       <button type="button" className="filter-chip" aria-pressed={!quick} onClick={() => onQuick("")}>All</button>
@@ -143,10 +151,13 @@ function JobFilters({ counts, sources, source, quick, onSource, onQuick }) {
         {label}<span className="filter-chip-count">{counts[key] ?? 0}</span>
       </button>)}
     </div>
-    <Select className="source-filter" value={source} onChange={onSource} aria-label="Source">
-      <option value="">All sources</option>
-      {options.map(name => <option key={name} value={name}>{sourceLabel(name)}</option>)}
-    </Select>
+    <div className="job-filters-side">
+      <label className="filter-check"><input type="checkbox" checked={hideScheduled} onChange={event => onHideScheduled(event.target.checked)} />Hide scheduled</label>
+      <Select className="source-filter" value={source} onChange={onSource} aria-label="Source">
+        <option value="">All sources</option>
+        {options.map(name => <option key={name} value={name}>{sourceLabel(name)}</option>)}
+      </Select>
+    </div>
   </div>;
 }
 
@@ -232,6 +243,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const [view, setView] = useState(savedView);
   const [source, setSource] = useState("");
   const [quick, setQuick] = useState("");
+  const [hideScheduled, setHideScheduled] = useState(savedHideScheduled);
   const [page, setPage] = useState(0);
   const [fetched, setFetched] = useState({ queryKey: "", view: null, tickets: [], total: 0, offset: 0, hasMore: false, doneTotal: null, counts: null, sources: null });
   const [fetchedLoaded, setFetchedLoaded] = useState(false);
@@ -244,7 +256,8 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   const fetchedLoadedRef = useRef(false);
   const viewCacheRef = useRef(new Map());
 
-  const queryKey = `${project}|${view}|${source}|${quick}|${page}|${pageSize}`;
+  const exclude = hideScheduled ? [scheduleSource] : [];
+  const queryKey = `${project}|${view}|${source}|${hideScheduled}|${quick}|${page}|${pageSize}`;
 
   const retryFetch = useCallback(async () => {
     if (!loaderRef.current) return;
@@ -261,7 +274,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     let stopped = false;
     let timer;
     let initialDone = false;
-    const path = ticketsPath({ view, project, source, quick, page, pageSize, doneLimit: boardDoneLimit });
+    const path = ticketsPath({ view, project, source, exclude: hideScheduled ? [scheduleSource] : [], quick, page, pageSize, doneLimit: boardDoneLimit });
     const cached = viewCacheRef.current.get(queryKey);
     if (cached) setFetched(cached);
     if (fetchedLoadedRef.current) setRefreshing(true);
@@ -311,7 +324,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     };
     load();
     return () => { stopped = true; loaderRef.current = null; loader.cancel(); window.clearTimeout(timer); };
-  }, [controlled, queryKey, view, project, source, quick, page, pageSize]);
+  }, [controlled, queryKey, view, project, source, hideScheduled, quick, page, pageSize]);
 
   const progress = runningJobs(runners);
   const running = new Set(progress.keys());
@@ -331,6 +344,13 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
   function changeQuick(next) {
     setQuick(next);
     setPage(0);
+  }
+
+  function changeHideScheduled(next) {
+    setHideScheduled(next);
+    if (next && source === scheduleSource) setSource("");
+    setPage(0);
+    try { localStorage.setItem(hideScheduledKey, String(next)); } catch { /* The choice lasts for this visit. */ }
   }
 
   function goToPage(next) {
@@ -356,9 +376,9 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
 
   if (controlled) {
     const all = tickets;
-    counts = quickCounts(all, source, running);
+    counts = quickCounts(all, source, running, exclude);
     sources = sourcesOf(all);
-    const shown = filterJobs(all, { source, quick }, running);
+    const shown = filterJobs(all, { source, exclude, quick }, running);
     boardTickets = shown;
     boardDoneTotal = undefined;
     const ordered = newestFirst(shown);
@@ -371,7 +391,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     hasAnyJobs = all.length > 0;
   } else {
     const activeList = activeFetched.tickets;
-    counts = activeFetched.counts || quickCounts(activeList, source, running);
+    counts = activeFetched.counts || quickCounts(activeList, source, running, exclude);
     sources = activeFetched.sources || sourcesOf(activeList);
     boardTickets = activeList;
     boardDoneTotal = activeFetched.view === "board" ? activeFetched.doneTotal : undefined;
@@ -387,7 +407,7 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     const totalFromCounts = activeFetched.counts
       ? Object.values(activeFetched.counts).reduce((sum, n) => sum + (n || 0), 0)
       : 0;
-    hasAnyJobs = Boolean(source || quick) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
+    hasAnyJobs = Boolean(source || quick || hideScheduled) || activeFetched.total > 0 || activeList.length > 0 || totalFromCounts > 0 || sources.length > 0;
   }
 
   const canRun = role !== "viewer";
@@ -410,9 +430,9 @@ export function JobsPage({ tickets, runners = [], loaded, error, role = "admin",
     {pageError && <ErrorBanner message={pageError} onRetry={controlled ? onRetry : retryFetch} retrying={retrying} />}
     {coldLoading && <JobsSkeleton view={view} />}
     {isLoaded && !hasAnyJobs && !pageError && <JobsEmpty canRun={canRun} />}
-    {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} onSource={changeSource} onQuick={changeQuick} />}
+    {hasAnyJobs && <JobFilters counts={counts} sources={sources} source={source} quick={quick} hideScheduled={hideScheduled} onSource={changeSource} onQuick={changeQuick} onHideScheduled={changeHideScheduled} />}
     {isLoaded && <div className="page-updating" data-refreshing={showRefreshing || undefined}>
-      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); }}>Show all jobs</button></p>}
+      {hasAnyJobs && shownCount === 0 && <p className="empty">No jobs match these filters. <button type="button" className="link-button" onClick={() => { changeSource(""); changeQuick(""); if (hideScheduled) changeHideScheduled(false); }}>Show all jobs</button></p>}
       {shownCount > 0 && (view === "board"
         ? <JobBoard tickets={boardTickets} running={running} progress={progress} doneTotal={boardDoneTotal} onViewList={() => choose("list")} />
         : <JobList jobs={listJobs} running={running} pagination={pagination} onPrev={() => goToPage(page - 1)} onNext={() => goToPage(page + 1)} />)}

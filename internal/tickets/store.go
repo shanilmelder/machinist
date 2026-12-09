@@ -1344,6 +1344,8 @@ type TicketFilter struct {
 	ProjectID string
 	// Source is where the jobs came from, such as web or linear.
 	Source string
+	// ExcludeSources leaves out the jobs from these sources, such as schedule.
+	ExcludeSources []string
 	// Sort orders results: "" or "created" puts newest created first;
 	// "updated" puts most recently updated first.
 	Sort string
@@ -1415,10 +1417,29 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		clauses = append(clauses, "origin=?")
 		args = append(args, filter.Source)
 	}
+	if clause, excluded := excludeSourcesClause(filter.ExcludeSources); clause != "" {
+		clauses = append(clauses, clause)
+		args = append(args, excluded...)
+	}
 	if len(clauses) == 0 {
 		return "1=1", args
 	}
 	return strings.Join(clauses, " AND "), args
+}
+
+// excludeSourcesClause is the condition that leaves out jobs from sources,
+// with its arguments, or nothing when there are none to leave out.
+func excludeSourcesClause(sources []string) (string, []any) {
+	args := []any{}
+	for _, source := range sources {
+		if source = strings.TrimSpace(source); source != "" {
+			args = append(args, source)
+		}
+	}
+	if len(args) == 0 {
+		return "", nil
+	}
+	return "origin NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")", args
 }
 
 func scanTickets(rows *sql.Rows) ([]Ticket, error) {
@@ -1436,8 +1457,13 @@ func scanTickets(rows *sql.Rows) ([]Ticket, error) {
 func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketCounts, []string, error) {
 	var counts TicketCounts
 	repo, project, source := filter.Repo, filter.ProjectID, filter.Source
-	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets
-  WHERE (?='' OR repo=?) AND (?='' OR project_id=?) AND (?='' OR origin=?) GROUP BY 1,2`, repo, repo, project, project, source, source)
+	where := `(?='' OR repo=?) AND (?='' OR project_id=?) AND (?='' OR origin=?)`
+	args := []any{repo, repo, project, project, source, source}
+	if clause, excluded := excludeSourcesClause(filter.ExcludeSources); clause != "" {
+		where += " AND " + clause
+		args = append(args, excluded...)
+	}
+	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets WHERE `+where+` GROUP BY 1,2`, args...)
 	if err != nil {
 		return counts, nil, err
 	}

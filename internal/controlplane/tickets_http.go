@@ -75,6 +75,9 @@ func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 		ProjectID: query.Get("project"),
 		Source:    query.Get("source"),
 	}
+	if raw := strings.TrimSpace(query.Get("exclude_source")); raw != "" {
+		filter.ExcludeSources = strings.Split(raw, ",")
+	}
 	if rawState := strings.TrimSpace(query.Get("state")); rawState != "" {
 		for _, part := range strings.Split(rawState, ",") {
 			if state := strings.TrimSpace(part); state != "" {

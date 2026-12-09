@@ -205,6 +205,10 @@ a.source:hover span { text-decoration: underline; }
 .filter-chip[aria-pressed="true"] { background: color-mix(in srgb, var(--primary) 16%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 50%, var(--border)); color: var(--foreground); }
 .filter-chip-count { min-width: 17px; border-radius: 999px; background: var(--muted); padding: 0 5px; color: var(--faint); font-size: 11px; line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
 .filter-chip[aria-pressed="true"] .filter-chip-count { background: color-mix(in srgb, var(--primary) 28%, var(--surface)); color: var(--foreground); }
+.job-filters-side { display: flex; align-items: center; gap: 14px; }
+.filter-check { display: inline-flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.filter-check:hover { color: var(--foreground); }
+.filter-check input { width: 14px; height: 14px; accent-color: var(--primary); cursor: pointer; }
 .source-filter { width: 172px; }
 .source-filter .field-control { min-height: 30px; padding-block: 4px; font-size: 12.5px; }
 .link-button { color: var(--info); text-decoration: underline; }
@@ -607,7 +611,8 @@ a.source:hover span { text-decoration: underline; }
   .runner-jobs li { flex-wrap: wrap; gap: 4px 12px; }
   .runner-jobs a { flex-basis: 100%; }
   .jobs .job-detail, .jobs thead { display: none; }
-  .source-filter { width: 100%; }
+  .job-filters-side { width: 100%; }
+  .source-filter { flex: 1; width: auto; }
 }
 @media (max-width: 767px) {
   .jobs .job-pr, .jobs .job-risk { display: none; }
