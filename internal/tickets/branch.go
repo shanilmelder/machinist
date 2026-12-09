@@ -50,8 +50,11 @@ func KindFromLabels(labels []string) string {
 
 // BranchFor names the branch a new job works on: feature/<title>-<id> or
 // bug-fix/<title>-<id>, where <id> is the start of the job's ID, so two jobs
-// with the same title never share a branch.
-func BranchFor(kind, title, id string) string {
+// with the same title never share a branch. A job from a tracker issue puts
+// the issue's ID in front, as in feature/eng-42-<title>-<id> for Linear's
+// ENG-42 or feature/123-<title>-<id> for GitHub issue 123, so the branch and
+// its pull request lead back to the issue.
+func BranchFor(kind, title, id, issueRef string) string {
 	prefix := "feature/"
 	if kind == KindBug {
 		prefix = "bug-fix/"
@@ -60,11 +63,13 @@ func BranchFor(kind, title, id string) string {
 	if len(short) > 6 {
 		short = short[:6]
 	}
-	slug := branchSlug(title)
-	if slug == "" {
-		return prefix + short
+	parts := make([]string, 0, 3)
+	for _, part := range []string{branchSlug(issueRef), branchSlug(title), short} {
+		if part != "" {
+			parts = append(parts, part)
+		}
 	}
-	return prefix + slug + "-" + short
+	return prefix + strings.Join(parts, "-")
 }
 
 // branchSlug is a title in lower case letters, digits and single dashes, cut

@@ -564,6 +564,10 @@ func TestGitHubIssueJobsBelongToWhoeverAddedTheLabel(t *testing.T) {
 	owners := map[string]string{}
 	for _, job := range p.tickets(t) {
 		owners[job.Title] = job.OwnerUserID
+		// The branch leads with the issue's number.
+		if job.Title == "Alice's issue" && !strings.HasPrefix(job.Branch(), "feature/20-alice-s-issue-") {
+			t.Fatalf("branch = %q, want feature/20-alice-s-issue-…", job.Branch())
+		}
 	}
 	if owners["Alice's issue"] != alice.User.ID || owners["Bob's issue"] != "" || len(owners) != 2 {
 		t.Fatalf("owners = %v, want alice's job to be %s and bob's no one's", owners, alice.User.ID)

@@ -33,8 +33,11 @@ type Assignment struct {
 	// Issue is the tracker's ID for the issue, used to comment on it.
 	Issue      string
 	Identifier string
-	Title      string
-	Body       string
+	// Ref is the issue's ID as people in the tracker know it, such as ENG-42
+	// or 123. It leads the job's branch name.
+	Ref   string
+	Title string
+	Body  string
 	// URL links to the issue in the tracker. The job page links back to it.
 	URL  string
 	Team string
@@ -560,6 +563,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		repo:         repository,
 		prompt:       trackerPrompt(assignment),
 		kind:         tickets.KindFromLabels(assignment.Labels),
+		issueRef:     assignment.Ref,
 		preResolved:  true,
 		resolvedVars: resolvedVars,
 		owner:        p.owner(ctx, assignment),

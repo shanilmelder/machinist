@@ -75,7 +75,7 @@ func reload(t *testing.T, store *Store, id string) Ticket {
 func TestCreateTicketHasIDBranchAndFirstEntry(t *testing.T) {
 	store := openStore(t)
 	ticket := createTicket(t, store, "api:1")
-	if len(ticket.ID) != 18 || !strings.HasPrefix(ticket.ID, "t_") || ticket.State != StateWorking || ticket.Kind != KindFeature || ticket.Branch() != BranchFor(KindFeature, ticket.Title, ticket.ID) {
+	if len(ticket.ID) != 18 || !strings.HasPrefix(ticket.ID, "t_") || ticket.State != StateWorking || ticket.Kind != KindFeature || ticket.Branch() != BranchFor(KindFeature, ticket.Title, ticket.ID, "") {
 		t.Fatalf("ticket = %+v", ticket)
 	}
 	entries, err := store.Entries(t.Context(), ticket.ID)
@@ -875,6 +875,34 @@ func TestListTicketsPageFiltersStatesCountsAndSources(t *testing.T) {
 	wantLinearCounts := TicketCounts{Queued: 1, Running: 1, Done: 1, NeedsPerson: 1}
 	if linearPage.Total != 3 || linearPage.Counts != wantLinearCounts || len(linearPage.Sources) != 3 {
 		t.Fatalf("linearPage = total=%d counts=%+v sources=%v", linearPage.Total, linearPage.Counts, linearPage.Sources)
+	}
+
+	// Leaving out sources drops their jobs from the page and the counts, while
+	// sources still lists them so the filter can bring them back.
+	withoutLinear, err := store.ListTicketsPage(t.Context(), TicketFilter{ExcludeSources: []string{"linear", " "}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWithoutLinear := TicketCounts{Done: 1, Failed: 1, Cancelled: 1}
+	if withoutLinear.Total != 3 || withoutLinear.Counts != wantWithoutLinear || len(withoutLinear.Sources) != 3 {
+		t.Fatalf("withoutLinear = total=%d counts=%+v sources=%v", withoutLinear.Total, withoutLinear.Counts, withoutLinear.Sources)
+	}
+	for _, ticket := range withoutLinear.Tickets {
+		if ticket.Origin == "linear" {
+			t.Fatalf("withoutLinear kept %s from linear", ticket.ID)
+		}
+	}
+	boardWithoutLinear, err := store.ListBoardTickets(t.Context(), TicketFilter{ExcludeSources: []string{"linear"}}, DefaultBoardDoneLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if boardWithoutLinear.Counts != wantWithoutLinear {
+		t.Fatalf("board counts = %+v, want %+v", boardWithoutLinear.Counts, wantWithoutLinear)
+	}
+	for _, ticket := range boardWithoutLinear.Tickets {
+		if ticket.Origin == "linear" {
+			t.Fatalf("board kept %s from linear", ticket.ID)
+		}
 	}
 }
 

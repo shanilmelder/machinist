@@ -224,10 +224,11 @@ const quickFilterStates = {
 
 // ticketsPath builds the /api/v1/tickets query for either the capped Board
 // view or a paginated List page.
-export function ticketsPath({ view = "board", project = "", source = "", quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
+export function ticketsPath({ view = "board", project = "", source = "", exclude = [], quick = "", page = 0, pageSize = listPageSize, doneLimit = boardDoneLimit } = {}) {
   const params = new URLSearchParams();
   if (project) params.set("project", project);
   if (source) params.set("source", source);
+  if (exclude.length) params.set("exclude_source", exclude.join(","));
   if (quick && quickFilterStates[quick]) params.set("state", quickFilterStates[quick]);
   if (view === "board") {
     params.set("view", "board");
@@ -260,16 +261,17 @@ export function matchesQuick(ticket, running, quick) {
   return jobState(ticket, running) === quick;
 }
 
-// filterJobs keeps the jobs from one source, in one quick filter. Either may be
-// empty, which keeps every job.
-export function filterJobs(tickets = [], { source = "", quick = "" } = {}, running = new Set()) {
-  return tickets.filter(ticket => (!source || ticket.source === source) && matchesQuick(ticket, running.has(ticket.id), quick));
+// filterJobs keeps the jobs from one source, in one quick filter, leaving out
+// the sources in exclude. Each may be empty, which keeps every job.
+export function filterJobs(tickets = [], { source = "", exclude = [], quick = "" } = {}, running = new Set()) {
+  return tickets.filter(ticket => (!source || ticket.source === source) && !exclude.includes(ticket.source) && matchesQuick(ticket, running.has(ticket.id), quick));
 }
 
-// quickCounts counts the jobs in each quick filter, within a source.
-export function quickCounts(tickets = [], source = "", running = new Set()) {
+// quickCounts counts the jobs in each quick filter, within a source and
+// leaving out the sources in exclude.
+export function quickCounts(tickets = [], source = "", running = new Set(), exclude = []) {
   const counts = Object.fromEntries(quickFilters.map(({ key }) => [key, 0]));
-  for (const ticket of filterJobs(tickets, { source }, running)) {
+  for (const ticket of filterJobs(tickets, { source, exclude }, running)) {
     for (const { key } of quickFilters) if (matchesQuick(ticket, running.has(ticket.id), key)) counts[key]++;
   }
   return counts;

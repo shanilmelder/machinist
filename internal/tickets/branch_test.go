@@ -7,15 +7,18 @@ import (
 )
 
 func TestBranchNamesSayWhatTheJobIs(t *testing.T) {
-	for _, tc := range []struct{ kind, title, want string }{
-		{KindFeature, "Add dark mode", "feature/add-dark-mode-7769e8"},
-		{KindBug, "Login crashes on Safari!", "bug-fix/login-crashes-on-safari-7769e8"},
-		{KindFeature, "  ---  ", "feature/7769e8"},
-		{KindFeature, "Café: über-fast — résumé parsing…", "feature/caf-ber-fast-r-sum-parsing-7769e8"},
-		{KindFeature, strings.Repeat("word ", 30), "feature/" + strings.TrimSuffix(strings.Repeat("word-", 9), "-") + "-7769e8"},
+	for _, tc := range []struct{ kind, title, ref, want string }{
+		{KindFeature, "Add dark mode", "", "feature/add-dark-mode-7769e8"},
+		{KindBug, "Login crashes on Safari!", "", "bug-fix/login-crashes-on-safari-7769e8"},
+		{KindFeature, "  ---  ", "", "feature/7769e8"},
+		{KindFeature, "Café: über-fast — résumé parsing…", "", "feature/caf-ber-fast-r-sum-parsing-7769e8"},
+		{KindFeature, strings.Repeat("word ", 30), "", "feature/" + strings.TrimSuffix(strings.Repeat("word-", 9), "-") + "-7769e8"},
+		{KindFeature, "Add dark mode", "ENG-42", "feature/eng-42-add-dark-mode-7769e8"},
+		{KindBug, "Login crashes on Safari!", "123", "bug-fix/123-login-crashes-on-safari-7769e8"},
+		{KindFeature, "  ---  ", "ENG-42", "feature/eng-42-7769e8"},
 	} {
-		if got := BranchFor(tc.kind, tc.title, "t_7769e8396643c061"); got != tc.want {
-			t.Errorf("BranchFor(%q, %q) = %q, want %q", tc.kind, tc.title, got, tc.want)
+		if got := BranchFor(tc.kind, tc.title, "t_7769e8396643c061", tc.ref); got != tc.want {
+			t.Errorf("BranchFor(%q, %q, %q) = %q, want %q", tc.kind, tc.title, tc.ref, got, tc.want)
 		}
 	}
 }
