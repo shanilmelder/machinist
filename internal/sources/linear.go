@@ -160,6 +160,7 @@ func (l *Linear) assignment(issue linearIssue) Assignment {
 		Key:        "linear:" + issue.ID,
 		Issue:      issue.ID,
 		Identifier: issue.Identifier,
+		Ref:        issue.Identifier,
 		Title:      issue.Title,
 		Body:       issue.Description,
 		URL:        issue.URL,

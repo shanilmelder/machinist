@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -217,6 +218,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			return tickets.Ticket{}, false, invalid("%d is a pull request, not an issue", request.IssueNumber)
 		}
 		ticket.IssueNumber, ticket.Title = request.IssueNumber, issue.Title
+		ticket.IssueRef = strconv.Itoa(request.IssueNumber)
 		ticket.SourceURL = tickets.GitHubIssueURL(repository, request.IssueNumber)
 		ticket.Body = issueText(issue, by, "Work on this issue.")
 	}

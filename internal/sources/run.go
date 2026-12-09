@@ -167,7 +167,9 @@ type start struct {
 	// owner is the user whose runner runs the job; empty for no one.
 	owner string
 	// kind is feature or bug; empty is a feature.
-	kind                     string
+	kind string
+	// issueRef is the tracker's ID for the issue the job came from, if any.
+	issueRef                 string
 	parentTicketID, mergeSHA string
 	vars                     map[string]string
 	runsOn                   []string
@@ -241,6 +243,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		ParentTicketID: job.parentTicketID,
 		MergeSHA:       job.mergeSHA,
 		Kind:           job.kind,
+		IssueRef:       job.issueRef,
 		CreatedBy:      job.by,
 		OwnerUserID:    job.owner,
 		SourceKey:      job.key,

@@ -75,7 +75,7 @@ func reload(t *testing.T, store *Store, id string) Ticket {
 func TestCreateTicketHasIDBranchAndFirstEntry(t *testing.T) {
 	store := openStore(t)
 	ticket := createTicket(t, store, "api:1")
-	if len(ticket.ID) != 18 || !strings.HasPrefix(ticket.ID, "t_") || ticket.State != StateWorking || ticket.Kind != KindFeature || ticket.Branch() != BranchFor(KindFeature, ticket.Title, ticket.ID) {
+	if len(ticket.ID) != 18 || !strings.HasPrefix(ticket.ID, "t_") || ticket.State != StateWorking || ticket.Kind != KindFeature || ticket.Branch() != BranchFor(KindFeature, ticket.Title, ticket.ID, "") {
 		t.Fatalf("ticket = %+v", ticket)
 	}
 	entries, err := store.Entries(t.Context(), ticket.ID)

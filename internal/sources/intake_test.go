@@ -60,6 +60,9 @@ func TestAssignFromIssueReadsIt(t *testing.T) {
 	if ticket.Origin != tickets.OriginAPI || ticket.SourceURL != "https://github.com/owner/repo/issues/5" {
 		t.Fatalf("source = %q, link = %q", ticket.Origin, ticket.SourceURL)
 	}
+	if want := "feature/5-broken-login-" + ticket.ID[2:8]; ticket.Branch() != want {
+		t.Fatalf("branch = %q, want %q", ticket.Branch(), want)
+	}
 	entries, _ := intake.Store.Entries(t.Context(), ticket.ID)
 	if !strings.Contains(entries[0].Body, "Login fails on Safari") || entries[1].Kind != tickets.EntryMessage {
 		t.Fatalf("entries = %+v", entries)

@@ -1447,12 +1447,13 @@ func TestLinearPipelineLabelRouting(t *testing.T) {
 	if got := byTitle["Fix plain"].Agent; got != "default" {
 		t.Fatalf("plain pipeline = %q, want default", got)
 	}
-	// A bug label makes a bug fix on a bug-fix/ branch; anything else is a feature.
-	if tk := byTitle["Fix plain"]; tk.Kind != tickets.KindBug || !strings.HasPrefix(tk.Branch(), "bug-fix/fix-plain-") {
-		t.Fatalf("plain kind = %q, branch = %q, want a bug on bug-fix/fix-plain-", tk.Kind, tk.Branch())
+	// A bug label makes a bug fix on a bug-fix/ branch; anything else is a
+	// feature. The branch leads with the issue's Linear identifier.
+	if tk := byTitle["Fix plain"]; tk.Kind != tickets.KindBug || !strings.HasPrefix(tk.Branch(), "bug-fix/eng-plain-fix-plain-") {
+		t.Fatalf("plain kind = %q, branch = %q, want a bug on bug-fix/eng-plain-fix-plain-", tk.Kind, tk.Branch())
 	}
-	if tk := byTitle["Fix spec"]; tk.Kind != tickets.KindFeature || !strings.HasPrefix(tk.Branch(), "feature/fix-spec-") {
-		t.Fatalf("spec kind = %q, branch = %q, want a feature on feature/fix-spec-", tk.Kind, tk.Branch())
+	if tk := byTitle["Fix spec"]; tk.Kind != tickets.KindFeature || !strings.HasPrefix(tk.Branch(), "feature/eng-spec-fix-spec-") {
+		t.Fatalf("spec kind = %q, branch = %q, want a feature on feature/eng-spec-fix-spec-", tk.Kind, tk.Branch())
 	}
 	if tk := byTitle["Fix spec"]; tk.Agent != "spec-and-build" || tk.Vars["region"] != "us-east-1" {
 		t.Fatalf("spec ticket = %+v, want agent=spec-and-build vars[region]=us-east-1", tk)

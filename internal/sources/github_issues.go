@@ -187,6 +187,7 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 					Key:        "github:" + issueRef,
 					Issue:      issueRef,
 					Identifier: issueRef,
+					Ref:        strconv.Itoa(item.Number),
 					Title:      item.Title,
 					Body:       item.Body,
 					URL:        issueURL,

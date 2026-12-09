@@ -431,7 +431,10 @@ type NewTicket struct {
 	// ProjectID is the project the job belongs to. Intake always sets it.
 	ProjectID string
 	// Kind is feature or bug; empty is a feature. It names the job's branch.
-	Kind      string
+	Kind string
+	// IssueRef is the issue's own ID in the tracker it came from, such as
+	// ENG-42 in Linear or 123 on GitHub. It leads the job's branch name.
+	IssueRef  string
 	CreatedBy string
 	// OwnerUserID is the user whose runner runs the job; empty for none.
 	OwnerUserID string
@@ -1195,7 +1198,7 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		return Ticket{}, false, err
 	}
 	id = "t_" + id
-	branch := BranchFor(kind, request.Title, id)
+	branch := BranchFor(kind, request.Title, id, request.IssueRef)
 	var ticket Ticket
 	created := false
 	err = s.inTx(ctx, func(tx querier) error {
