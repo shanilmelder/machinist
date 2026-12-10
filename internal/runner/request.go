@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,6 +28,12 @@ type Trigger struct {
 // A command step runs with sh -c in the job's workspace. TimeoutMillis of zero
 // means the rest of the run's time. IdleTimeoutMillis of zero means
 // DefaultIdleTimeout.
+//
+// If, when set, is a condition (see internal/flow): the step runs only when it
+// holds. ContinueOnError lets the run go on after a command step fails. Task
+// is the control file an agent step works on instead of the prompt (Run
+// already passes it), and Hide lists workspace paths taken out of the working
+// tree while the step runs.
 type Step struct {
 	Name              string   `json:"name"`
 	Run               string   `json:"run,omitempty"`
@@ -36,6 +43,88 @@ type Step struct {
 	IdleTimeoutMillis int64    `json:"idle_timeout_millis,omitempty"`
 	Harness           string   `json:"harness,omitempty"`
 	Model             string   `json:"model,omitempty"`
+	If                string   `json:"if,omitempty"`
+	ContinueOnError   bool     `json:"continue_on_error,omitempty"`
+	Task              string   `json:"task,omitempty"`
+	Hide              []string `json:"hide,omitempty"`
+	// Parallel makes the step a group: its branches run side by side in the
+	// workspace. A group has a name, and may have If and Hide; a branch is a
+	// command step with no Hide and no Parallel of its own.
+	Parallel []Step `json:"parallel,omitempty"`
+	// Loop makes the step a loop: its steps run in turn until its condition
+	// holds or it has run Max times.
+	Loop *Loop `json:"loop,omitempty"`
+}
+
+// Loop is a loop's steps and when it ends. Until is read after each time
+// round; the steps are command steps.
+type Loop struct {
+	Max   int    `json:"max"`
+	Until string `json:"until"`
+	Steps []Step `json:"steps"`
+}
+
+// Budget is what one run may spend on agents. Zero is no limit.
+type Budget struct {
+	Tokens int64   `json:"tokens,omitempty"`
+	Cost   float64 `json:"cost,omitempty"`
+}
+
+// RequiredFeatures lists the runner features the step needs. An older runner
+// would ignore conditions and continue_on_error and run every step, and would
+// give an agent the whole job and hide nothing.
+func (s Step) RequiredFeatures() []string {
+	var features []string
+	if s.If != "" || s.ContinueOnError {
+		features = append(features, protocol.FeatureControlFlow)
+	}
+	if s.Task != "" || len(s.Hide) > 0 {
+		features = append(features, protocol.FeatureTaskAndHide)
+	}
+	if len(s.Parallel) > 0 {
+		features = append(features, protocol.FeatureParallel)
+	}
+	if s.Loop != nil {
+		features = append(features, protocol.FeatureLoops)
+	}
+	for _, branch := range s.Body() {
+		for _, feature := range branch.RequiredFeatures() {
+			if !slices.Contains(features, feature) {
+				features = append(features, feature)
+			}
+		}
+	}
+	return features
+}
+
+// Body is what a group or a loop holds: a group's branches, or a loop's
+// steps. Any other step holds none.
+func (s Step) Body() []Step {
+	if s.Loop != nil {
+		return s.Loop.Steps
+	}
+	return s.Parallel
+}
+
+// Flatten lists every step a run can start a command for or name: each step,
+// with a group's branches or a loop's steps right after it.
+func Flatten(steps []Step) []Step {
+	var all []Step
+	for _, step := range steps {
+		all = append(all, step)
+		all = append(all, step.Body()...)
+	}
+	return all
+}
+
+// FindStep finds a step or a group's branch by name.
+func FindStep(steps []Step, name string) (Step, bool) {
+	for _, step := range Flatten(steps) {
+		if step.Name == name {
+			return step, true
+		}
+	}
+	return Step{}, false
 }
 
 // DefaultIdleTimeout stops a step that has printed nothing for this long. An
@@ -73,8 +162,10 @@ type RunRequest struct {
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.
-	ResumeFromStep string               `json:"resume_from_step,omitempty"`
-	Checkpoint     *protocol.Checkpoint `json:"checkpoint,omitempty"`
+	ResumeFromStep string `json:"resume_from_step,omitempty"`
+	// Budget, when set, is what the run may spend on agents.
+	Budget     *Budget              `json:"budget,omitempty"`
+	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 
 // RunResult is what one run produced, on either runner type.

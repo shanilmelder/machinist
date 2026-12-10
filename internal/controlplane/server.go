@@ -24,6 +24,7 @@ import (
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/githubapp"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -483,8 +484,8 @@ func stepsFitInAToken(name string, preset factory.Preset, runDeadline time.Durat
 	if run == 0 {
 		run, source, fix = runDeadline, "run_timeout", "set run_timeout"
 	}
-	for _, step := range preset.Steps {
-		if step.Gate != nil || step.Trigger != nil {
+	for _, step := range runner.Flatten(preset.Steps) {
+		if step.Gate != nil || step.Trigger != nil || len(step.Body()) > 0 {
 			continue
 		}
 		limit, from, change := run, source, fix+" or the step's timeout"
@@ -659,10 +660,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/projects/{id}", s.requireToken(s.deleteProject))
 	mux.HandleFunc("GET /api/v1/pipelines", s.requireScope(tickets.ScopeRead, s.listPresets))
 	mux.HandleFunc("GET /api/v1/presets", s.requireScope(tickets.ScopeRead, s.listPresets))
+	mux.HandleFunc("POST /api/v1/pipelines/dry-run", s.requireScope(tickets.ScopeRead, s.dryRunPipeline))
 	mux.HandleFunc("POST /api/v1/pipelines", s.requireToken(s.createPipeline))
 	mux.HandleFunc("PUT /api/v1/pipelines/{name}", s.requireToken(s.updatePipeline))
+	mux.HandleFunc("GET /api/v1/pipelines/{name}/versions", s.requireScope(tickets.ScopeRead, s.listPipelineVersions))
+	mux.HandleFunc("GET /api/v1/pipelines/{name}/versions/{version}", s.requireScope(tickets.ScopeRead, s.getPipelineVersion))
 	mux.HandleFunc("DELETE /api/v1/pipelines/{name}", s.requireToken(s.deletePipeline))
 	mux.HandleFunc("PUT /api/v1/settings/default-pipeline", s.requireToken(s.setDefaultPipeline))
+	mux.HandleFunc("GET /api/v1/recipes", s.requireScope(tickets.ScopeRead, s.listRecipes))
+	mux.HandleFunc("GET /api/v1/blocks", s.requireScope(tickets.ScopeRead, s.listBlocks))
+	mux.HandleFunc("POST /api/v1/blocks", s.requireToken(s.createBlock))
+	mux.HandleFunc("PUT /api/v1/blocks/{name}", s.requireToken(s.updateBlock))
+	mux.HandleFunc("DELETE /api/v1/blocks/{name}", s.requireToken(s.deleteBlock))
 	mux.HandleFunc("GET /api/v1/agents", s.requireScope(tickets.ScopeRead, s.listAgents))
 	mux.HandleFunc("POST /api/v1/agents", s.requireToken(s.createAgent))
 	mux.HandleFunc("PUT /api/v1/agents/{name}", s.requireToken(s.updateAgent))

@@ -446,8 +446,10 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // (an empty runs_on matches any runner). A probed runner, one that said which
 // harnesses it has, also gets only jobs whose preset's agents it can run.
 // A person's runner, named by owner, gets only the jobs tickets.MayClaim
-// allows it.
-func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool) (*runner.RunRequest, error) {
+// allows it. A job whose pipeline needs runner features (conditions, task
+// files, hidden paths) goes only to a runner that lists them all, since an
+// older one would run the pipeline wrongly.
+func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool, features []string) (*runner.RunRequest, error) {
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
@@ -473,6 +475,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 			return true
 		}
 		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
+			return false
+		}
+		if !HasAll(features, preset.RequiredFeatures()) {
 			return false
 		}
 		if !probed {
@@ -575,6 +580,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		GitHubToken:    token,
 		ResumeFromStep: claim.Run.ResumeFromStep,
 		Checkpoint:     checkpoint,
+		Budget:         preset.Budget,
 	}, nil
 }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, Bot, CirclePause, GripVertical, LoaderCircle, Plus, Terminal, Trash2, Wrench, X, Zap } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, Blocks, BookOpen, Bot, Check, CirclePause, Columns3, GripVertical, Repeat, LoaderCircle, Plus, Terminal, Trash2, Wrench, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -7,12 +7,13 @@ import { cn } from "@/lib/utils";
 import { api, SignedOutError } from "./api.js";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
-import { changeKind, emptyForm, emptyInput, emptyStep, emptyTarget, emptyVar, fileKind, fileName, formProblems, formToSpec, moveItem, sameForm, specToForm, stepKinds } from "./pipeline-editor.js";
+import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHaveTask, canHide, changeKind, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, withKind, emptyForm, emptyInput, emptyStep, emptyTarget, emptyVar, fileKind, fileName, formProblems, formToSpec, moveItem, sameForm, specToForm, stepKinds, copyName } from "./pipeline-editor.js";
+import { PipelineHistory, PipelinePreview } from "./pipeline-preview.jsx";
 import { SettingsHead, sentence } from "./setup-page.jsx";
 
 const listHref = "#/settings/pipelines";
 
-const kindIcons = { agent: Bot, shell: Terminal, gate: CirclePause, trigger: Zap, change: Wrench };
+const kindIcons = { agent: Bot, shell: Terminal, group: Columns3, loop: Repeat, block: Blocks, gate: CirclePause, trigger: Zap, change: Wrench };
 
 // PipelineEditor makes or changes one pipeline: its settings, inputs, steps in
 // order, and the pipelines it starts once its pull request merges. Saving
@@ -33,11 +34,14 @@ export function PipelineEditor({ item, onSignedOut }) {
 
   const load = useCallback(async () => {
     try {
-      const [pipelines, agents, files] = await Promise.all([api("/api/v1/pipelines"), api("/api/v1/agents"), api("/api/v1/factory-files")]);
+      const [pipelines, agents, files, blocks, recipes] = await Promise.all([
+        api("/api/v1/pipelines"), api("/api/v1/agents"), api("/api/v1/factory-files"), api("/api/v1/blocks"),
+        item.isNew ? api("/api/v1/recipes") : Promise.resolve({ recipes: [] }),
+      ]);
       if (!mounted.current) return;
       const list = pipelines.pipelines || [];
       const found = item.isNew ? null : list.find(pipeline => pipeline.name === item.name);
-      setLoaded({ pipelines: list, agents: agents.agents || [], files: files.files || [], missing: !item.isNew && !found?.definition });
+      setLoaded({ pipelines: list, agents: agents.agents || [], files: files.files || [], blocks: blocks.blocks || [], recipes: recipes.recipes || [], missing: !item.isNew && !found?.definition });
       if (item.isNew) {
         const fresh = emptyForm();
         setForm(fresh);
@@ -67,6 +71,33 @@ export function PipelineEditor({ item, onSignedOut }) {
 
   const problems = form ? formProblems(form) : [];
   const set = (field, value) => setForm(current => ({ ...current, [field]: value }));
+  const [recipe, setRecipe] = useState("");
+  const [adding, setAdding] = useState("");
+  const [recipeError, setRecipeError] = useState("");
+
+  // startFrom fills the form from a recipe, after adding the agents it comes
+  // with that the factory does not have, so the preview and save can find
+  // them.
+  async function startFrom(chosen) {
+    setAdding(chosen.name);
+    setRecipeError("");
+    try {
+      for (const name of chosen.adds) {
+        await api("/api/v1/agents", { method: "POST", body: { name, ...chosen.agents[name] } });
+      }
+      const agents = chosen.adds.length ? (await api("/api/v1/agents")).agents || [] : loaded.agents;
+      if (!mounted.current) return;
+      const taken = loaded.pipelines.map(pipeline => pipeline.name);
+      setLoaded(current => ({ ...current, agents, recipes: current.recipes.map(other => ({ ...other, adds: other.adds.filter(name => !chosen.adds.includes(name)) })) }));
+      setForm(specToForm(taken.includes(chosen.name) ? copyName(chosen.name, taken) : chosen.name, chosen.spec));
+      setRecipe(chosen.name);
+    } catch (failure) {
+      if (!mounted.current) return;
+      if (failure instanceof SignedOutError) onSignedOut();
+      else setRecipeError(sentence(failure.message));
+    }
+    if (mounted.current) setAdding("");
+  }
 
   async function save(event) {
     event.preventDefault();
@@ -115,6 +146,8 @@ export function PipelineEditor({ item, onSignedOut }) {
         <ul>{problems.map(problem => <li key={problem}>{problem}</li>)}</ul>
       </div>}
 
+      {item.isNew && loaded.recipes.length > 0 && <RecipePicker recipes={loaded.recipes} chosen={recipe} adding={adding} error={recipeError} onChoose={startFrom} onBlank={() => { setForm(emptyForm()); setRecipe(""); }} disabled={saving || Boolean(adding)} />}
+
       <section className="panel editor-section" aria-labelledby="editor-basics">
         <h2 id="editor-basics" className="chart-title">Pipeline</h2>
         <div className="editor-grid">
@@ -140,6 +173,15 @@ export function PipelineEditor({ item, onSignedOut }) {
             <input id="pipeline-timeout" className="field-control mono" value={form.timeout} onChange={event => set("timeout", event.target.value)} disabled={saving} placeholder="60m" spellCheck={false} />
             <p className="field-hint">How long a whole job may run, such as 45m or 1h30m.</p>
           </div>
+          <div>
+            <label className="field-label" htmlFor="pipeline-budget-cost">Budget <span className="field-optional">optional</span></label>
+            <div className="editor-inline">
+              <span className="ticket-meta" aria-hidden="true">$</span>
+              <input id="pipeline-budget-cost" className="field-control mono editor-number" inputMode="decimal" aria-label="Budget in dollars" value={form.budgetCost} onChange={event => set("budgetCost", event.target.value)} disabled={saving} placeholder="5.00" spellCheck={false} />
+              <input id="pipeline-budget-tokens" className="field-control mono" inputMode="numeric" aria-label="Budget in tokens" value={form.budgetTokens} onChange={event => set("budgetTokens", event.target.value)} disabled={saving} placeholder="tokens" spellCheck={false} />
+            </div>
+            <p className="field-hint">What one run may spend on agents. A run that reaches it stops before its next step.{form.extends ? ` Empty keeps ${form.extends}'s.` : ""}</p>
+          </div>
           <HarnessFields idPrefix="pipeline" harness={form.harness} model={form.model} inheritLabel="Each agent's own" onHarness={value => setForm(current => ({ ...current, harness: value, model: value !== current.harness ? "" : current.model }))} onModel={value => set("model", value)} disabled={saving} />
           <div className="editor-span">
             <label className="field-label" htmlFor="pipeline-runs-on">Runner labels <span className="field-optional">optional</span></label>
@@ -153,7 +195,9 @@ export function PipelineEditor({ item, onSignedOut }) {
 
       <InputsEditor inputs={form.inputs} onChange={inputs => set("inputs", inputs)} disabled={saving} />
 
-      <StepsEditor form={form} onChange={steps => set("steps", steps)} agents={loaded.agents} files={loaded.files} pipelines={others} base={base} disabled={saving} />
+      <StepsEditor form={form} onChange={steps => set("steps", steps)} agents={loaded.agents} files={loaded.files} pipelines={others} blocks={loaded.blocks} base={base} disabled={saving} />
+
+      <PipelinePreview form={form} name={item.isNew ? "" : item.name} problems={problems} onSignedOut={onSignedOut} />
 
       <section className="panel editor-section" aria-labelledby="editor-on-merge">
         <div className="editor-section-head">
@@ -176,6 +220,8 @@ export function PipelineEditor({ item, onSignedOut }) {
         </li>)}</ul>}
       </section>
 
+      {!item.isNew && <PipelineHistory name={item.name} version={version} onRestore={spec => setForm(current => specToForm(current.name, spec))} disabled={saving} onSignedOut={onSignedOut} />}
+
       <footer className="editor-foot">
         <span className="ticket-meta" role="status">{dirty ? "Unsaved changes" : item.isNew ? "" : "No changes"}</span>
         <div className="modal-foot-actions">
@@ -185,6 +231,37 @@ export function PipelineEditor({ item, onSignedOut }) {
       </footer>
     </form>}
   </>;
+}
+
+// RecipePicker offers the pipelines Machinist comes with, to start a new one
+// from. Each says what it adds to the factory and what it needs that is not
+// there.
+function RecipePicker({ recipes, chosen, adding, error, onChoose, onBlank, disabled }) {
+  return <section className="panel editor-section" aria-labelledby="editor-recipes">
+    <div className="editor-section-head">
+      <div>
+        <h2 id="editor-recipes" className="chart-title">Start from a recipe</h2>
+        <p className="ticket-meta">A recipe fills in the editor. Change anything before you create the pipeline.</p>
+      </div>
+      <Button type="button" variant={chosen ? "outline" : "secondary"} size="sm" onClick={onBlank} disabled={disabled} aria-pressed={!chosen}>Blank</Button>
+    </div>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <ul className="recipe-cards">{recipes.map(recipe => <li key={recipe.name}>
+      <button type="button" className="recipe-card" aria-pressed={chosen === recipe.name} onClick={() => onChoose(recipe)} disabled={disabled}>
+        <span className="recipe-card-head">
+          <BookOpen className="size-3.5 recipe-card-icon" aria-hidden="true" />
+          <span className="recipe-card-name">{recipe.name}</span>
+          {adding === recipe.name && <LoaderCircle className="size-3.5 state-working" aria-label="Adding its agents" />}
+          {chosen === recipe.name && <Check className="size-3.5 recipe-card-check" aria-hidden="true" />}
+        </span>
+        <span className="recipe-card-description">{recipe.description}</span>
+        {(recipe.adds.length > 0 || recipe.needs.length > 0) && <span className="recipe-card-notes">
+          {recipe.adds.length > 0 && <span>Adds the {recipe.adds.join(" and ")} {recipe.adds.length === 1 ? "agent" : "agents"}.</span>}
+          {recipe.needs.length > 0 && <span className="recipe-card-needs">Needs {recipe.needs.join(" and ")}.</span>}
+        </span>}
+      </button>
+    </li>)}</ul>
+  </section>;
 }
 
 // HarnessFields picks a harness and model, or leaves both to what comes from
@@ -240,14 +317,16 @@ function VarsEditor({ label, vars, onChange, disabled }) {
 
 // StepsEditor lists the steps in the order they run. A step is moved by
 // dragging its handle, or with its up and down buttons.
-function StepsEditor({ form, onChange, agents, files, pipelines, base, disabled }) {
+// StepsEditor edits a pipeline's steps, or with inBlock, a block's.
+export function StepsEditor({ form, onChange, agents, files, pipelines, blocks = [], base, inBlock = false, disabled }) {
   const { steps } = form;
   const [armed, setArmed] = useState("");
   const [dragging, setDragging] = useState(-1);
   const [over, setOver] = useState(-1);
   const listRef = useRef(null);
   const extending = Boolean(form.extends);
-  const kinds = extending ? [...stepKinds, changeKind] : stepKinds;
+  const ownKinds = inBlock ? blockStepKinds : stepKinds;
+  const kinds = extending ? [...ownKinds, changeKind] : ownKinds;
 
   const update = (key, patch) => onChange(steps.map(step => step.key === key ? { ...step, ...patch } : step));
   const move = (from, to) => onChange(moveItem(steps, from, to));
@@ -262,7 +341,9 @@ function StepsEditor({ form, onChange, agents, files, pipelines, base, disabled 
     <div className="editor-section-head">
       <div>
         <h2 id="editor-steps" className="chart-title">Steps</h2>
-        <p className="ticket-meta">{extending
+        <p className="ticket-meta">{inBlock
+          ? "Steps run in this order where a pipeline uses the block, each named after the step that uses it. Their conditions read only each other and the job's inputs."
+          : extending
           ? `Steps run in ${form.extends}'s order. A step here with a base step's name replaces it; give a new step a place before or after a base step, or it runs last.`
           : "Steps run in this order, in one workspace. The first that fails ends the job."}</p>
       </div>
@@ -287,7 +368,7 @@ function StepsEditor({ form, onChange, agents, files, pipelines, base, disabled 
           <KindIcon className="size-3.5 step-editor-kind-icon" aria-hidden="true" />
           <input aria-label={`Step ${index + 1} name`} className="field-control mono step-editor-name" value={step.name} onChange={event => update(step.key, { name: event.target.value })} placeholder="step-name" disabled={disabled} spellCheck={false} />
           <div className="range step-editor-kinds" role="group" aria-label={`Step ${index + 1} kind`}>
-            {kinds.map(([kind, label]) => <button key={kind} type="button" aria-pressed={step.kind === kind} onClick={() => update(step.key, { kind })} disabled={disabled}>{label}</button>)}
+            {kinds.map(([kind, label]) => <button key={kind} type="button" aria-pressed={step.kind === kind} onClick={() => onChange(steps.map(other => other.key === step.key ? withKind(other, kind) : other))} disabled={disabled}>{label}</button>)}
           </div>
           <div className="step-editor-actions">
             <Button type="button" variant="ghost" size="icon" aria-label={`Move step ${step.name || index + 1} up`} onClick={() => move(index, index - 1)} disabled={disabled || index === 0}><ArrowUp className="size-3.5" aria-hidden="true" /></Button>
@@ -295,19 +376,72 @@ function StepsEditor({ form, onChange, agents, files, pipelines, base, disabled 
             <Button type="button" variant="ghost" size="icon" aria-label={`Remove step ${step.name || index + 1}`} onClick={() => onChange(steps.filter(other => other.key !== step.key))} disabled={disabled}><Trash2 className="size-3.5" aria-hidden="true" /></Button>
           </div>
         </div>
-        <StepFields step={step} index={index} update={patch => update(step.key, patch)} agents={agents} files={files} pipelines={pipelines} base={base} extending={extending} disabled={disabled} />
+        <StepFields step={step} index={index} update={patch => update(step.key, patch)} agents={agents} files={files} pipelines={pipelines} blocks={blocks} base={base} extending={extending} disabled={disabled} />
       </li>;
     })}</ol>}
     <div className="step-editor-add" role="group" aria-label="Add a step">
       {kinds.map(([kind, label]) => {
         const KindIcon = kindIcons[kind];
-        return <Button key={kind} type="button" variant="outline" size="sm" onClick={() => add(kind)} disabled={disabled}><KindIcon className="size-3.5" aria-hidden="true" />{kind === "change" ? "Change a base step" : `${label} step`}</Button>;
+        return <Button key={kind} type="button" variant="outline" size="sm" onClick={() => add(kind)} disabled={disabled}><KindIcon className="size-3.5" aria-hidden="true" />{kind === "change" ? "Change a base step" : kind === "group" ? "Parallel group" : kind === "loop" ? "Loop" : kind === "block" ? "Use a block" : `${label} step`}</Button>;
       })}
     </div>
   </section>;
 }
 
-function StepFields({ step, index, update, agents, files, pipelines, base, extending, disabled }) {
+// InnerStepsEditor edits a group's branches, which run side by side, or a
+// loop's steps, which run in turn each time round. Each is an agent or shell
+// step in the one workspace.
+function InnerStepsEditor({ parent, onChange, agents, files, pipelines, disabled }) {
+  const { branches } = parent;
+  const loop = parent.kind === "loop";
+  const listRef = useRef(null);
+  const parentName = parent.name.trim() || (loop ? "the loop" : "the group");
+  const noun = loop ? "step" : "branch";
+  const [fewest, most] = loop ? [1, maxLoopSteps] : [minBranches, maxBranches];
+  const updateInner = (key, patch) => onChange(branches.map(branch => branch.key === key ? { ...branch, ...patch } : branch));
+  const add = () => {
+    const branch = emptyStep("agent");
+    onChange([...branches, branch]);
+    requestAnimationFrame(() => listRef.current?.querySelector(`[data-branch-key="${branch.key}"] input`)?.focus());
+  };
+  return <div className="editor-span branch-editor">
+    <div className="branch-editor-head">
+      <span className="field-label">{loop ? "Each time round" : "Branches"}</span>
+      <span className="ticket-meta">{loop
+        ? "These steps run in turn, then the loop checks Until. Each gets MACHINIST_ITERATION, from 1. A step that fails ends the loop, unless it keeps going."
+        : "Run side by side, in the same workspace. A branch that fails stops the others, unless it keeps going."}</span>
+    </div>
+    <ol className="branch-editor-list" data-kind={loop ? "loop" : "group"} ref={listRef}>{branches.map((branch, index) => {
+      const KindIcon = kindIcons[branch.kind] || Terminal;
+      const label = `${parentName} ${noun} ${index + 1}`;
+      return <li key={branch.key} data-branch-key={branch.key} className="branch-editor-item">
+        <div className="step-editor-head">
+          {loop && <span className="preset-step-number" aria-hidden="true">{index + 1}</span>}
+          <KindIcon className="size-3.5 step-editor-kind-icon" aria-hidden="true" />
+          <input aria-label={`${label} name`} className="field-control mono step-editor-name" value={branch.name} onChange={event => updateInner(branch.key, { name: event.target.value })} placeholder={`${noun}-name`} disabled={disabled} spellCheck={false} />
+          <div className="range step-editor-kinds" role="group" aria-label={`${label} kind`}>
+            {branchKinds.map(([kind, kindLabel]) => <button key={kind} type="button" aria-pressed={branch.kind === kind} onClick={() => updateInner(branch.key, { kind })} disabled={disabled}>{kindLabel}</button>)}
+          </div>
+          <div className="step-editor-actions">
+            {loop && <>
+              <Button type="button" variant="ghost" size="icon" aria-label={`Move ${branch.name || label} up`} onClick={() => onChange(moveItem(branches, index, index - 1))} disabled={disabled || index === 0}><ArrowUp className="size-3.5" aria-hidden="true" /></Button>
+              <Button type="button" variant="ghost" size="icon" aria-label={`Move ${branch.name || label} down`} onClick={() => onChange(moveItem(branches, index, index + 1))} disabled={disabled || index === branches.length - 1}><ArrowDown className="size-3.5" aria-hidden="true" /></Button>
+            </>}
+            <Button type="button" variant="ghost" size="icon" aria-label={`Remove ${branch.name || label}`} onClick={() => onChange(branches.filter(other => other.key !== branch.key))} disabled={disabled || branches.length <= fewest}><Trash2 className="size-3.5" aria-hidden="true" /></Button>
+          </div>
+        </div>
+        <StepFields step={branch} index={index} update={patch => updateInner(branch.key, patch)} agents={agents} files={files} pipelines={pipelines} base={null} extending={false} parent={{ name: parentName, loop }} disabled={disabled} />
+      </li>;
+    })}</ol>
+    <div>
+      <Button type="button" variant="outline" size="sm" onClick={add} disabled={disabled || branches.length >= most}><Plus className="size-3.5" aria-hidden="true" />{loop ? "Add a step" : "Add a branch"}</Button>
+    </div>
+  </div>;
+}
+
+// StepFields edits one step, or, given parent, one of a group's branches or
+// a loop's steps.
+function StepFields({ step, index, update, agents, files, pipelines, blocks = [], base, extending, parent = null, disabled }) {
   const id = `step-${step.key}`;
   const scripts = files.filter(file => fileKind(file.path) === "script");
   const agentNames = useMemo(() => {
@@ -327,8 +461,54 @@ function StepFields({ step, index, update, agents, files, pipelines, base, exten
     </div>
   </>;
   const harness = <HarnessFields idPrefix={id} harness={step.harness} model={step.model} inheritLabel="The pipeline's or agent's" onHarness={value => update({ harness: value, model: value !== step.harness ? "" : step.model })} onModel={value => update({ model: value })} disabled={disabled} />;
+  const flow = <>
+    <div className="editor-span">
+      <label className="field-label" htmlFor={`${id}-if`}>Run only if <span className="field-optional">optional</span></label>
+      <input id={`${id}-if`} className="field-control mono" value={step.condition} onChange={event => update({ condition: event.target.value, clearCondition: false })} placeholder="steps.plan.outputs.mode == 'full'" disabled={disabled} spellCheck={false} />
+      {parent?.loop
+        ? <p className="field-hint">Skips the step this time round unless this holds. It can read the steps before {parent.name}, and the loop's steps as they last ran; <code>steps.{parent.name === "the loop" ? "loop" : parent.name}.outputs.iteration</code> is the time round.</p>
+        : parent
+        ? <p className="field-hint">Skips the branch unless this holds. It can read the steps before {parent.name}, not the other branches, which run at the same time.</p>
+        : <p className="field-hint">Skips the step{step.kind === "group" ? " and all its branches" : step.kind === "loop" ? " and all its steps" : step.kind === "block" ? "s of the block" : ""} unless this holds. Read <code>steps.&lt;step&gt;.outputs.&lt;name&gt;</code>, <code>steps.&lt;step&gt;.outcome</code> or <code>inputs.&lt;name&gt;</code>; compare with <code>==</code> and <code>!=</code>, and combine with <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>. A step sets outputs by writing <code>name=value</code> lines to <code>$MACHINIST_OUTPUT</code>.</p>}
+      {extending && !step.condition.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearCondition} onChange={event => update({ clearCondition: event.target.checked })} disabled={disabled} />Clear the base step's condition</label>}
+    </div>
+    {canContinueOnError(step.kind) && (extending
+      ? <div>
+        <label className="field-label" htmlFor={`${id}-continue`}>Keep going if it fails</label>
+        <Select id={`${id}-continue`} value={step.continueOnError} onChange={value => update({ continueOnError: value })} disabled={disabled}>
+          <option value="">{step.kind === "change" || baseSteps.includes(step.name.trim()) ? "As the base step" : "No"}</option>
+          <option value="yes">Yes</option>
+          <option value="no">No</option>
+        </Select>
+      </div>
+      : <label className="editor-check editor-span"><input type="checkbox" checked={step.continueOnError === "yes"} onChange={event => update({ continueOnError: event.target.checked ? "yes" : "" })} disabled={disabled} />Keep going if it fails, so a later step can read <code>steps.{step.name.trim() || "this-step"}.outcome</code></label>)}
+    {canHaveTask(step.kind) && <div className="editor-span">
+      <label className="field-label" htmlFor={`${id}-task`}>Task file <span className="field-optional">optional</span></label>
+      <input id={`${id}-task`} className="field-control mono" value={step.task} onChange={event => update({ task: event.target.value, clearTask: false })} placeholder="briefs/implement.md" disabled={disabled} spellCheck={false} />
+      <p className="field-hint">The agent works on this file in <code>$MACHINIST_DIR</code> instead of the job's prompt, so an earlier step can write it a brief. The step fails if the file is missing or empty.</p>
+      {extending && !step.task.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearTask} onChange={event => update({ clearTask: event.target.checked })} disabled={disabled} />Clear the base step's task file</label>}
+    </div>}
+    {canHide(step.kind) && (!parent || parent.loop) && <div className="editor-span">
+      <label className="field-label" htmlFor={`${id}-hide`}>Hide while it runs <span className="field-optional">optional</span></label>
+      <textarea id={`${id}-hide`} className="field-control mono" rows={2} value={step.hide} onChange={event => update({ hide: event.target.value, clearHide: false })} placeholder=".machinist/notes" disabled={disabled} spellCheck={false} />
+      <p className="field-hint">Paths in the repository, one per line, taken out of the working tree while the {step.kind === "group" ? "branches run" : "step runs"} and put back after. They must be committed. It keeps files out of an agent's sight; it is not a sandbox.</p>
+      {extending && !step.hide.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearHide} onChange={event => update({ clearHide: event.target.checked })} disabled={disabled} />Clear the base step's hidden paths</label>}
+    </div>}
+  </>;
 
+  const chosenBlock = blocks.find(block => block.name === step.uses);
   return <div className="step-editor-body editor-grid">
+    {step.kind === "block" && <div className="editor-span">
+      <label className="field-label" htmlFor={`${id}-uses`}>Block</label>
+      <Select id={`${id}-uses`} value={step.uses} onChange={value => update({ uses: value })} disabled={disabled}>
+        <option value="">{blocks.length ? "Pick a block" : "No blocks yet"}</option>
+        {step.uses && !chosenBlock && <option value={step.uses}>{step.uses}</option>}
+        {blocks.map(block => <option key={block.name} value={block.name}>{block.name}</option>)}
+      </Select>
+      <p className="field-hint">{chosenBlock
+        ? <>{chosenBlock.spec.description} Its steps go here, named {blockStepNames(step.name.trim(), chosenBlock).map((name, at) => <React.Fragment key={name}>{at > 0 && ", "}<code>{name}</code></React.Fragment>)}; later steps read them by those names.</>
+        : <>A block is steps kept apart to use in many pipelines. Make one under <strong>Blocks</strong> in Pipelines and agents.</>}</p>
+    </div>}
     {step.kind === "agent" && <>
       <div className="editor-span">
         <label className="field-label" htmlFor={`${id}-agent`}>Agent</label>
@@ -350,6 +530,21 @@ function StepFields({ step, index, update, agents, files, pipelines, base, exten
       {harness}
       {timeouts}
     </>}
+    {step.kind === "loop" && <>
+      <div>
+        <label className="field-label" htmlFor={`${id}-max`}>At most</label>
+        <div className="editor-inline">
+          <input id={`${id}-max`} className="field-control mono editor-number" inputMode="numeric" value={step.loopMax} onChange={event => update({ loopMax: event.target.value })} placeholder="3" disabled={disabled} spellCheck={false} />
+          <span className="ticket-meta">times, 1 to {maxLoopTimes}</span>
+        </div>
+      </div>
+      <div className="editor-span">
+        <label className="field-label" htmlFor={`${id}-until`}>Until</label>
+        <input id={`${id}-until`} className="field-control mono" value={step.loopUntil} onChange={event => update({ loopUntil: event.target.value })} placeholder="steps.review.outputs.verdict == 'accepted'" disabled={disabled} spellCheck={false} />
+        <p className="field-hint">Read after each time round. The loop ends once it holds; if it never does, the loop fails{step.continueOnError === "yes" ? ", and the job goes on" : ""}.</p>
+      </div>
+    </>}
+    {(step.kind === "group" || step.kind === "loop") && <InnerStepsEditor parent={step} onChange={branches => update({ branches })} agents={agents} files={files} pipelines={pipelines} disabled={disabled} />}
     {step.kind === "gate" && <>
       <div className="editor-span">
         <label className="field-label" htmlFor={`${id}-message`}>Message</label>
@@ -384,7 +579,8 @@ function StepFields({ step, index, update, agents, files, pipelines, base, exten
       {harness}
       {timeouts}
     </>}
-    {extending && baseSteps.length > 0 && <div className="editor-span editor-placement">
+    {flow}
+    {extending && !parent && baseSteps.length > 0 && <div className="editor-span editor-placement">
       <label className="field-label" htmlFor={`${id}-placement`}>Place</label>
       <Select id={`${id}-placement`} value={step.placement} onChange={value => update({ placement: value, anchor: value ? step.anchor || baseSteps[0] : "" })} disabled={disabled}>
         <option value="">{baseSteps.includes(step.name.trim()) ? "Where the base step is" : "After the base steps"}</option>

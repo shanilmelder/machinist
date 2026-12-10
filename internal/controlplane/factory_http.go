@@ -3,10 +3,12 @@ package controlplane
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -367,4 +369,64 @@ func (s *Server) deleteFactoryFile(w http.ResponseWriter, r *http.Request, token
 		draft.deleteFile(path)
 		return nil
 	})
+}
+
+// pipelineVersionView is one kept version of a pipeline. Spec is set when one
+// version is asked for.
+type pipelineVersionView struct {
+	factoryRecord
+	Spec *factory.PipelineSpec `json:"spec,omitempty"`
+}
+
+// listPipelineVersions lists the kept versions of a pipeline, newest first.
+func (s *Server) listPipelineVersions(w http.ResponseWriter, r *http.Request, _ string) {
+	if s.store == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("there is no database"))
+		return
+	}
+	name := r.PathValue("name")
+	versions, err := s.store.FactoryVersions(r.Context(), tickets.FactoryPipeline, name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	if len(versions) == 0 {
+		writeError(w, http.StatusNotFound, fmt.Errorf("pipeline %s is not found", name))
+		return
+	}
+	views := make([]pipelineVersionView, len(versions))
+	for index, version := range versions {
+		views[index] = pipelineVersionView{factoryRecord: recordOf(version)}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"versions": views})
+}
+
+// getPipelineVersion reads one kept version of a pipeline, to compare with or
+// restore. Restoring is saving it again, as any edit is.
+func (s *Server) getPipelineVersion(w http.ResponseWriter, r *http.Request, _ string) {
+	if s.store == nil {
+		writeError(w, http.StatusServiceUnavailable, errors.New("there is no database"))
+		return
+	}
+	name := r.PathValue("name")
+	number, err := strconv.ParseInt(r.PathValue("version"), 10, 64)
+	if err != nil || number < 1 {
+		writeError(w, http.StatusBadRequest, errors.New("a version is a whole number from 1"))
+		return
+	}
+	version, err := s.store.FactoryVersion(r.Context(), tickets.FactoryPipeline, name, number)
+	if errors.Is(err, tickets.ErrNotFound) {
+		writeError(w, http.StatusNotFound, fmt.Errorf("pipeline %s has no version %d", name, number))
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	spec, err := factory.ParsePipelineSpec(name, version.Body)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, pipelineVersionView{factoryRecord: recordOf(version), Spec: &spec})
 }

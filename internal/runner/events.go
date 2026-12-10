@@ -29,6 +29,14 @@ type Event struct {
 	Message  string    `json:"message,omitempty"`
 	Encoding string    `json:"encoding,omitempty"`
 	Data     string    `json:"data,omitempty"`
+	// Step names the step that logged the event. Branches of a parallel
+	// group log at the same time, so the order of events alone cannot say
+	// whose output is whose.
+	Step string `json:"step,omitempty"`
+	// Group names the group of a branch's events.
+	Group string `json:"group,omitempty"`
+	// Iteration is the time round of a loop step's events.
+	Iteration int `json:"iteration,omitempty"`
 }
 
 func (log *eventLog) appendOutput(stream string, data []byte) error {
@@ -78,7 +86,15 @@ func (log *eventLog) appendOutput(stream string, data []byte) error {
 	return nil
 }
 
+// eventLog writes a run's events. Every view of one log shares its file and
+// limits; forStep gives a view whose events carry a step's name.
 type eventLog struct {
+	*eventSink
+	step, group string
+	iteration   int
+}
+
+type eventSink struct {
 	mu              sync.Mutex
 	file            *os.File
 	sequence        int64
@@ -103,12 +119,32 @@ func newEventLogForSteps(path string, steps int) (*eventLog, error) {
 	if steps > 0 {
 		reserve += int64(steps) * stepEventReserve
 	}
-	return &eventLog{
+	return &eventLog{eventSink: &eventSink{
 		file:         file,
 		outputLimit:  maxRecordedOutputBytes,
 		fileLimit:    MaxEventLogBytes,
 		reserveBytes: reserve,
-	}, nil
+	}}, nil
+}
+
+// forStep is a view of the log whose events name the step. A branch's view
+// keeps naming its group.
+func (log *eventLog) forStep(name string) *eventLog {
+	if name == log.step {
+		return log
+	}
+	return &eventLog{eventSink: log.eventSink, step: name}
+}
+
+// forBranch is a view of the log whose events name a group's branch.
+func (log *eventLog) forBranch(group, name string) *eventLog {
+	return &eventLog{eventSink: log.eventSink, step: name, group: group}
+}
+
+// forIteration is a view of the log whose events name a loop's step and the
+// time round.
+func (log *eventLog) forIteration(loop, name string, iteration int) *eventLog {
+	return &eventLog{eventSink: log.eventSink, step: name, group: loop, iteration: iteration}
 }
 
 // append records a lifecycle event. Lifecycle events are never rejected for
@@ -161,6 +197,7 @@ func (log *eventLog) writeEncoded(body []byte) error {
 
 func (log *eventLog) encodeEvent(event Event) ([]byte, error) {
 	event.Sequence = log.sequence + 1
+	event.Step, event.Group, event.Iteration = log.step, log.group, log.iteration
 	event.Time = time.Now().UTC()
 	body, err := json.Marshal(event)
 	if err != nil {

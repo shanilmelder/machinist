@@ -3,7 +3,6 @@ package cli
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -23,7 +22,7 @@ func newAgentLogCommand(options *commandOptions) *cobra.Command {
 		RunE: func(command *cobra.Command, args []string) error {
 			usagePath := ""
 			if directory := os.Getenv("MACHINIST_DIR"); directory != "" {
-				usagePath = filepath.Join(directory, harness.UsageFile)
+				usagePath = harness.UsagePath(directory)
 			}
 			code, err := harness.Run(command.Context(), harness.Format, args, options.stdin, options.stdout, options.stderr, usagePath, harness.NoSlot)
 			if err != nil {

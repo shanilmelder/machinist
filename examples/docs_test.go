@@ -282,6 +282,22 @@ func TestPipelineGalleryLoads(t *testing.T) {
 		t.Fatalf("factory.Load(pipeline gallery): %v", err)
 	}
 
+	// Review until accepted recipe: a loop and a gate after implement.
+	polish, ok := loaded.Pipeline("review-until-accepted")
+	if !ok {
+		t.Fatal("review-until-accepted pipeline missing")
+	}
+	var polishSteps []string
+	for _, s := range polish.Steps {
+		polishSteps = append(polishSteps, s.Name)
+	}
+	if want := []string{"checkout", "implement", "polish", "decide", "publish", "merge-gate", "merge"}; !slices.Equal(polishSteps, want) {
+		t.Fatalf("review-until-accepted steps = %v, want %v", polishSteps, want)
+	}
+	if loop := polish.Steps[2].Loop; loop == nil || loop.Max != 3 || len(loop.Steps) != 2 || polish.Budget == nil || polish.Budget.Cost != 15 {
+		t.Fatalf("polish = %+v, budget %+v", polish.Steps[2], polish.Budget)
+	}
+
 	// Cross-model review recipe.
 	crossModel, ok := loaded.Pipeline("cross-model-review")
 	if !ok {

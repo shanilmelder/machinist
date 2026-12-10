@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Play, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Play, Repeat, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -10,7 +10,7 @@ import { RiskBadge } from "./risk-badge.jsx";
 import { projectsHref } from "./projects.js";
 import { jobHref, projectHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
@@ -164,6 +164,18 @@ const stepIcons = {
   unknown: [Minus, "text-faint"],
 };
 
+// stepLook is a step's icon and tone. A step that failed but let the run go
+// on (continue_on_error) is a warning, not a failure.
+function stepLook(step) {
+  if (step.outcome === "continued") return [CircleAlert, "text-warning"];
+  return stepIcons[step.state] || stepIcons.unknown;
+}
+
+// stepOutputs lists what a step wrote to $MACHINIST_OUTPUT, by name.
+function stepOutputs(step) {
+  return Object.entries(step.outputs || {}).sort(([a], [b]) => a.localeCompare(b));
+}
+
 const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
 
 function stepStatusText(step, now, fallbackToWord = false) {
@@ -172,7 +184,7 @@ function stepStatusText(step, now, fallbackToWord = false) {
   if (step.state === "held") return "Held";
   if (step.state === "waiting") return "Waiting";
   if (step.state === "pending") return "Pending";
-  if (step.state === "skipped") return step.outcome === "resumed" ? "Resumed" : "Skipped";
+  if (step.state === "skipped") return step.outcome === "resumed" ? "Resumed" : step.outcome === "stopped" ? "Stopped" : "Skipped";
   if (step.state === "timed_out") return stepTime(step, now) || "Timed out";
   if (step.state === "cancelled") return stepTime(step, now) || "Cancelled";
   const timed = stepTime(step, now);
@@ -182,20 +194,41 @@ function stepStatusText(step, now, fallbackToWord = false) {
 // Pipeline draws the pipeline's steps left to right, joined in the order they
 // run. Each node shows how far the latest attempt got. Choosing one opens its
 // output below.
+// A group shows as one box whose branches are stacked inside it, since they
+// run at the same time. A loop shows the same way, with its steps as they
+// last ran and how many times round it has gone.
 function Pipeline({ nodes, onChoose, now = Date.now(), compact = false, ariaLabel = "Pipeline" }) {
+  const node = step => {
+    const [Icon, tone] = stepLook(step);
+    const empty = !onChoose || (!step.output && !step.error && stepOutputs(step).length === 0);
+    const meta = stepStatusText(step, now, true);
+    return <button key={step.name} type="button" className="pipeline-node" data-state={step.state} disabled={empty} onClick={onChoose ? () => onChoose(stepKey(step)) : undefined} aria-label={`${step.name}: ${stateWords[step.state] || step.state}${step.detail ? `. ${step.detail}` : ""}`} title={step.detail || undefined}>
+      <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
+      <span className="pipeline-name">{step.name}</span>
+      <span className="pipeline-meta">{meta}</span>
+      {!compact && <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />}
+    </button>;
+  };
+  const top = nodes.filter(step => !step.group);
   return <section className={compact ? "pipeline pipeline-compact" : "pipeline"} aria-label={ariaLabel}>
-    <ol>{nodes.map((step, index) => {
-      const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
-      const empty = !onChoose || (!step.output && !step.error);
-      const meta = stepStatusText(step, now, true);
+    <ol>{top.map((step, index) => {
+      const branches = nodes.filter(other => other.group === step.name);
+      const [Icon, tone] = stepLook(step);
+      const loop = step.kind === "loop";
+      const round = Math.max(0, ...branches.map(branch => branch.iteration || 0));
+      const what = loop ? `loop of ${branches.length} ${branches.length === 1 ? "step" : "steps"}${round ? `, round ${round}` : ""}` : `${branches.length} branches side by side`;
       return <li key={step.name} data-state={step.state}>
         {index > 0 && <span className="pipeline-edge" aria-hidden="true" />}
-        <button type="button" className="pipeline-node" disabled={empty} onClick={onChoose ? () => onChoose(step.name) : undefined} aria-label={`${step.name}: ${stateWords[step.state] || step.state}`}>
-          <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-          <span className="pipeline-name">{step.name}</span>
-          <span className="pipeline-meta">{meta}</span>
-          {!compact && <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />}
-        </button>
+        {branches.length > 0
+          ? <div className="pipeline-group" data-kind={loop ? "loop" : "group"} role="group" aria-label={`${step.name}: ${what}, ${stateWords[step.state] || step.state}`} title={step.detail || undefined}>
+            <span className="pipeline-group-name">
+              <Icon className={`size-3.5 shrink-0 ${tone}`} aria-hidden="true" />{step.name}
+              {loop && <span className="pipeline-round"><Repeat className="size-3" aria-hidden="true" />{round ? `round ${round}` : "loop"}</span>}
+              <span className="pipeline-meta">{stepStatusText(step, now, true)}</span>
+            </span>
+            {branches.map(node)}
+          </div>
+          : node(step)}
       </li>;
     })}</ol>
   </section>;
@@ -328,8 +361,9 @@ function JobDetailSkeleton() {
 }
 
 function Step({ step, chosen, now, eventsLoaded = true }) {
-  const [Icon, tone] = stepIcons[step.state] || stepIcons.unknown;
-  const empty = !step.output && !step.error;
+  const [Icon, tone] = stepLook(step);
+  const outputs = stepOutputs(step);
+  const empty = !step.output && !step.error && outputs.length === 0;
   const [open, setOpen] = useState(step.state === "failed" || step.state === "running");
   const item = useRef(null);
   useEffect(() => { if (step.state === "failed" || step.state === "running") setOpen(true); }, [step.state]);
@@ -338,22 +372,25 @@ function Step({ step, chosen, now, eventsLoaded = true }) {
     setOpen(true);
     item.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [chosen]);
-  const gateNote = gateDecisionNote(step);
+  const note = gateDecisionNote(step) || step.detail;
   const loadingOutput = open && empty && !eventsLoaded && (step.state === "running" || step.state === "failed");
-  return <li ref={item} className="step" data-state={step.state}>
+  return <li ref={item} className={step.group ? "step step-branch" : "step"} data-state={step.state} data-outcome={step.outcome || undefined}>
     <button type="button" className="step-row" aria-expanded={open} disabled={empty} onClick={() => setOpen(value => !value)}>
       <Icon className={`size-4 shrink-0 ${tone}`} aria-hidden="true" />
-      <span className="step-name">{step.name}</span>
+      <span className="step-name">{step.name}{step.iteration > 0 && <span className="step-round" aria-label={`, round ${step.iteration}`}>#{step.iteration}</span>}</span>
       {step.error
-        ? <span className="step-error">{step.error}</span>
-        : gateNote
-          ? <span className="step-note" title={gateNote}>{gateNote}</span>
+        ? <span className="step-error" title={step.detail || undefined}>{step.error}</span>
+        : note
+          ? <span className="step-note" title={note}>{note}</span>
           : <span className="step-error" />}
       <span className="step-spend" title={spendTitle(step.cost_unknown)}>{spend(step)}</span>
       <span className="step-time">{stepStatusText(step, now, false)}</span>
       <ChevronRight className="step-chevron size-4" aria-hidden="true" />
     </button>
-    {open && !empty && <StepOutput text={step.output || step.error} />}
+    {open && outputs.length > 0 && <dl className="step-outputs" aria-label={`Outputs of ${step.name}`}>
+      {outputs.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value || <span className="step-outputs-empty">empty</span>}</dd></div>)}
+    </dl>}
+    {open && (step.output || step.error) && <StepOutput text={step.output || step.error} />}
     {loadingOutput && <StepOutputSkeleton />}
     {step.restore && <WorkspaceRestore restore={step.restore} now={now} />}
   </li>;
@@ -412,7 +449,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], hel
     {nodes.length > 0 && <Pipeline nodes={nodes} onChoose={choose} now={now} />}
     {stitched.orphanRestores?.map(restore => <WorkspaceRestore key={restore.run_id} restore={restore} now={now} />)}
     {list.length > 0
-      ? <ol className="steps">{list.map(step => <Step key={step.name} step={step} chosen={chosen.name === step.name ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
+      ? <ol className="steps">{list.map(step => <Step key={stepKey(step)} step={step} chosen={chosen.name === stepKey(step) ? chosen.times : 0} now={now} eventsLoaded={loaded} />)}</ol>
       : (!loaded && stitched.status !== "queued")
         ? (!error && <StepListSkeleton count={Math.max(2, Math.min(presetSteps?.length || 3, 5))} />)
         : <p className="page-note">{noStepsNote(stitched.status, loaded)}</p>}

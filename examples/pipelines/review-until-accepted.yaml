@@ -1,0 +1,37 @@
+# Review until accepted: after the agent makes the change, a fresh reviewer
+# judges it, and the revise agent fixes what it found, round after round, until
+# the reviewer stops asking for changes (at most three times). A reviewer that
+# wants a person pauses the job at a gate. The pull request opens only after
+# that, and a budget caps what the agents spend.
+#
+# It uses the review and revise agents that every factory starts with.
+description: Implement, then review and revise until the reviewer stops asking for changes, at most three times, before opening the pull request.
+extends: default
+budget:
+  cost: 15
+
+steps:
+  - name: polish
+    after: implement
+    loop:
+      max: 3
+      until: steps.review.outputs.verdict != 'revision_needed'
+      steps:
+        # The first time round there is nothing to revise yet.
+        - name: revise
+          if: steps.polish.outputs.iteration != '1'
+          agent: revise
+        - name: review
+          timeout: 20m
+          run: |
+            rm -f "$MACHINIST_DIR/review.json"
+            machinist agent review
+            echo "verdict=$(machinist verdict)" >> "$MACHINIST_OUTPUT"
+
+  # New steps after the same base step keep their order: polish, then this.
+  - name: decide
+    after: implement
+    if: steps.review.outputs.verdict == 'human_decision_needed'
+    gate:
+      message: The reviewer wants a person to decide. Approve to open the pull request anyway.
+      details: review.json

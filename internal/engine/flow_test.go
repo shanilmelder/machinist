@@ -1,0 +1,169 @@
+package engine
+
+import (
+	"testing"
+
+	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/tickets"
+)
+
+// An older runner ignores if and continue_on_error and would run every step,
+// so a pipeline that uses them goes only to a runner that says it supports
+// them.
+func TestAControlFlowPipelineGoesOnlyToARunnerThatSupportsIt(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"flow": {Name: "flow", Steps: []runner.Step{
+				{Name: "plan", Run: "plan.sh"},
+				{Name: "spec", If: "steps.plan.outputs.mode == 'full'", Run: "spec.sh"},
+			}},
+			"tolerant": {Name: "tolerant", Steps: []runner.Step{{Name: "test", Run: "make test", ContinueOnError: true}}},
+		},
+	}
+	for _, pipeline := range []string{"flow", "tolerant"} {
+		if _, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source: "api", Repo: "owner/repo", Title: pipeline, Body: "Do it", Agent: pipeline, CreatedBy: "alice", SourceKey: pipeline,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, nil); err != nil || request != nil {
+		t.Fatalf("old runner got %+v, err %v, want nothing", request, err)
+	}
+	claimed := map[string]bool{}
+	for range 2 {
+		request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow})
+		if err != nil || request == nil {
+			t.Fatalf("new runner got %+v, err %v", request, err)
+		}
+		claimed[request.Preset] = true
+		for _, step := range request.Steps {
+			if step.Name == "spec" && step.If == "" {
+				t.Fatalf("the run lost its condition: %+v", request.Steps)
+			}
+			if step.Name == "test" && !step.ContinueOnError {
+				t.Fatalf("the run lost continue_on_error: %+v", request.Steps)
+			}
+		}
+	}
+	if !claimed["flow"] || !claimed["tolerant"] {
+		t.Fatalf("claimed = %v", claimed)
+	}
+}
+
+func TestAPlainPipelineStillGoesToAnOlderRunner(t *testing.T) {
+	e := newEngine(t)
+	newTicket(t, e, "api")
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, false, nil); err != nil || request == nil {
+		t.Fatalf("old runner got %+v, err %v", request, err)
+	}
+}
+
+// A runner from before task and hide would give the agent the whole job and
+// hide nothing, so a pipeline that uses them needs a runner that lists them,
+// even one that has control flow.
+func TestATaskAndHidePipelineNeedsARunnerWithThatFeature(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"briefed": {Name: "briefed", Steps: []runner.Step{
+				{Name: "implement", Run: `machinist agent implement --task-file "$MACHINIST_DIR/brief.md"`, Task: "brief.md", Hide: []string{"notes"}},
+			}},
+		},
+	}
+	if _, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "briefed", Body: "Do it", Agent: "briefed", CreatedBy: "alice", SourceKey: "briefed",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if request, err := e.Assign(t.Context(), "stage-1-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow}); err != nil || request != nil {
+		t.Fatalf("stage 1 runner got %+v, err %v, want nothing", request, err)
+	}
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	if err != nil || request == nil {
+		t.Fatalf("new runner got %+v, err %v", request, err)
+	}
+	if step := request.Steps[0]; step.Task != "brief.md" || len(step.Hide) != 1 {
+		t.Fatalf("the run lost its task or hide: %+v", step)
+	}
+}
+
+// A runner from before parallel groups would run a group as a step with no
+// command, so a pipeline with one goes only to a runner that lists them.
+func TestAPipelineWithAGroupNeedsARunnerThatRunsGroups(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"review": {Name: "review", Steps: []runner.Step{
+				{Name: "checkout", Run: "checkout.sh"},
+				{Name: "review", Parallel: []runner.Step{{Name: "blind", Run: "blind.sh"}, {Name: "edge", Run: "edge.sh"}}},
+			}},
+		},
+	}
+	if _, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "review", Body: "Do it", Agent: "review", CreatedBy: "alice", SourceKey: "review",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stage2 := []string{protocol.FeatureControlFlow, protocol.FeatureTaskAndHide}
+	if request, err := e.Assign(t.Context(), "stage-2-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage2); err != nil || request != nil {
+		t.Fatalf("stage 2 runner got %+v, err %v, want nothing", request, err)
+	}
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	if err != nil || request == nil {
+		t.Fatalf("new runner got %+v, err %v", request, err)
+	}
+	if group := request.Steps[1]; len(group.Parallel) != 2 || group.Parallel[1].Run != "edge.sh" {
+		t.Fatalf("the run lost its branches: %+v", group)
+	}
+}
+
+// A runner from before loops would run a loop as a step with no command and
+// ignore a budget, so a pipeline with either goes only to a runner that lists
+// loops, and the budget goes with the run.
+func TestALoopOrABudgetNeedsARunnerThatRunsLoops(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"polish": {Name: "polish", Budget: &runner.Budget{Cost: 2.5}, Steps: []runner.Step{
+				{Name: "checkout", Run: "checkout.sh"},
+				{Name: "polish", Loop: &runner.Loop{Max: 3, Until: "steps.fix.outcome == 'success'", Steps: []runner.Step{{Name: "fix", Run: "fix.sh"}}}},
+			}},
+		},
+	}
+	if _, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "polish", Body: "Do it", Agent: "polish", CreatedBy: "alice", SourceKey: "polish",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stage3 := []string{protocol.FeatureControlFlow, protocol.FeatureTaskAndHide, protocol.FeatureParallel}
+	if request, err := e.Assign(t.Context(), "stage-3-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage3); err != nil || request != nil {
+		t.Fatalf("stage 3 runner got %+v, err %v, want nothing", request, err)
+	}
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	if err != nil || request == nil {
+		t.Fatalf("new runner got %+v, err %v", request, err)
+	}
+	if request.Budget == nil || request.Budget.Cost != 2.5 || request.Steps[1].Loop == nil || request.Steps[1].Loop.Max != 3 {
+		t.Fatalf("request = %+v", request)
+	}
+}

@@ -421,6 +421,35 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE automations ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// Pipeline control flow: what each step wrote to $MACHINIST_OUTPUT,
+		// and why a step was skipped (its condition was false, or an earlier
+		// step stopped the run) or went on after failing.
+		version: 16,
+		statements: []string{
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS outputs TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS detail TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS stage_group TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS iteration INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
+	{
+		// Every saved version of a pipeline, agent, script or prompt, so an
+		// editor can look back and restore one. What is there now is the
+		// first version kept.
+		version: 17,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS factory_item_versions (
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version BIGINT NOT NULL,
+  body TEXT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, name, version))`,
+			`INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at) SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

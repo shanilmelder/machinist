@@ -85,3 +85,51 @@ func TestFactoryWritesAreAllOrNothingAndOrdered(t *testing.T) {
 		t.Fatalf("the automation follows the rename: %+v, %v", automation, err)
 	}
 }
+
+func TestEachSaveOfAFactoryItemIsKept(t *testing.T) {
+	store := openStore(t)
+	ctx := t.Context()
+	revision := int64(0)
+	save := func(body string) {
+		t.Helper()
+		next, err := store.WriteFactory(ctx, FactoryWrite{Revision: revision, Actor: "alice", Put: []FactoryItem{{Kind: FactoryPipeline, Name: "ship", Body: body}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		revision = next
+	}
+	for _, body := range []string{"one", "two", "three"} {
+		save(body)
+	}
+	versions, err := store.FactoryVersions(ctx, FactoryPipeline, "ship")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(versions) != 3 || versions[0].Version != 3 || versions[2].Version != 1 || versions[0].UpdatedBy != "alice" || versions[0].UpdatedAt.IsZero() {
+		t.Fatalf("versions = %+v", versions)
+	}
+	first, err := store.FactoryVersion(ctx, FactoryPipeline, "ship", 1)
+	if err != nil || first.Body != "one" {
+		t.Fatalf("version 1 = %+v, %v", first, err)
+	}
+	if _, err := store.FactoryVersion(ctx, FactoryPipeline, "ship", 9); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("version 9: err = %v", err)
+	}
+
+	// Only the newest KeptVersions stay.
+	for range KeptVersions {
+		save("again")
+	}
+	versions, _ = store.FactoryVersions(ctx, FactoryPipeline, "ship")
+	if len(versions) != KeptVersions || versions[len(versions)-1].Version != 4 {
+		t.Fatalf("kept %d versions, oldest %d", len(versions), versions[len(versions)-1].Version)
+	}
+
+	// A deleted item takes its versions with it.
+	if _, err := store.WriteFactory(ctx, FactoryWrite{Revision: revision, Delete: []FactoryItem{{Kind: FactoryPipeline, Name: "ship"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if versions, _ := store.FactoryVersions(ctx, FactoryPipeline, "ship"); len(versions) != 0 {
+		t.Fatalf("versions after delete = %+v", versions)
+	}
+}

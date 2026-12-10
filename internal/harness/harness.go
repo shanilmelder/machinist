@@ -191,6 +191,16 @@ func isLinkBoundary(b byte) bool {
 // The runner reads it after the step and adds it to the step's result.
 const UsageFile = "usage.json"
 
+// UsagePath is where an agent in a step records its usage: MACHINIST_USAGE
+// when the runner set it, which it does for each branch of a parallel group,
+// or UsageFile in the control directory.
+func UsagePath(control string) string {
+	if path := strings.TrimSpace(os.Getenv("MACHINIST_USAGE")); path != "" {
+		return path
+	}
+	return filepath.Join(control, UsageFile)
+}
+
 // NoSlot is the slot of usage that belongs to no recorded agent, such as an
 // agent run with machinist agent-log. Its model goes to the last agent recorded.
 const NoSlot = -1

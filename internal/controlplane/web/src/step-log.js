@@ -12,37 +12,62 @@ function stepName(event) {
   return null;
 }
 
+// stepKey tells apart the times a loop's step ran, which share its name.
+export function stepKey(step) {
+  return step.iteration ? `${step.name}#${step.iteration}` : step.name;
+}
+
 // steps turns a run's events into its steps, in the order they ran, with what
 // each one printed. stages, from the finished run, adds each step's result.
 // While the run is going, the last step that started is the one running.
 export function steps(events = [], stages = [], runStatus = "") {
   const found = [];
+  // Each step decodes its own streams, since a group's branches print at once.
   const decoders = new Map();
+  const byName = new Map();
   let current = null;
   for (const event of events) {
     const name = stepName(event);
     if (name !== null) {
-      current = { name, output: "", started_at: event.time };
+      current = { name, output: "", started_at: event.time, group: event.group || "", iteration: event.iteration || 0 };
       found.push(current);
-      decoders.clear();
+      byName.set(stepKey(current), current);
+      decoders.set(current, new Map());
       continue;
     }
-    if (!current || event.type !== "process.output" || event.encoding !== "base64") continue;
+    // A branch says when it ends, while the group's other branches go on.
+    const named = event.step ? byName.get(stepKey({ name: event.step, iteration: event.iteration })) : null;
+    if (event.type === "run.completed" && named) {
+      named.ended = /(?:^| )state=(\S+)/.exec(event.message || "")?.[1] || "";
+      continue;
+    }
+    if (event.type !== "process.output" || event.encoding !== "base64") continue;
+    // An event names its step when the runner says; older runs go by order.
+    const step = event.step ? named : current;
+    if (!step) continue;
     try {
       const stream = event.stream || "stdout";
-      if (!decoders.has(stream)) decoders.set(stream, new TextDecoder());
+      const streams = decoders.get(step);
+      if (!streams.has(stream)) streams.set(stream, new TextDecoder());
       const bytes = Uint8Array.from(atob(event.data), char => char.charCodeAt(0));
-      current.output = (current.output + decoders.get(stream).decode(bytes, { stream: true })).slice(-outputLimit);
+      step.output = (step.output + streams.get(stream).decode(bytes, { stream: true })).slice(-outputLimit);
     } catch { /* One malformed chunk does not hide the rest. */ }
   }
   const going = runStatus === "running" || runStatus === "queued";
-  const started = new Map(found.map(step => [step.name, step]));
-  const named = stages.length ? stages : found.map(step => ({ name: step.name }));
+  const started = new Map(found.map(step => [stepKey(step), step]));
+  const named = stages.length ? stages : found.map(step => ({ name: step.name, iteration: step.iteration }));
+  // While the run goes, the last step that started is running, and so is
+  // every branch of its group that has not ended.
+  const last = found[found.length - 1];
+  const runningGroup = last?.group || "";
   return named.map((stage, index) => {
-    const step = started.get(stage.name) || { name: stage.name, output: "" };
+    const step = started.get(stepKey(stage)) || { name: stage.name, output: "" };
     let state = stage.state;
+    if (!state && going && step.ended) state = step.ended;
+    if (!state && going && runningGroup && (step.group === runningGroup || step.name === runningGroup)) state = "running";
     if (!state) state = going && index === named.length - 1 ? "running" : going ? "succeeded" : "unknown";
-    const result = { ...step, kind: stage.kind || "", state, outcome: stage.outcome || "", duration_millis: stage.duration_millis, error: stage.error || "", tokens: stage.tokens, cost: stage.cost, cost_unknown: !!stage.cost_unknown };
+    const { ended: _ended, ...shown } = step;
+    const result = { ...shown, kind: stage.kind || "", group: stage.group || step.group || "", iteration: stage.iteration || step.iteration || 0, state, outcome: stage.outcome || "", detail: stage.detail || "", outputs: stage.outputs || null, duration_millis: stage.duration_millis, error: stage.error || "", tokens: stage.tokens, cost: stage.cost, cost_unknown: !!stage.cost_unknown };
     // Only a recorded result of a step that ran says which agents ran. A state
     // inferred while the run goes, or a skip, leaves agents unset, so the
     // pipeline shows the planned ones.
@@ -77,13 +102,15 @@ export function pollEvents(run) {
 // otherwise the ones the preset says it runs.
 export function pipeline(presetSteps = [], ran = [], runStatus = "") {
   const going = !runStatus || runStatus === "running" || runStatus === "queued" || runStatus === "waiting";
-  const preset = presetSteps.map(step => typeof step === "string" ? { name: step, agents: [] } : { name: step.name, agents: step.agents || [] });
+  const preset = presetSteps.map(step => typeof step === "string" ? { name: step, agents: [], group: "", kind: "" } : { name: step.name, agents: step.agents || [], group: step.group || "", kind: step.kind || "" });
   const planned = new Map(preset.map(step => [step.name, step.agents]));
+  const groups = new Map(preset.map(step => [step.name, step.group]));
+  const kinds = new Map(preset.map(step => [step.name, step.kind]));
   const seen = new Map(ran.map(step => [step.name, step]));
   const names = ran.length && ran.some(step => !planned.has(step.name)) ? ran.map(step => step.name) : preset.length ? preset.map(step => step.name) : ran.map(step => step.name);
   return names.map(name => {
     const step = seen.get(name) || { name, output: "", error: "", state: going ? "pending" : "skipped" };
-    return { ...step, agents: Array.isArray(step.agents) ? step.agents : planned.get(name) || [] };
+    return { ...step, kind: step.kind || kinds.get(name) || "", group: step.group || groups.get(name) || "", agents: Array.isArray(step.agents) ? step.agents : planned.get(name) || [] };
   });
 }
 

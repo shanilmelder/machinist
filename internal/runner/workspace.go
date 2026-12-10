@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/flow"
 	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -206,13 +208,23 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	}
 	// Every step appends to one event log, so the sequence numbers stay
 	// continuous for the whole run.
-	log, err := newEventLogForSteps(filepath.Join(runDirectory, "events.jsonl"), len(request.Steps))
+	stageCount := len(request.Steps)
+	for _, step := range request.Steps {
+		stageCount += len(step.Parallel)
+		if step.Loop != nil {
+			stageCount += step.Loop.Max * len(step.Loop.Steps)
+		}
+	}
+	log, err := newEventLogForSteps(filepath.Join(runDirectory, "events.jsonl"), stageCount)
 	if err != nil {
 		return RunResult{State: StateFailed, Error: err.Error()}
 	}
 
 	output := RunResult{State: StateSucceeded}
-	results := make([]protocol.StageResult, len(request.Steps))
+	// Each step has its stage, then, for a group, one for each branch, and,
+	// for a loop, one for each of its steps each time round. A loop that
+	// has not run shows its steps once.
+	stages := make([][]protocol.StageResult, len(request.Steps))
 	for index, step := range request.Steps {
 		kind := "step"
 		switch {
@@ -220,8 +232,41 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			kind = "gate"
 		case step.Trigger != nil:
 			kind = "trigger"
+		case len(step.Parallel) > 0:
+			kind = protocol.StageKindGroup
+		case step.Loop != nil:
+			kind = protocol.StageKindLoop
 		}
-		results[index] = protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped}
+		stages[index] = append(stages[index], protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped})
+		for _, inner := range step.Body() {
+			stages[index] = append(stages[index], protocol.StageResult{Name: inner.Name, Kind: "step", State: protocol.StageSkipped, Group: step.Name})
+		}
+	}
+	stagesOf := func(index int) []protocol.StageResult { return stages[index] }
+	allStages := func() []protocol.StageResult { return slices.Concat(stages...) }
+	// overBudget says why the run may not start another step: it has spent
+	// its budget.
+	overBudget := func() error {
+		if request.Budget == nil {
+			return nil
+		}
+		var tokens int64
+		var cost float64
+		for _, stage := range allStages() {
+			if stage.Tokens != nil {
+				tokens += *stage.Tokens
+			}
+			if stage.Cost != nil {
+				cost += *stage.Cost
+			}
+		}
+		if limit := request.Budget.Tokens; limit > 0 && tokens >= limit {
+			return fmt.Errorf("the run has spent its budget of %d tokens (%d so far)", limit, tokens)
+		}
+		if limit := request.Budget.Cost; limit > 0 && cost >= limit {
+			return fmt.Errorf("the run has spent its budget of $%.2f ($%.2f so far)", limit, cost)
+		}
+		return nil
 	}
 	resumeIdx := -1
 	checkoutIdx := -1
@@ -229,15 +274,42 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		resumeIdx = stepIndex(request.Steps, request.ResumeFromStep)
 		if resumeIdx < 0 {
 			_ = log.close()
-			return RunResult{State: StateFailed, Error: fmt.Sprintf("resume step %q is not in the preset", request.ResumeFromStep), Stages: results}
+			return RunResult{State: StateFailed, Error: fmt.Sprintf("resume step %q is not in the preset", request.ResumeFromStep), Stages: allStages()}
 		}
 		checkoutIdx = stepIndex(request.Steps, "checkout")
 	}
 	restored := false
+	steps := newStepFlow(workspace.Control, request.Inputs)
+	// stoppedBy names the step that wrote MACHINIST_STOP, and stopReason is
+	// what it wrote. Every step after it is skipped.
+	var stoppedBy, stopReason string
+	// fail ends the run at a step for a reason of the runner's own, not the
+	// step's command.
+	fail := func(index int, message string) {
+		entry := &stages[index][0]
+		entry.State = string(StateFailed)
+		entry.Error = message
+		output.State = StateFailed
+		output.FailedStep = request.Steps[index].Name
+		output.Error = fmt.Sprintf("step %s: %s", request.Steps[index].Name, message)
+	}
+	// skip marks a step that did not run, and its branches, with why.
+	skip := func(index int, outcome, detail string) error {
+		for position := range stagesOf(index) {
+			entry := &stagesOf(index)[position]
+			entry.Outcome, entry.Detail = outcome, detail
+			if err := steps.record(entry.Name, flow.OutcomeSkipped, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	deadline := time.Now().Add(time.Duration(request.TimeoutMillis) * time.Millisecond)
 	for index, step := range request.Steps {
 		if resumeIdx >= 0 && index < resumeIdx && index != checkoutIdx {
-			results[index].Outcome = protocol.StageOutcomeResumed
+			for position := range stagesOf(index) {
+				stagesOf(index)[position].Outcome = protocol.StageOutcomeResumed
+			}
 			continue
 		}
 		if resumeIdx >= 0 && index == resumeIdx && !restored {
@@ -248,9 +320,28 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				break
 			}
 			restored = true
+			if err := steps.load(); err != nil {
+				fail(index, err.Error())
+				break
+			}
 		}
+		if stoppedBy != "" {
+			_ = skip(index, protocol.StageOutcomeStopped, "Stopped by "+stoppedBy+".")
+			continue
+		}
+		if allowed, err := steps.allows(step); err != nil {
+			fail(index, err.Error())
+			break
+		} else if !allowed {
+			_ = log.append("step.skipped", "", "name="+step.Name)
+			if err := skip(index, protocol.StageOutcomeConditionFalse, "Skipped: "+step.If+" was false."); err != nil {
+				fail(index, fmt.Sprintf("save %s: %v", protocol.StepsFile, err))
+				break
+			}
+			continue
+		}
+		entry := &stages[index][0]
 		if step.Gate != nil {
-			entry := &results[index]
 			if errors.Is(ctx.Err(), context.Canceled) {
 				entry.State = string(StateCancelled)
 				entry.Error = "run cancelled"
@@ -264,36 +355,24 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			var extraFiles []string
 			if step.Gate.Details != "" {
 				if !protocol.ValidControlFileName(step.Gate.Details) {
-					entry.State = string(StateFailed)
-					entry.Error = fmt.Sprintf("invalid gate details filename %q", step.Gate.Details)
-					output.State = StateFailed
-					output.FailedStep = step.Name
-					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					fail(index, fmt.Sprintf("invalid gate details filename %q", step.Gate.Details))
 					break
 				}
 				var readErr error
 				details, readErr = readControlFile(workspace.Control, step.Gate.Details)
 				if readErr != nil {
-					entry.State = string(StateFailed)
-					entry.Error = fmt.Sprintf("read gate details %s: %v", step.Gate.Details, readErr)
-					output.State = StateFailed
-					output.FailedStep = step.Name
-					output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
+					fail(index, fmt.Sprintf("read gate details %s: %v", step.Gate.Details, readErr))
 					break
 				}
 				extraFiles = append(extraFiles, step.Gate.Details)
 			}
 			cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, extraFiles...)
 			if cpErr != nil {
-				entry.State = string(StateFailed)
 				if errors.Is(cpErr, errCheckpointTooLarge) {
-					entry.Error = fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr)
+					fail(index, fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr))
 				} else {
-					entry.Error = fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, cpErr)
+					fail(index, fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, cpErr))
 				}
-				output.State = StateFailed
-				output.FailedStep = step.Name
-				output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
 				break
 			}
 			entry.State = protocol.StageWaiting
@@ -304,7 +383,6 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			break
 		}
 		if step.Trigger != nil {
-			entry := &results[index]
 			if errors.Is(ctx.Err(), context.Canceled) {
 				entry.State = string(StateCancelled)
 				entry.Error = "run cancelled"
@@ -334,32 +412,72 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				Vars:   vars,
 			})
 			entry.State = string(StateSucceeded)
+			if err := steps.record(step.Name, flow.OutcomeSuccess, nil); err != nil {
+				fail(index, fmt.Sprintf("save %s: %v", protocol.StepsFile, err))
+				break
+			}
 			continue
+		}
+		if err := overBudget(); err != nil {
+			fail(index, err.Error())
+			break
 		}
 		workspace.Environment = freshToken(ctx, request, workspace.Environment)
 		beforeResult, _ := readControlFile(workspace.Control, "result.md")
-		stderr := &lastLine{}
-		result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), stderr)
-		if result.State == "" {
-			result.State = StateFailed
+		restoreHidden, hideErr := hidePaths(ctx, workspace, step.Hide)
+		if hideErr != nil {
+			fail(index, hideErr.Error())
+			_ = steps.record(step.Name, flow.OutcomeFailure, nil)
+			break
 		}
-		entry := &results[index]
-		entry.State = string(result.State)
-		entry.DurationMillis = result.DurationMillis
-		stepUsage(workspace.Control, entry)
-		if result.State != StateSucceeded {
-			output.State = result.State
+		var done stepDone
+		switch {
+		case len(step.Parallel) > 0:
+			done = runGroup(ctx, request, step, workspace, dataDirectory, log, deadline, steps, stagesOf(index))
+		case step.Loop != nil:
+			done = runLoop(ctx, request, step, workspace, dataDirectory, log, deadline, steps, &stages[index], overBudget)
+			// A loop adds its steps' stages as it goes.
+			entry = &stages[index][0]
+		default:
+			done = runCommand(ctx, request, step, workspace, dataDirectory, log, deadline, workspace.Control, entry)
+			done.by = step.Name
+		}
+		// The hidden paths come back whatever the step did. If they cannot,
+		// the run ends here, even with continue_on_error, so no later step
+		// runs on a working tree missing them.
+		if restoreErr := restoreHidden(); restoreErr != nil {
+			done.err = errors.Join(done.err, restoreErr)
+			if done.state == StateSucceeded {
+				done.state = StateFailed
+			}
+			done.continued, done.stop = false, ""
+			entry.State, entry.Outcome, entry.Detail = string(done.state), "", ""
+			entry.Error = done.err.Error()
+		}
+		outcome := flow.OutcomeSuccess
+		switch {
+		case done.state != StateSucceeded || done.continued:
+			outcome = flow.OutcomeFailure
+		case done.skipped:
+			outcome = flow.OutcomeSkipped
+		}
+		if recordErr := steps.record(step.Name, outcome, done.outputs); recordErr != nil && done.state == StateSucceeded {
+			done.state, done.err = StateFailed, fmt.Errorf("save %s: %w", protocol.StepsFile, recordErr)
+			entry.State, entry.Error = string(done.state), done.err.Error()
+		}
+		if done.continued {
+			// A group's branches and a loop's steps each said so as they ended.
+			if len(step.Body()) == 0 {
+				_ = log.forStep(step.Name).append("step.continued", "", "name="+step.Name)
+			}
+			continue
+		}
+		if done.state != StateSucceeded {
+			output.State = done.state
 			output.FailedStep = step.Name
-			if err != nil {
-				entry.Error = err.Error()
-			}
-			// A failed step's own last word on stderr is usually why it failed.
-			if said := stderr.String(); said != "" && result.State == StateFailed {
-				entry.Error = strings.TrimPrefix(entry.Error+": "+said, ": ")
-			}
 			output.Error = fmt.Sprintf("step %s: %s", step.Name, entry.Error)
 			// Keep an explanation the failing step left in result.md.
-			if result.State == StateFailed || result.State == StateTimedOut {
+			if done.state == StateFailed || done.state == StateTimedOut {
 				if summary, readErr := readControlFile(workspace.Control, "result.md"); readErr == nil && summary != "" && summary != beforeResult {
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
@@ -379,18 +497,30 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				break
 			}
 			restored = true
+			if err := steps.load(); err != nil {
+				fail(resumeIdx, err.Error())
+				break
+			}
+		}
+		if done.stop != "" {
+			stoppedBy, stopReason = done.by, done.stop
+			_ = log.append("run.stopped", "", "name="+done.by)
 		}
 	}
 	if output.State == StateSucceeded && output.Report == nil {
 		output.Report, err = finalReport(workspace.Control)
 		if err != nil {
 			output.State, output.Error = StateFailed, err.Error()
+		} else if stoppedBy != "" && output.Report.Summary == defaultSummary {
+			// A run a step stopped early reports why, unless a step left
+			// result.md to say more.
+			output.Report.Summary = stopReason
 		}
 	}
 	if err := log.close(); err != nil && output.Error == "" {
 		output.Error = err.Error()
 	}
-	output.Stages = results
+	output.Stages = allStages()
 	output.Patch = savedPatch(workspace.Control)
 	if output.State == StateSucceeded {
 		output.Ship = handedOver(workspace.Control)
@@ -536,7 +666,318 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	return env
 }
 
-func runStep(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, remaining time.Duration, stderr io.Writer) (Result, error) {
+// stepDone is how a command step or a group ended.
+type stepDone struct {
+	state State
+	err   error
+	// continued is a failure continue_on_error lets the run go on after.
+	continued bool
+	// outputs are what a command step wrote to MACHINIST_OUTPUT.
+	outputs map[string]string
+	// stop is what a step that succeeded wrote to MACHINIST_STOP, and by is
+	// the step that wrote it: the step itself, or a group's branch.
+	stop, by string
+	// skipped is a group none of whose branches ran.
+	skipped bool
+}
+
+// runCommand runs one command step with its MACHINIST_OUTPUT, MACHINIST_STOP
+// and usage file in dir, and fills in its stage.
+func runCommand(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, dir string, entry *protocol.StageResult) stepDone {
+	if err := clearStepFiles(dir); err != nil {
+		entry.State, entry.Error = string(StateFailed), err.Error()
+		return stepDone{state: StateFailed, err: err}
+	}
+	stderr := &lastLine{}
+	result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), dir, stderr)
+	done := stepDone{state: result.State, err: err}
+	if done.state == "" {
+		done.state = StateFailed
+	}
+	entry.DurationMillis = result.DurationMillis
+	stepUsage(dir, entry)
+	// Outputs are kept even from a failed step, so a step that goes on after
+	// failing can say why. A malformed file fails the step.
+	outputs, outputErr := stepOutputs(dir)
+	done.outputs, entry.Outputs = outputs, outputs
+	if outputErr != nil && done.state == StateSucceeded {
+		done.state, done.err = StateFailed, outputErr
+	}
+	if done.state == StateSucceeded {
+		reason, stopErr := stepStop(dir)
+		if stopErr != nil {
+			done.state, done.err = StateFailed, fmt.Errorf("read MACHINIST_STOP: %w", stopErr)
+		}
+		done.stop = reason
+	}
+	entry.State = string(done.state)
+	if done.state == StateSucceeded {
+		return done
+	}
+	if done.err != nil {
+		entry.Error = done.err.Error()
+	}
+	// A failed step's own last word on stderr is usually why it failed.
+	if said := stderr.String(); said != "" && done.state == StateFailed {
+		entry.Error = strings.TrimPrefix(entry.Error+": "+said, ": ")
+	}
+	// continue_on_error lets the run go on after a failure or a timeout, but
+	// never after the run was cancelled.
+	if step.ContinueOnError && done.state != StateCancelled && ctx.Err() == nil {
+		done.continued = true
+		entry.Outcome = protocol.StageOutcomeContinued
+		entry.Detail = "Failed, and continue_on_error let the run go on."
+	}
+	return done
+}
+
+// branchesDirectory holds each branch's MACHINIST_OUTPUT, MACHINIST_STOP and
+// usage file, so branches running side by side keep their own.
+const branchesDirectory = "branches"
+
+// runGroup runs a group's branches side by side and fills in their stages:
+// stages[0] is the group's, then one per branch. Each branch's condition is
+// read against the steps before the group. A branch that fails without
+// continue_on_error cancels the others, and the group fails with it.
+func runGroup(ctx context.Context, request RunRequest, group Step, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, steps *stepFlow, stages []protocol.StageResult) stepDone {
+	entry := &stages[0]
+	started := time.Now()
+	_ = log.forStep(group.Name).append("step.started", "", "name="+group.Name)
+	branchCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	allowed := make([]bool, len(group.Parallel))
+	for index, branch := range group.Parallel {
+		ok, err := steps.allows(branch)
+		if err != nil {
+			entry.State, entry.Error = string(StateFailed), branch.Name+": "+err.Error()
+			return stepDone{state: StateFailed, err: errors.New(entry.Error)}
+		}
+		allowed[index] = ok
+	}
+	done := make([]stepDone, len(group.Parallel))
+	var mu sync.Mutex
+	firstFailed := ""
+	var wait sync.WaitGroup
+	for index, branch := range group.Parallel {
+		if !allowed[index] {
+			continue
+		}
+		dir := filepath.Join(workspace.Control, branchesDirectory, branch.Name)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			stages[index+1].State, stages[index+1].Error = string(StateFailed), err.Error()
+			done[index] = stepDone{state: StateFailed, err: err}
+			mu.Lock()
+			if firstFailed == "" {
+				firstFailed = branch.Name
+			}
+			mu.Unlock()
+			cancel()
+			break
+		}
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			result := runCommand(branchCtx, request, branch, workspace, dataDirectory, log.forBranch(group.Name, branch.Name), deadline, dir, &stages[index+1])
+			done[index] = result
+			if result.state != StateSucceeded && !result.continued {
+				mu.Lock()
+				if firstFailed == "" {
+					firstFailed = branch.Name
+					cancel()
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wait.Wait()
+	entry.DurationMillis = time.Since(started).Milliseconds()
+
+	groupDone := stepDone{state: StateSucceeded, skipped: true}
+	failedBranch := -1
+	for index, branch := range group.Parallel {
+		stage := &stages[index+1]
+		outcome := flow.OutcomeSkipped
+		switch {
+		case !allowed[index]:
+			stage.Outcome = protocol.StageOutcomeConditionFalse
+			stage.Detail = "Skipped: " + branch.If + " was false."
+			_ = log.forBranch(group.Name, branch.Name).append("step.skipped", "", "name="+branch.Name)
+		case done[index].state == "":
+			// Never started, because a branch before it could not.
+		case done[index].state == StateSucceeded:
+			groupDone.skipped = false
+			outcome = flow.OutcomeSuccess
+			if done[index].stop != "" && groupDone.stop == "" {
+				groupDone.stop, groupDone.by = done[index].stop, branch.Name
+			}
+		default:
+			outcome = flow.OutcomeFailure
+			groupDone.skipped = false
+			if done[index].continued {
+				groupDone.continued = true
+				_ = log.forBranch(group.Name, branch.Name).append("step.continued", "", "name="+branch.Name)
+			} else if branch.Name == firstFailed {
+				failedBranch = index
+			} else if done[index].state == StateCancelled && ctx.Err() == nil {
+				stage.Detail = "Stopped because " + firstFailed + " failed."
+			}
+		}
+		if err := steps.record(branch.Name, outcome, done[index].outputs); err != nil && failedBranch < 0 {
+			failedBranch = index
+			done[index] = stepDone{state: StateFailed, err: fmt.Errorf("save %s: %w", protocol.StepsFile, err)}
+			stage.State, stage.Error = string(StateFailed), done[index].err.Error()
+		}
+	}
+	switch {
+	case failedBranch >= 0:
+		branch := group.Parallel[failedBranch]
+		groupDone = stepDone{state: done[failedBranch].state, err: done[failedBranch].err}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			groupDone.state = StateCancelled
+		}
+		entry.State = string(groupDone.state)
+		entry.Error = branch.Name + ": " + stages[failedBranch+1].Error
+	case groupDone.continued:
+		entry.State = string(StateFailed)
+		entry.Outcome = protocol.StageOutcomeContinued
+		entry.Detail = "A branch failed, and continue_on_error let the run go on."
+	default:
+		entry.State = string(StateSucceeded)
+	}
+	return groupDone
+}
+
+// runLoop runs a loop's steps in turn, then reads its until, and goes round
+// again while it is false and fewer than Max times have run. Each time round
+// adds a stage for each of its steps to stages, after the loop's own. A step
+// that fails without continue_on_error fails the loop, and one that stops
+// the run ends it. overBudget is checked before each step starts.
+func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, steps *stepFlow, stages *[]protocol.StageResult, overBudget func() error) stepDone {
+	started := time.Now()
+	_ = log.forStep(loop.Name).append("step.started", "", "name="+loop.Name)
+	// The loop's steps show each time they run, not once beforehand.
+	*stages = (*stages)[:1]
+	finish := func(done stepDone, state State, message string) stepDone {
+		entry := &(*stages)[0]
+		entry.DurationMillis = time.Since(started).Milliseconds()
+		entry.State = string(state)
+		if state == StateSucceeded {
+			entry.Detail = message
+		} else {
+			entry.Error = message
+		}
+		done.state = state
+		if done.err == nil && state != StateSucceeded {
+			done.err = errors.New(message)
+		}
+		return done
+	}
+	until, err := flow.Parse(loop.Loop.Until)
+	if err != nil {
+		return finish(stepDone{}, StateFailed, fmt.Sprintf("until %q: %v", loop.Loop.Until, err))
+	}
+	iteration := 0
+	outputs := func() map[string]string { return map[string]string{"iteration": strconv.Itoa(iteration)} }
+	for iteration < loop.Loop.Max {
+		iteration++
+		// Conditions in the loop read how many times it has started.
+		if err := steps.record(loop.Name, "", outputs()); err != nil {
+			return finish(stepDone{outputs: outputs()}, StateFailed, fmt.Sprintf("save %s: %v", protocol.StepsFile, err))
+		}
+		environment := append(slices.Clone(workspace.Environment), "MACHINIST_ITERATION="+strconv.Itoa(iteration))
+		for _, step := range loop.Loop.Steps {
+			*stages = append(*stages, protocol.StageResult{Name: step.Name, Kind: "step", State: protocol.StageSkipped, Group: loop.Name, Iteration: iteration})
+			position := len(*stages) - 1
+			stage := func() *protocol.StageResult { return &(*stages)[position] }
+			// failed ends the loop at this step, naming the time round.
+			failed := func(done stepDone, message string) stepDone {
+				done.outputs = outputs()
+				return finish(done, done.state, fmt.Sprintf("%s (time %d): %s", step.Name, iteration, message))
+			}
+			view := log.forIteration(loop.Name, step.Name, iteration)
+			if err := overBudget(); err != nil {
+				stage().State, stage().Error = string(StateFailed), err.Error()
+				return failed(stepDone{state: StateFailed, err: err}, err.Error())
+			}
+			allowed, err := steps.allows(step)
+			if err != nil {
+				stage().State, stage().Error = string(StateFailed), err.Error()
+				return failed(stepDone{state: StateFailed, err: err}, err.Error())
+			}
+			if !allowed {
+				stage().Outcome = protocol.StageOutcomeConditionFalse
+				stage().Detail = "Skipped: " + step.If + " was false."
+				_ = view.append("step.skipped", "", "name="+step.Name)
+				_ = steps.record(step.Name, flow.OutcomeSkipped, nil)
+				continue
+			}
+			restoreHidden, hideErr := hidePaths(ctx, workspace, step.Hide)
+			if hideErr != nil {
+				stage().State, stage().Error = string(StateFailed), hideErr.Error()
+				_ = steps.record(step.Name, flow.OutcomeFailure, nil)
+				return failed(stepDone{state: StateFailed, err: hideErr}, hideErr.Error())
+			}
+			round := workspace
+			round.Environment = environment
+			done := runCommand(ctx, request, step, round, dataDirectory, view, deadline, workspace.Control, stage())
+			if restoreErr := restoreHidden(); restoreErr != nil {
+				done.err = errors.Join(done.err, restoreErr)
+				done.state, done.continued, done.stop = StateFailed, false, ""
+				stage().State, stage().Outcome, stage().Detail, stage().Error = string(StateFailed), "", "", done.err.Error()
+			}
+			outcome := flow.OutcomeSuccess
+			if done.state != StateSucceeded {
+				outcome = flow.OutcomeFailure
+			}
+			if err := steps.record(step.Name, outcome, done.outputs); err != nil && done.state == StateSucceeded {
+				done.state, done.err = StateFailed, fmt.Errorf("save %s: %w", protocol.StepsFile, err)
+				stage().State, stage().Error = string(StateFailed), done.err.Error()
+			}
+			if done.continued {
+				_ = view.append("step.continued", "", "name="+step.Name)
+				continue
+			}
+			if done.state != StateSucceeded {
+				return failed(stepDone{state: done.state, err: done.err}, stage().Error)
+			}
+			if done.stop != "" {
+				// The run ends here, so the loop does too, having done its work.
+				return finish(stepDone{outputs: outputs(), stop: done.stop, by: step.Name}, StateSucceeded, fmt.Sprintf("Stopped by %s the %s time round.", step.Name, ordinal(iteration)))
+			}
+		}
+		if until.Eval(steps.state) {
+			return finish(stepDone{outputs: outputs()}, StateSucceeded, fmt.Sprintf("Done after %d %s: %s held.", iteration, plural(iteration, "time", "times"), loop.Loop.Until))
+		}
+	}
+	message := fmt.Sprintf("Ran %d %s, and %s never held.", iteration, plural(iteration, "time", "times"), loop.Loop.Until)
+	if loop.ContinueOnError && ctx.Err() == nil {
+		done := finish(stepDone{outputs: outputs(), continued: true}, StateFailed, message)
+		entry := &(*stages)[0]
+		entry.Outcome, entry.Detail = protocol.StageOutcomeContinued, message+" continue_on_error let the run go on."
+		_ = log.forStep(loop.Name).append("step.continued", "", "name="+loop.Name)
+		return done
+	}
+	return finish(stepDone{outputs: outputs()}, StateFailed, message)
+}
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
+}
+
+// ordinal spells a small count as first, second, and so on.
+func ordinal(count int) string {
+	words := []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"}
+	if count >= 1 && count <= len(words) {
+		return words[count-1]
+	}
+	return strconv.Itoa(count) + "th"
+}
+
+func runStep(ctx context.Context, request RunRequest, step Step, workspace Workspace, dataDirectory string, log *eventLog, remaining time.Duration, dir string, stderr io.Writer) (Result, error) {
+	log = log.forStep(step.Name)
 	if remaining <= 0 {
 		return Result{State: StateTimedOut}, errors.New("the run timed out before this step started")
 	}
@@ -554,8 +995,13 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 	if err := log.append("step.started", "", "name="+step.Name); err != nil {
 		return Result{}, err
 	}
+	environment := append(stepOverrideEnvironment(workspace.Environment, step),
+		"MACHINIST_OUTPUT="+filepath.Join(dir, stepOutputFile),
+		"MACHINIST_STOP="+filepath.Join(dir, stepStopFile),
+		"MACHINIST_USAGE="+filepath.Join(dir, harness.UsageFile),
+	)
 	return Execute(ctx, Options{
-		Environment:   stepOverrideEnvironment(workspace.Environment, step),
+		Environment:   environment,
 		Prompt:        request.Prompt,
 		RunID:         request.RunID,
 		Command:       Command{Name: step.Name, Args: []string{"sh", "-e", "-c", step.Run}, Timeout: timeout, IdleTimeout: idle},

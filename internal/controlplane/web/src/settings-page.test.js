@@ -182,6 +182,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
     if (url === "/api/v1/tickets") return reply(200, { tickets: [] });
     if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
     if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
+    if (url === "/api/v1/blocks") return reply(200, { blocks: [] });
     return reply(404, { error: `no route ${url}` });
   };
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
@@ -519,6 +520,7 @@ test("Settings: cold loads show layout-matched skeletons, cached tab switches re
     if (url === "/api/v1/pipelines") return reply(200, makePipelines());
     if (url === "/api/v1/agents") return reply(200, makeAgents());
     if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
+    if (url === "/api/v1/blocks") return reply(200, { blocks: [] });
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -787,6 +789,7 @@ test("Settings: mutations on cached Repositories and Tokens tabs are not overwri
       return reply(201, { token: secret, name, role, prefix, tokens: tokens.map(token => ({ ...token })) });
     }
     if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
+    if (url === "/api/v1/blocks") return reply(200, { blocks: [] });
     return reply(404, { error: `no route ${url}` });
   };
 
@@ -1006,6 +1009,7 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
     });
     if (url === "/api/v1/agents") return reply(200, { agents: [] });
     if (url === "/api/v1/factory-files") return reply(200, { files: [{ path: "scripts/checkout.sh", body: "#!/bin/sh\ngit clone repo\n", used_by: ["default → checkout"], version: 1 }] });
+    if (url === "/api/v1/blocks") return reply(200, { blocks: [] });
     return reply(404, { error: `no route ${url}` });
   };
 

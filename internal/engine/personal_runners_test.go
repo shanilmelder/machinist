@@ -22,7 +22,7 @@ func ownedTicket(t *testing.T, e *Engine, key, owner string) tickets.Ticket {
 // takes reports which ticket the runner is given, or "" for none.
 func takes(t *testing.T, e *Engine, name string, owner tickets.RunnerOwner) string {
 	t.Helper()
-	request, err := e.Assign(t.Context(), name, owner, []string{"steps"}, nil, false)
+	request, err := e.Assign(t.Context(), name, owner, []string{"steps"}, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,6 +30,18 @@ func (f *Factory) Needs(preset Preset) []string {
 	return needs
 }
 
+// commandsOf is what a step runs: its command, or every branch's.
+func commandsOf(step runner.Step) string {
+	if len(step.Body()) == 0 {
+		return step.Run
+	}
+	commands := make([]string, len(step.Body()))
+	for index, branch := range step.Body() {
+		commands[index] = branch.Run
+	}
+	return strings.Join(commands, "\n")
+}
+
 var agentCall = regexp.MustCompile(`machinist\s+agent\s+([A-Za-z0-9][A-Za-z0-9_-]*)`)
 
 // StepScript is one file from factory/scripts/ referenced by a step's command.
@@ -41,7 +53,7 @@ type StepScript struct {
 // StepScripts returns the files from factory/scripts/ named by step.Run, in
 // order of first appearance, ignoring shell comments.
 func (f *Factory) StepScripts(step runner.Step) []StepScript {
-	text := withoutComments(step.Run)
+	text := withoutComments(commandsOf(step))
 	var scripts []StepScript
 	seen := map[string]bool{}
 	for _, word := range strings.Fields(text) {
@@ -72,6 +84,13 @@ func (f *Factory) StepAgents(step runner.Step) []protocol.Agent {
 }
 
 func (f *Factory) stepResolvedAgents(step runner.Step) []harness.Agent {
+	if len(step.Body()) > 0 {
+		var agents []harness.Agent
+		for _, branch := range step.Body() {
+			agents = append(agents, f.stepResolvedAgents(branch)...)
+		}
+		return agents
+	}
 	text := withoutComments(step.Run)
 	for _, word := range strings.Fields(text) {
 		if script, ok := f.Files["scripts/"+strings.TrimPrefix(word, "./")]; ok {
