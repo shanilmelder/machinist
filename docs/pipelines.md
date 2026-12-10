@@ -59,15 +59,30 @@ works one by one. The job itself changes no code:
    again files nothing twice. The job's result is a checklist of them all, which Machinist
    posts on the GitHub issue the job came from, and each issue says it is part of that one.
 
-Each task runs when its issue gets your trigger label (`github_issues.label`, `machinist` by
-default): label the unblocked ones first, then each blocked one once the pull requests it
-waits on have merged. Machinist starts a job only when someone in
-`github_issues.allowed_users` adds the label, so the filing step leaves labeling to you.
+Machinist then works the issues in order, with no labeling from you. The step hands the
+issues it filed to Machinist as its `filed_issues` output, and on each poll the GitHub
+Issues source starts every issue whose blockers have all closed: the unblocked ones at once,
+then each blocked one as the pull requests it waits on merge. Issues with no blockers between
+them run side by side. Each runs the pipeline its `pipeline:<name>` label names, or
+`github_issues.pipeline`, belongs to the person whose plan filed it, and counts against
+`max_jobs_per_hour`. Starting it adds the trigger label, as for any job, so the issue shows
+Machinist has it.
 
-With the `start` input set to `yes`, it labels the tasks nothing blocks itself. Those start
-only if the step's GitHub token belongs to someone in `allowed_users`: a runner's own
-`GH_TOKEN` of such a person, not a GitHub App, whose issues are labeled by its bot. Set
-`label` if your trigger label is not `machinist`.
+A closed issue counts as done, whoever closed it: close one to skip it, and a blocked issue
+closed before its turn never starts. A job that fails leaves its issue open, so the issues
+waiting on it wait until you finish or close it. An issue you hand to Machinist yourself
+before its turn keeps that job.
+
+This needs no change to `github_issues.allowed_users`: a person approved the plan at its
+gate, so its issues start without a label from an allowed user. Machinist only takes the
+list from a step that runs no agent, in a job whose gate a person approved, and only for a
+repository the GitHub Issues source watches. A plan filed in any other repository waits
+until it is added to `github_issues`.
+
+Start it from a GitHub issue that states the goal, with the `pipeline:plan-to-issues` label
+alongside the trigger label, or from **New job** with the pipeline `plan-to-issues`. The
+token needs permission to write issues, which the GitHub App's **Issues: Read and write**
+gives.
 
 ### Following an issue template
 
@@ -83,15 +98,11 @@ templates in its `.github/ISSUE_TEMPLATE`: by file name, with or without the ext
 - `machinist file-issues --template` files each issue with the template's `title` prefix,
   `labels` and `assignees`. It logs each task that leaves out one of the template's sections,
   and leaves your trigger label off even if the template carries it, so blocked tasks do not
-  start early.
+  start early. If your trigger label (`github_issues.label`) is not `machinist`, pass it as
+  `--label` in the `file-issues` step.
 
 A template's other settings, such as an issue form's required fields, are checked only by
 GitHub's web form, not by the API that files the issues.
-
-Start it from a GitHub issue that states the goal, with the `pipeline:plan-to-issues` label
-alongside the trigger label, or from **New job** with the pipeline `plan-to-issues`. The
-token needs permission to write issues, which the GitHub App's **Issues: Read and write**
-gives.
 
 ## Cross-model review
 

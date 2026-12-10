@@ -148,8 +148,12 @@ func TestAnApprovedPlanIsFiledAsLinkedIssues(t *testing.T) {
 	// Task 3 is already open, as from an earlier run.
 	github.issues = []githubIssue{{Number: 7, ID: 707, Title: "Add the forgot-password email", URL: "https://github.com/acme/app/issues/7"}}
 	control := writeControl(t, testPlan, "Accounts\n\nhttps://github.com/acme/app/issues/5\n")
+	output := filepath.Join(t.TempDir(), "output")
+	if err := os.WriteFile(output, []byte("earlier=kept\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var log strings.Builder
-	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", JobID: "t_1", Label: "machinist", GH: github.gh, Log: &log}); err != nil {
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", JobID: "t_1", Output: output, GH: github.gh, Log: &log}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -164,15 +168,20 @@ func TestAnApprovedPlanIsFiledAsLinkedIssues(t *testing.T) {
 	if !slices.Equal(github.blockedBy[signUp.Number], []int64{usersTable.ID}) || !slices.Equal(github.blockedBy[7], []int64{usersTable.ID}) {
 		t.Fatalf("blocked by = %v", github.blockedBy)
 	}
-	// Without --start nothing is labeled, and the checklist says what to label.
+	// Filing labels nothing: Machinist starts the issues itself, from the
+	// filed_issues output, each once what blocks it has closed.
 	if len(github.labels) != 0 {
 		t.Fatalf("labels = %v", github.labels)
+	}
+	outputs, _ := os.ReadFile(output)
+	if want := fmt.Sprintf("earlier=kept\nfiled_issues=%d %d<%d 7<%d\n", usersTable.Number, signUp.Number, usersTable.Number, usersTable.Number); string(outputs) != want {
+		t.Fatalf("outputs = %q, want %q", outputs, want)
 	}
 	// The job's result, which Machinist posts on issue #5, is the checklist.
 	checklist, _ := os.ReadFile(filepath.Join(control, "result.md"))
 	if !strings.Contains(string(checklist), fmt.Sprintf("- [ ] #%d Add sign-up and login (blocked by #%d)", signUp.Number, usersTable.Number)) ||
 		!strings.Contains(string(checklist), "- [ ] #7 Add the forgot-password email (blocked by #101; already open)") ||
-		!strings.Contains(string(checklist), "To start, label #101 `machinist`.") {
+		!strings.Contains(string(checklist), "Machinist starts #101 now, and each blocked issue once the issues it waits on have closed.") {
 		t.Fatalf("result.md = %q", checklist)
 	}
 	if len(github.comments) != 0 {
@@ -180,7 +189,7 @@ func TestAnApprovedPlanIsFiledAsLinkedIssues(t *testing.T) {
 	}
 
 	// Filing again files nothing more.
-	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Label: "machinist", GH: github.gh}); err != nil {
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", GH: github.gh}); err != nil {
 		t.Fatal(err)
 	}
 	if len(github.issues) != 3 {
@@ -188,16 +197,13 @@ func TestAnApprovedPlanIsFiledAsLinkedIssues(t *testing.T) {
 	}
 }
 
-func TestStartLabelsTheUnblockedTasks(t *testing.T) {
+func TestARepositoryWithoutDependenciesStillSaysWhatBlocksWhat(t *testing.T) {
 	github := newFakeIssues()
 	github.noDependency = true
 	control := writeControl(t, testPlan, "Accounts, from the API.\n")
 	var log strings.Builder
-	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Label: "machinist", Start: true, GH: github.gh, Log: &log}); err != nil {
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", GH: github.gh, Log: &log}); err != nil {
 		t.Fatal(err)
-	}
-	if !slices.Equal(github.labels[100], []string{"machinist"}) || len(github.labels) != 1 {
-		t.Fatalf("labels = %v", github.labels)
 	}
 	// A repository without issue dependencies still says what blocks what.
 	if !strings.Contains(log.String(), "Could not mark #101 as blocked by #100, so its text says so instead") || !strings.Contains(github.bodies[101], "Blocked by #100.") {
@@ -207,7 +213,7 @@ func TestStartLabelsTheUnblockedTasks(t *testing.T) {
 	if strings.Contains(github.bodies[100], "Part of") {
 		t.Fatalf("body = %q", github.bodies[100])
 	}
-	if !strings.Contains(log.String(), "#100 is labeled `machinist`, for Machinist to start.") {
+	if !strings.Contains(log.String(), "Machinist starts #100 now") {
 		t.Fatalf("log = %s", log.String())
 	}
 }

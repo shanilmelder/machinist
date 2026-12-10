@@ -642,11 +642,20 @@ func TestPostgresMigrationV16KeepsStepOutputsAndDetail(t *testing.T) {
 	}
 }
 
-func TestPostgresMigrationV17KeepsFactoryVersions(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-2]
-	if last.version != 17 {
-		t.Fatalf("postgres migration before the latest = v%d, want v17", last.version)
+// migrationTo is the postgres migration to version.
+func migrationTo(t *testing.T, version int) postgresMigration {
+	t.Helper()
+	for _, migration := range postgresMigrations {
+		if migration.version == version {
+			return migration
+		}
 	}
+	t.Fatalf("no postgres migration to v%d", version)
+	return postgresMigration{}
+}
+
+func TestPostgresMigrationV17KeepsFactoryVersions(t *testing.T) {
+	last := migrationTo(t, 17)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS factory_item_versions (`,
@@ -923,10 +932,7 @@ func TestConcurrentIssueContentionInRerunAndReply(t *testing.T) {
 }
 
 func TestPostgresMigrationV18KeepsMCPDiscoveries(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 18 {
-		t.Fatalf("latest postgres migration = v%d, want v18", last.version)
-	}
+	last := migrationTo(t, 18)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE runners ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT ''`,
@@ -935,6 +941,23 @@ func TestPostgresMigrationV18KeepsMCPDiscoveries(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v18 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV19KeepsPlannedIssues(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 19 {
+		t.Fatalf("latest postgres migration = v%d, want v19", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS planned_issues (`,
+		`PRIMARY KEY (repo, number)`,
+		`CREATE INDEX IF NOT EXISTS planned_issues_state`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v19 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

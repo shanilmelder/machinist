@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // PlanFile is the plan a planner agent writes and a person approves, in the
@@ -133,16 +135,18 @@ type FileIssuesOptions struct {
 	Repo string
 	// JobID names the job in each issue it files.
 	JobID string
-	// Label is the label that has Machinist start a job on an issue.
-	Label string
-	// Start adds Label to each task nothing blocks. Otherwise the checklist
-	// says which to label.
-	Start bool
+	// Output is the step's $MACHINIST_OUTPUT file. The issues go there as
+	// the filed_issues output, so Machinist starts each one once the issues
+	// it is blocked by have closed.
+	Output string
 	// Template, when set, is the issue template each issue is filed from:
 	// its title prefix, labels and assignees.
 	Template *IssueTemplate
-	GH       GH
-	Log      io.Writer
+	// Label is the label that has Machinist start a job on an issue, which
+	// stays off issues filed from a template that carries it.
+	Label string
+	GH    GH
+	Log   io.Writer
 }
 
 // filedIssue is a task's issue: one filed now, or one already open with its
@@ -154,7 +158,6 @@ type filedIssue struct {
 	URL     string
 	Existed bool
 	Linked  bool
-	Labeled bool
 }
 
 type githubIssue struct {
@@ -170,7 +173,8 @@ type githubIssue struct {
 // has keeps that issue, so filing again files nothing twice. Each issue says
 // which issues block it, and links them as GitHub's "blocked by" relation
 // where the repository allows. The job's result.md is a checklist of them all,
-// which Machinist posts on the issue the job came from.
+// which Machinist posts on the issue the job came from, and the filed_issues
+// output hands them to Machinist to start in order.
 func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if options.Log == nil {
 		options.Log = io.Discard
@@ -194,11 +198,12 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 
 	filed := make([]filedIssue, 0, len(tasks))
 	if options.Template != nil {
-		// The trigger label starts a job, so a template that carries it would
-		// start blocked tasks before what they wait on merges.
+		// The trigger label starts a job when the token's owner may start
+		// jobs, so a template that carries it would start blocked tasks
+		// before what they wait on closes.
 		if template := *options.Template; options.Label != "" && slices.Contains(template.Labels, options.Label) {
 			template.Labels = slices.DeleteFunc(slices.Clone(template.Labels), func(label string) bool { return label == options.Label })
-			fmt.Fprintf(options.Log, "Leaving %s's label %q off the issues: it starts jobs, which --start does for the tasks nothing blocks\n", template.Path, options.Label)
+			fmt.Fprintf(options.Log, "Leaving %s's label %q off the issues: it would start blocked issues early, and Machinist starts each one itself once what it waits on closes\n", template.Path, options.Label)
 			options.Template = &template
 		}
 		for index := range tasks {
@@ -231,19 +236,53 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 				fmt.Fprintf(options.Log, "Could not mark #%d as blocked by #%d, so its text says so instead: %v\n", issue.Number, filed[blocker-1].Number, err)
 			}
 		}
-		if options.Start && len(task.BlockedBy) == 0 {
-			if err := addLabel(ctx, options, issue.Number); err != nil {
-				return fmt.Errorf("label #%d %s: %w", issue.Number, options.Label, err)
-			}
-			issue.Labeled = true
-		}
 		filed = append(filed, issue)
 	}
 
-	summary := issuesSummary(filed, options.Label, options.Start)
+	if err := writeFiledIssues(options.Output, filed); err != nil {
+		return err
+	}
+	summary := issuesSummary(filed)
 	fmt.Fprintln(options.Log)
 	fmt.Fprint(options.Log, summary)
 	return writeResult(options.Control, summary)
+}
+
+// writeFiledIssues adds the filed_issues output to the step's output file,
+// with each issue the issues it is blocked by. Two tasks that kept the same
+// open issue are one issue.
+func writeFiledIssues(output string, filed []filedIssue) error {
+	if output == "" {
+		return nil
+	}
+	var issues []protocol.FiledIssue
+	index := map[int]int{}
+	for _, issue := range filed {
+		at, seen := index[issue.Number]
+		if !seen {
+			at = len(issues)
+			index[issue.Number] = at
+			issues = append(issues, protocol.FiledIssue{Number: issue.Number})
+		}
+		for _, blocker := range issue.Task.BlockedBy {
+			number := filed[blocker-1].Number
+			if number != issue.Number && !slices.Contains(issues[at].BlockedBy, number) {
+				issues[at].BlockedBy = append(issues[at].BlockedBy, number)
+			}
+		}
+	}
+	file, err := os.OpenFile(output, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		return fmt.Errorf("hand the issues to Machinist: %w", err)
+	}
+	_, err = fmt.Fprintf(file, "%s=%s\n", protocol.FiledIssuesOutput, protocol.FormatFiledIssues(issues))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("hand the issues to Machinist: %w", err)
+	}
+	return nil
 }
 
 // openIssues are the repository's open issues, by title.
@@ -299,14 +338,6 @@ func linkBlocker(ctx context.Context, options FileIssuesOptions, issue int, bloc
 	return nil
 }
 
-func addLabel(ctx context.Context, options FileIssuesOptions, issue int) error {
-	_, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues/%d/labels", options.Repo, issue), "-f", "labels[]="+options.Label)
-	if err != nil {
-		return errors.New(ghError(stderr, err))
-	}
-	return nil
-}
-
 func ghError(stderr string, err error) string {
 	if message := strings.TrimSpace(stderr); message != "" {
 		return message
@@ -324,7 +355,7 @@ func issueBody(task Task, filed []filedIssue, parent int, jobID string) string {
 		for _, blocker := range task.BlockedBy {
 			blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
 		}
-		fmt.Fprintf(&body, "\n\nBlocked by %s. Start this once %s merged.", strings.Join(blockers, ", "), plural(len(blockers), "it has", "they have"))
+		fmt.Fprintf(&body, "\n\nBlocked by %s. Machinist starts this once %s closed.", strings.Join(blockers, ", "), plural(len(blockers), "it has", "they have"))
 	}
 	if parent != 0 {
 		fmt.Fprintf(&body, "\n\nPart of #%d.", parent)
@@ -336,7 +367,7 @@ func issueBody(task Task, filed []filedIssue, parent int, jobID string) string {
 }
 
 // issuesSummary is the checklist of a plan's issues, in order.
-func issuesSummary(filed []filedIssue, label string, started bool) string {
+func issuesSummary(filed []filedIssue) string {
 	var summary strings.Builder
 	summary.WriteString("## Plan filed as issues\n\n")
 	var ready []string
@@ -355,21 +386,15 @@ func issuesSummary(filed []filedIssue, label string, started bool) string {
 		if issue.Existed {
 			notes = append(notes, "already open")
 		}
-		if issue.Labeled {
-			notes = append(notes, "labeled "+label)
-		}
 		if len(notes) > 0 {
 			fmt.Fprintf(&summary, " (%s)", strings.Join(notes, "; "))
 		}
 		summary.WriteString("\n")
 	}
 	summary.WriteString("\n")
-	if started {
-		fmt.Fprintf(&summary, "%s %s labeled `%s`, for Machinist to start. ", strings.Join(ready, ", "), plural(len(ready), "is", "are"), label)
-	} else {
-		fmt.Fprintf(&summary, "To start, label %s `%s`. ", strings.Join(ready, ", "), label)
-	}
-	fmt.Fprintf(&summary, "Label each blocked issue `%s` once the issues it waits on have merged.\n", label)
+	fmt.Fprintf(&summary, "Machinist starts %s now, and each blocked issue once the issues it waits on have closed. "+
+		"This needs Machinist to watch this repository's GitHub issues; if it does not, hand each issue to Machinist when it is ready.\n",
+		strings.Join(ready, ", "))
 	return summary.String()
 }
 

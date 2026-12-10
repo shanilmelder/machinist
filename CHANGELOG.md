@@ -42,7 +42,8 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - A `plan-to-issues` recipe breaks a goal too large for one pull request into small tasks,
   waits for a person to approve the plan, then files each task as a GitHub issue with
   `machinist file-issues`, linked to the issues that block it, with a checklist on the issue
-  the job came from. See
+  the job came from. Machinist then starts each issue once the issues it is blocked by have
+  closed, with no labeling. See
   [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
 - `plan-to-issues` can follow one of the repository's GitHub issue templates, Markdown or
   issue form: set its `template` input. The planner writes each task in the template's
