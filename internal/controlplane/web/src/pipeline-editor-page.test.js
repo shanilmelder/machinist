@@ -490,8 +490,9 @@ test("an extending pipeline is built on the canvas among its base's steps", { ti
   await click(nodeOf("implement"));
   await eventually(() => assert.ok(button("Change this step")));
   await click(button("Change this step"));
-  await eventually(() => assert.ok(document.querySelector('.canvas-inspector input[id$="-if"]')));
-  await setValue(document.querySelector('.canvas-inspector input[id$="-if"]'), "inputs.docs == 'yes'");
+  await click(button("Add an If"));
+  await eventually(() => assert.ok(document.querySelector("#canvas-if-condition")));
+  await setValue(document.querySelector("#canvas-if-condition"), "inputs.docs == 'yes'");
   await eventually(() => assert.equal(nodeOf("implement").querySelector(".canvas-node-tag").textContent, "changed"));
 
   await click(button("Save pipeline"));
@@ -502,4 +503,39 @@ test("an extending pipeline is built on the canvas among its base's steps", { ti
     { name: "implement", if: "inputs.docs == 'yes'" },
     { name: "shell-1", run: "make docs", after: "implement" },
   ]);
+});
+
+test("a condition is an If on the canvas, in front of its step", { timeout: 30000 }, async context => {
+  const { state } = await mount(context, "admin", { view: "canvas" });
+  state.pipelines.ship.spec.steps[2] = { name: "publish", run: "publish.sh", if: "steps.approve.outcome == 'success'" };
+  await go("#/settings/pipelines/edit/ship");
+  await eventually(() => assert.equal(heading(), "Edit ship"));
+  const ifs = () => [...document.querySelectorAll(".react-flow__node .canvas-if-text")].map(node => node.textContent);
+  await eventually(() => assert.deepEqual(ifs(), ["steps.approve.outcome == 'success'"]));
+  // Its wires: yes down to publish, no past it to notify.
+  await eventually(() => assert.deepEqual([...document.querySelectorAll(".canvas-edge-label")].map(label => label.textContent).sort(), ["no", "yes"]));
+  assert.ok(document.querySelector(".palette, .canvas-palette").textContent.includes("If"));
+
+  // Selecting a step and clicking If in the palette puts one in front of it.
+  const nodeOf = name => [...document.querySelectorAll(".react-flow__node")].find(node => node.querySelector(".canvas-node-label")?.textContent === name);
+  await click(nodeOf("notify"));
+  await click(button("Add If step"));
+  await eventually(() => assert.ok(document.querySelector("#canvas-if-condition")));
+  assert.match(document.querySelector(".canvas-if-for").textContent, /notify runs/);
+  // Until it has a condition, the If says so.
+  await eventually(() => assert.match(document.querySelector(".canvas-if[data-open] .canvas-if-problem")?.getAttribute("aria-label") || "", /notify: write the If's condition/));
+  await setValue(document.querySelector("#canvas-if-condition"), "steps.publish.outcome == 'success'");
+  await eventually(() => assert.equal(ifs().length, 2));
+
+  // The publish If goes, so publish runs every time.
+  const publishIf = [...document.querySelectorAll(".react-flow__node")].find(node => node.querySelector(".canvas-if-text")?.textContent.startsWith("steps.approve"));
+  await click(publishIf);
+  await click(button("Remove the If"));
+  await eventually(() => assert.equal(ifs().length, 1));
+
+  await click(button("Save pipeline"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  const steps = state.pipelines.ship.spec.steps;
+  assert.equal(steps[2].if, undefined);
+  assert.equal(steps[3].if, "steps.publish.outcome == 'success'");
 });

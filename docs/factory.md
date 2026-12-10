@@ -68,6 +68,12 @@ steps inside: a group's side by side, a loop's in turn.
   browser. Moving a step is a change to save; no job reads it.
 - **Delete** a selected step or arrow with the Delete key, or **Delete step** in the panel.
   Deleting an arrow disconnects the step it leads to.
+- **If** puts a condition in front of a step: drag it onto the arrow into the step, choose it
+  from an arrow's **+**, or select the step and click **If**. Write the condition in the panel,
+  as in `steps.plan.outputs.mode == 'full'`. A **yes** arrow leads down to the step, and a
+  dashed **no** arrow goes past it to the next step, which is what the job does when the
+  condition does not hold. It is saved as the step's `if`; **Remove the If** runs the step
+  every time. Inside a group or loop, a step's condition is set in its panel instead.
 - A step in a group or loop moves with **Earlier** and **Later** (**Left** and **Right** in a
   group), and **Take out of** puts it straight after the box.
 - A step with a problem has a red mark, and the panel says what is wrong.
@@ -80,7 +86,7 @@ A pipeline that **extends** another is drawn as a job runs it: the base pipeline
 with a lock, and the pipeline's own steps among them. A base step runs where it is, so it
 cannot be moved in the order or deleted; wire your own steps before, after and between them,
 and the editor saves each one `after` the base step before it, or `before` the first. Click a
-base step and **Change this step** to change some of its settings, such as its condition or
+base step and **Change this step** to change some of its settings, such as its If or
 model, for this pipeline; it is then marked **changed**, and **Undo change** gives back the
 base step as it is. A base group or loop takes no steps of its own unless you replace it, in
 the list view.
