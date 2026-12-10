@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { addInside, append, baseKey, canRemove, changeBase, changeKind, connect, detach, dropTarget, endId, findRow, insertAfter, layout, moveInto, updateRow, moveOut, moveWithin, newRow, nodeHeight, place, problemsOf, remove, startId, summary, unmergeView, mergeView, wires } from "./pipeline-canvas.js";
+import { addIf, addInside, append, baseKey, conditionOf, ifId, removeIf, canRemove, changeBase, changeKind, connect, detach, dropTarget, endId, findRow, insertAfter, layout, moveInto, updateRow, moveOut, moveWithin, newRow, nodeHeight, place, problemsOf, remove, startId, summary, unmergeView, mergeView, wires } from "./pipeline-canvas.js";
 import { blockToForm, formProblems, formToBlock, formToSpec, sameForm, specToForm } from "./pipeline-editor.js";
 
 const spec = {
@@ -135,7 +135,7 @@ test("a step dropped on the canvas goes into a box, onto a wire, or on its own",
   assert.deepEqual(dropTarget(form, nodes, inside, "gate"), { onto: null }, "a gate is not put in a group");
   const build = nodes.find(node => node.id === key(form, "build"));
   const onWire = { x: build.position.x + build.width / 2 + 5, y: build.position.y + build.height + 20 };
-  assert.deepEqual(dropTarget(form, nodes, onWire, "gate"), { after: build.id, container: null });
+  assert.deepEqual(dropTarget(form, nodes, onWire, "gate"), { after: build.id, container: null, step: key(form, "review") });
   assert.deepEqual(dropTarget(form, nodes, { x: 2000, y: 2000 }, "gate"), { onto: null });
 });
 
@@ -271,4 +271,49 @@ test("an extending pipeline's layout keeps where its base steps go", () => {
   const form = specToForm("docs", { ...extending, layout: { checkout: { x: 1, y: 2 }, lint: { x: 3, y: 4 } } });
   assert.deepEqual(form.pins[baseKey("checkout")], { x: 1, y: 2 });
   assert.deepEqual(formToSpec(form).layout, { lint: { x: 3, y: 4 }, checkout: { x: 1, y: 2 } });
+});
+
+test("a step's condition is an If in front of it, with a way past it", () => {
+  let form = specToForm("ship", { steps: [{ name: "plan", run: "plan.sh" }, { name: "spec", if: "steps.plan.outputs.mode == 'full'", agent: "writer" }, { name: "build", run: "make" }] });
+  const nodes = layout(form);
+  const spec = nodes.find(node => node.id === key(form, "spec"));
+  const decide = nodes.find(node => node.id === ifId(key(form, "spec")));
+  assert.equal(decide.kind, "condition");
+  assert.ok(decide.position.y + decide.height < spec.position.y, "the If is above its step");
+  assert.deepEqual(wires(form).map(wire => [wire.source, wire.target, wire.branch || ""]), [
+    [startId, key(form, "plan"), ""],
+    [key(form, "plan"), ifId(key(form, "spec")), ""],
+    [ifId(key(form, "spec")), key(form, "spec"), "yes"],
+    [ifId(key(form, "spec")), key(form, "build"), "no"],
+    [key(form, "spec"), key(form, "build"), ""],
+    [key(form, "build"), endId, ""],
+  ]);
+  // Moving the step takes its If with it.
+  const pinned = layout(form, { [key(form, "spec")]: { x: 300, y: 500 } });
+  assert.equal(pinned.find(node => node.id === ifId(key(form, "spec"))).position.y < 500, true);
+
+  // An If added is open until it has a condition, which saving asks for.
+  form = addIf(form, key(form, "build")).form;
+  assert.deepEqual(conditionOf(findRow(form, key(form, "build")).row), { text: "", open: true });
+  assert.match(formProblems({ ...form, description: "d" }).join(" "), /build: write the If's condition/);
+  form = updateRow(form, key(form, "build"), { condition: "steps.spec.outcome == 'success'" });
+  assert.equal(formToSpec(form).steps[2].if, "steps.spec.outcome == 'success'");
+  form = removeIf(form, key(form, "spec"));
+  assert.equal(formToSpec(form).steps[1].if, undefined);
+  assert.equal(conditionOf(findRow(form, key(form, "spec")).row), null);
+});
+
+test("an If on a base step changes the base step", () => {
+  const conditioned = { ...base, steps: base.steps.map(step => step.name === "publish" ? { ...step, if: "inputs.ship == 'yes'" } : step) };
+  let view = mergeView(specToForm("docs", { extends: "default", steps: [] }), conditioned);
+  assert.deepEqual(conditionOf(view.steps.find(row => row.name === "publish")), { text: "inputs.ship == 'yes'", open: false });
+  // Adding an If to a base step without one changes it.
+  const added = addIf(view, baseKey("implement"));
+  assert.notEqual(added.key, baseKey("implement"));
+  view = updateRow(added.form, added.key, { condition: "inputs.docs == 'no'" });
+  // Removing a base step's If clears it for this pipeline.
+  const changed = changeBase(view, baseKey("publish"));
+  view = removeIf(changed.form, changed.key);
+  assert.equal(conditionOf(view.steps.find(row => row.name === "publish")), null);
+  assert.deepEqual(formToSpec(unmergeView(view)).steps, [{ name: "implement", if: "inputs.docs == 'no'" }, { name: "publish", if: "" }]);
 });

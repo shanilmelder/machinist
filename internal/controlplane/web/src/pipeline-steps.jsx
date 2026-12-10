@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Blocks, Bot, CirclePause, Columns3, GripVertical, Plus, Repeat, Terminal, Trash2, Workflow, Wrench, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Blocks, Bot, CirclePause, Columns3, GripVertical, Plus, Repeat, Split, Terminal, Trash2, Workflow, Wrench, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
@@ -9,7 +9,12 @@ import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHav
 // The editors for a pipeline's steps, shared by the pipeline and block
 // editors and the canvas: a step's fields, and the list of steps.
 
-export const kindIcons = { agent: Bot, shell: Terminal, group: Columns3, loop: Repeat, block: Blocks, gate: CirclePause, trigger: Zap, change: Wrench };
+export const kindIcons = { agent: Bot, shell: Terminal, group: Columns3, loop: Repeat, block: Blocks, gate: CirclePause, trigger: Zap, change: Wrench, if: Split };
+
+// ConditionHint says what a step's condition can read, and how to write it.
+export function ConditionHint({ kind }) {
+  return <p className="field-hint">Skips the step{kind === "group" ? " and all its branches" : kind === "loop" ? " and all its steps" : kind === "block" ? "s of the block" : ""} unless this holds. Read <code>steps.&lt;step&gt;.outputs.&lt;name&gt;</code>, <code>steps.&lt;step&gt;.outcome</code> or <code>inputs.&lt;name&gt;</code>; compare with <code>==</code> and <code>!=</code>, and combine with <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>. A step sets outputs by writing <code>name=value</code> lines to <code>$MACHINIST_OUTPUT</code>.</p>;
+}
 
 // HarnessFields picks a harness and model, or leaves both to what comes from
 // further down.
@@ -170,7 +175,9 @@ function InnerStepsEditor({ parent, onChange, agents, files, pipelines, disabled
 // StepFields edits one step, or, given parent, one of a group's branches or
 // a loop's steps. On the canvas it shows what a step needs first, and the
 // rest under More options; a group's or loop's own steps are on the canvas.
-export function StepFields({ step, index, update, agents, files, pipelines, blocks = [], base, extending, parent = null, canvas = false, disabled }) {
+// On the canvas, a step's condition is an If node in front of it; onIf, when
+// given, opens that node or adds one, and hasIf says whether there is one.
+export function StepFields({ step, index, update, agents, files, pipelines, blocks = [], base, extending, parent = null, canvas = false, onIf = null, hasIf = false, disabled }) {
   const id = `step-${step.key}`;
   const scripts = files.filter(file => fileKind(file.path) === "script");
   const agentNames = useMemo(() => {
@@ -190,17 +197,18 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
     </div>
   </>;
   const harness = <HarnessFields idPrefix={id} harness={step.harness} model={step.model} inheritLabel="The pipeline's or agent's" onHarness={value => update({ harness: value, model: value !== step.harness ? "" : step.model })} onModel={value => update({ model: value })} disabled={disabled} />;
+  const ifNode = canvas && onIf && !parent;
   const flow = <>
-    <div className="editor-span">
+    {!ifNode && <div className="editor-span">
       <label className="field-label" htmlFor={`${id}-if`}>Run only if <span className="field-optional">optional</span></label>
       <input id={`${id}-if`} className="field-control mono" value={step.condition} onChange={event => update({ condition: event.target.value, clearCondition: false })} placeholder="steps.plan.outputs.mode == 'full'" disabled={disabled} spellCheck={false} />
       {parent?.loop
         ? <p className="field-hint">Skips the step this time round unless this holds. It can read the steps before {parent.name}, and the loop's steps as they last ran; <code>steps.{parent.name === "the loop" ? "loop" : parent.name}.outputs.iteration</code> is the time round.</p>
         : parent
         ? <p className="field-hint">Skips the branch unless this holds. It can read the steps before {parent.name}, not the other branches, which run at the same time.</p>
-        : <p className="field-hint">Skips the step{step.kind === "group" ? " and all its branches" : step.kind === "loop" ? " and all its steps" : step.kind === "block" ? "s of the block" : ""} unless this holds. Read <code>steps.&lt;step&gt;.outputs.&lt;name&gt;</code>, <code>steps.&lt;step&gt;.outcome</code> or <code>inputs.&lt;name&gt;</code>; compare with <code>==</code> and <code>!=</code>, and combine with <code>&amp;&amp;</code>, <code>||</code> and <code>!</code>. A step sets outputs by writing <code>name=value</code> lines to <code>$MACHINIST_OUTPUT</code>.</p>}
+        : <ConditionHint kind={step.kind} />}
       {extending && !step.condition.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearCondition} onChange={event => update({ clearCondition: event.target.checked })} disabled={disabled} />Clear the base step's condition</label>}
-    </div>
+    </div>}
     {canContinueOnError(step.kind) && (extending
       ? <div>
         <label className="field-label" htmlFor={`${id}-continue`}>Keep going if it fails</label>
@@ -230,10 +238,16 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
   const runs = step.kind === "agent" || step.kind === "shell" || step.kind === "change";
   const setCount = [
     runs && step.harness, runs && step.model.trim(), runs && step.timeout.trim(), runs && step.idleTimeout.trim(),
-    step.condition.trim(), step.continueOnError === "yes", canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(),
+    !ifNode && step.condition.trim(), step.continueOnError === "yes", canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(),
   ].filter(Boolean).length;
   const [moreOpen] = useState(setCount > 0);
   return <div className="step-editor-body editor-grid">
+    {ifNode && <div className="editor-span canvas-if-link">
+      <Split className="size-3.5" aria-hidden="true" />
+      {hasIf
+        ? <span>Runs only when its <button type="button" className="link-button" onClick={onIf} disabled={disabled}>If</button> holds.</span>
+        : <span>Runs every time. <button type="button" className="link-button" onClick={onIf} disabled={disabled}>Add an If</button> to run it only sometimes.</span>}
+    </div>}
     {step.kind === "block" && <div className="editor-span">
       <label className="field-label" htmlFor={`${id}-uses`}>Block</label>
       <Select id={`${id}-uses`} value={step.uses} onChange={value => update({ uses: value })} disabled={disabled}>

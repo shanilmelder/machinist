@@ -68,6 +68,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   side panel that shows what it needs, with the rest under More options. **Simulate** paints a
   dry run on the canvas. The settings sit in one panel, closed until needed. **List view**
   keeps the step list. See [The canvas](docs/factory.md#the-canvas)
+- A step's condition is an **If** on the canvas, in front of the step, with a **yes** arrow
+  into it and a dashed **no** arrow past it. Drop it from the palette onto an arrow; it is
+  saved as the step's `if`, and Simulate marks which way each If went
 - A pipeline that extends another is built on the canvas too: its base's steps are drawn locked,
   in the order a job runs them, with its own steps wired among them, and a base step's
   settings change with **Change this step**

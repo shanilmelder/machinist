@@ -439,6 +439,8 @@ export function formProblems(form, what = "pipeline") {
     for (const [field, value] of [["timeout", step.timeout], ["idle timeout", step.idleTimeout], ["gate timeout", step.gateTimeout]]) {
       if (value.trim() && !durationPattern.test(value.trim())) problems.push(`${label}: ${field} "${value.trim()}" is not a duration such as 30m.`);
     }
+    // conditionOpen is an If put on the canvas, before it has a condition.
+    if (step.conditionOpen && !step.condition.trim()) problems.push(`${label}: write the If's condition, or remove the If.`);
     if (step.condition.includes('"')) problems.push(`${label}: write strings in a condition with single quotes, as in 'full'.`);
     const task = step.task.trim();
     if (canHaveTask(step.kind) && task && !validStepPath(task)) problems.push(`${label}: the task file "${task}" must be a path inside $MACHINIST_DIR, such as briefs/implement.md.`);
