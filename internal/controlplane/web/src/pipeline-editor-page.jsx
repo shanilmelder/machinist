@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { api, SignedOutError } from "./api.js";
-import { copyName, emptyForm, emptyInput, emptyTarget, formProblems, formToSpec, sameForm, specToForm } from "./pipeline-editor.js";
+import { copyName, emptyForm, emptyInput, emptyTarget, formProblems, formToSpec, promptNames, sameForm, specToForm, withRule } from "./pipeline-editor.js";
 import { PipelineHistory, PipelinePreview } from "./pipeline-preview.jsx";
 import { HarnessFields, StepsEditor, VarsEditor } from "./pipeline-steps.jsx";
 import { SettingsHead, sentence } from "./setup-page.jsx";
@@ -235,6 +235,7 @@ export function PipelineEditor({ item, onSignedOut }) {
               ? <label className="editor-check"><input type="checkbox" checked={form.setRunsOn} onChange={event => set("setRunsOn", event.target.checked)} disabled={saving} />Replace the runner labels of {form.extends}</label>
               : <p className="field-hint">Jobs run only on runners with all of these labels. Leave empty for any runner.</p>}
           </div>
+          <RulesField form={form} prompts={promptNames(loaded.files)} onChange={patch => setForm(current => ({ ...current, ...patch }))} disabled={saving} />
         </div>
 
       <InputsEditor inputs={form.inputs} onChange={inputs => set("inputs", inputs)} disabled={saving} />
@@ -319,10 +320,44 @@ function settingsSummary(form) {
     form.harness && `harness ${form.harness}`,
     form.model.trim() && `model ${form.model.trim()}`,
     form.runsOn.trim() && `runners ${form.runsOn.trim()}`,
+    form.rules.length ? `rules ${form.rules.join(", ")}` : (form.extends && form.setRules && "no rules"),
     form.inputs.length && `${form.inputs.length} ${form.inputs.length === 1 ? "input" : "inputs"}`,
     form.onMerge.length && `${form.onMerge.length} on merge`,
   ].filter(Boolean);
-  return set.length ? set.join(" · ") : "Timeout, budget, model, runners, inputs and what starts on merge";
+  return set.length ? set.join(" · ") : "Timeout, budget, model, runners, rules, inputs and what starts on merge";
+}
+
+// RulesField picks the shared prompts a pipeline's agents follow as their
+// rules, in the order they read them. With none, they follow no rules; a
+// pipeline that extends another keeps its base's unless it replaces them.
+function RulesField({ form, prompts, onChange, disabled }) {
+  const inheriting = Boolean(form.extends) && !form.setRules;
+  const missing = form.rules.filter(rule => !prompts.includes(rule));
+  const names = [...prompts, ...missing];
+  return <fieldset className="editor-span editor-rules">
+    <legend className="field-label">Rules <span className="field-optional">optional</span></legend>
+    {names.length > 0
+      ? <ul className="editor-rule-list">{names.map(name => {
+        const order = form.rules.indexOf(name);
+        return <li key={name}>
+          <label className="editor-check">
+            <input type="checkbox" checked={order >= 0} onChange={event => onChange({ rules: withRule(form.rules, name, event.target.checked) })} disabled={disabled || inheriting} />
+            <span className="mono">prompts/{name}.md</span>
+            {missing.includes(name) && <span className="ticket-meta">not found</span>}
+            {order >= 0 && form.rules.length > 1 && <span className="ticket-meta">{ordinal(order + 1)}</span>}
+          </label>
+        </li>;
+      })}</ul>
+      : <p className="field-hint">There are no prompts yet. Add one under Prompts in Pipelines and agents.</p>}
+    {form.extends && <label className="editor-check"><input type="checkbox" checked={form.setRules} onChange={event => onChange({ setRules: event.target.checked })} disabled={disabled} />Replace the rules of {form.extends}{form.setRules && !form.rules.length ? " with none" : ""}</label>}
+    {missing.length > 0 && <p className="field-hint">A prompt that is not found must be added, or unticked, before the pipeline saves.</p>}
+    {!form.extends && <p className="field-hint">{form.rules.length
+      ? "Every agent in this pipeline reads these, in this order, before its own prompt."
+      : "Tick the prompts every agent in this pipeline reads before its own. With none ticked, its agents follow no rules."}</p>}
+  </fieldset>;
+}
+function ordinal(n) {
+  return ["1st", "2nd", "3rd"][n - 1] || `${n}th`;
 }
 
 function InputsEditor({ inputs, onChange, disabled }) {

@@ -86,9 +86,34 @@ gives.
 
 ### Following an issue template
 
-If the repository files issues from a template, set the `template` input to one of the
-templates in its `.github/ISSUE_TEMPLATE`: by file name, with or without the extension
-(`feature`, `bug_report.yml`), or by its path in the repository. Then:
+To file the issues from a template, set the `template` input to its name, such as `feature`
+or `bug_report.yml`. A name is the repository's own template of that file name in
+`.github/ISSUE_TEMPLATE`, with or without the extension, or else Machinist's shared prompt
+`prompts/<name>.md`. So you can keep one template for every repository in Machinist, and a
+repository with its own template of that name still uses its own. `prompts/<name>` names only
+the shared prompt, and any other path is a file in the repository.
+
+To keep a template in Machinist, add a prompt in **Settings → Pipelines and agents →
+Prompts**, such as `feature`, in the form of a GitHub Markdown issue template: optional front
+matter with `title`, `labels` and `assignees`, then the sections to fill in:
+
+```markdown
+---
+title: "[Feature]: "
+labels: enhancement
+---
+
+## Summary
+
+<!-- What should change, and why? -->
+
+## Acceptance criteria
+
+<!-- How we know it is done. -->
+```
+
+The prompt lists each pipeline whose input names it under **Used by**, and cannot be deleted
+or renamed while one does. Then:
 
 - An `issue-template` step runs `machinist issue-template`, which writes the template's body
   to `issue-template.md` in the control directory. An issue form's fields become the

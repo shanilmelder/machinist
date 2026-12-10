@@ -18,3 +18,21 @@ func TestAStepsPromptIsInItsEnvironmentAlone(t *testing.T) {
 		t.Fatalf("a step with no prompt has one: %q", env)
 	}
 }
+
+// A step's rules reach its agents as MACHINIST_RULES, and one step's never
+// leak into the next.
+func TestAStepsRulesAreInItsEnvironmentAlone(t *testing.T) {
+	base := []string{"PATH=/bin", "MACHINIST_RULES=from-before"}
+	if env := stepOverrideEnvironment(base, Step{Name: "plan", Rules: []string{"security", "rules"}}); !slices.Contains(env, "MACHINIST_RULES=security,rules") || slices.Contains(env, "MACHINIST_RULES=from-before") {
+		t.Fatalf("env = %q", env)
+	}
+	if env := stepOverrideEnvironment(base, Step{Name: "test"}); slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, "MACHINIST_RULES=") }) {
+		t.Fatalf("a step with no rules has some: %q", env)
+	}
+	if features := (Step{Name: "plan", Rules: []string{"rules"}}).RequiredFeatures(); !slices.Contains(features, "rules") {
+		t.Fatalf("features = %v", features)
+	}
+	if features := (Step{Name: "test"}).RequiredFeatures(); slices.Contains(features, "rules") {
+		t.Fatalf("a step with no rules needs the rules feature: %v", features)
+	}
+}

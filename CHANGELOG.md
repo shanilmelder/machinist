@@ -5,7 +5,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 ## Unreleased
 
 ### Breaking changes
-
+- Agents no longer read `prompts/rules.md` on their own. A pipeline's agents follow only the
+  prompts its `rules` name, and none when it names none. The starter pipelines and recipes set
+  `rules: [rules]`; add it to your own pipelines (Settings → Rules) to keep their rules. See
+  [Rules](docs/factory.md#rules)
 - Every job belongs to a project. Jobs from the web app, the run API, `POST /api/v1/tickets`,
   MCP `run_job`, automations, triggers, `on_merge`, GitHub Issues and Linear join the project
   they name, or the project of their repository. A repository with no project starts no job
@@ -50,7 +53,13 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   sections (`machinist issue-template`), and `machinist file-issues --template` files each
   issue with the template's title prefix, labels and assignees. See
   [Following an issue template](docs/pipelines.md#following-an-issue-template)
-- Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
+- An issue template for `plan-to-issues` can be a shared prompt, kept in Settings → Pipelines
+  and agents → Prompts for every repository: `template: feature` uses `prompts/feature.md`
+  when the repository has no `.github/ISSUE_TEMPLATE/feature` of its own. The prompt shows
+  the pipelines whose input names it under **Used by**
+- A pipeline chooses the rules its agents follow: set `rules` (Settings → Rules in the
+  editor) to any shared prompts, read in that order. A pipeline that extends another keeps its
+  rules. Needs runners with the `rules` feature. See [Rules](docs/factory.md#rules)- Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
   servers in Settings → Pipelines and agents → MCP servers, then tick the tools and servers on
   each agent (`tools:` and `mcp:` in its file). A server names its secrets as `${NAME}`, which
   each runner fills in from `env` in its `runner.yaml`, so no secret reaches the control plane.

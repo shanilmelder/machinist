@@ -1066,6 +1066,9 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .editor-row { border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--background); padding: 10px; }
 .editor-input { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(160px, 2fr) auto minmax(120px, 1fr) auto; align-items: center; gap: 8px; }
 .editor-input .editor-check { margin-top: 0; white-space: nowrap; }
+.editor-rules { margin: 0; padding: 0; border: 0; min-width: 0; }
+.editor-rule-list { display: flex; flex-wrap: wrap; gap: 2px 18px; margin: 4px 0 0; padding: 0; list-style: none; }
+.editor-rule-list .editor-check { margin-top: 4px; color: var(--foreground); }
 .editor-target { display: flex; flex-direction: column; gap: 8px; }
 .editor-target-head { display: flex; align-items: center; gap: 8px; }
 .editor-target-head > :first-child { flex: 1; min-width: 0; }

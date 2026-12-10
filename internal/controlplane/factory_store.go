@@ -689,6 +689,17 @@ func fileUses(path string, source factory.Source) []string {
 			uses = append(uses, where)
 		}
 	})
+	if prompt, ok := strings.CutPrefix(path, "prompts/"); ok {
+		name := strings.TrimSuffix(prompt, ".md")
+		for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
+			if rules := source.Pipelines[pipeline].Rules; rules != nil && slices.ContainsFunc(*rules, func(rule string) bool {
+				return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(rule), "prompts/"), ".md") == name
+			}) {
+				uses = append(uses, pipeline+" → rules")
+			}
+		}
+		uses = append(uses, inputUses(name, mention, source)...)
+	}
 	for _, other := range slices.Sorted(maps.Keys(source.Files)) {
 		if other != path && mention.MatchString(source.Files[other]) {
 			uses = append(uses, other)
@@ -697,6 +708,26 @@ func fileUses(path string, source factory.Source) []string {
 	for _, agent := range slices.Sorted(maps.Keys(source.Agents)) {
 		if mention.MatchString(source.Agents[agent].Prompt) {
 			uses = append(uses, "agent "+agent)
+		}
+	}
+	return uses
+}
+
+// inputUses lists the pipeline inputs whose default names a shared prompt, by
+// its name or its path, such as plan-to-issues' template input naming the
+// issue template prompts/feature.md as "feature".
+func inputUses(name string, mention *regexp.Regexp, source factory.Source) []string {
+	var uses []string
+	for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
+		inputs := source.Pipelines[pipeline].Inputs
+		for _, input := range slices.Sorted(maps.Keys(inputs)) {
+			value := inputs[input].Default
+			if value == nil {
+				continue
+			}
+			if trimmed := strings.TrimSpace(*value); trimmed == name || mention.MatchString(trimmed) {
+				uses = append(uses, pipeline+" → input "+input)
+			}
 		}
 	}
 	return uses

@@ -72,7 +72,7 @@ func writeRepo(t *testing.T, files map[string]string) string {
 
 func TestAMarkdownIssueTemplateIsFoundByName(t *testing.T) {
 	repo := writeRepo(t, map[string]string{".github/ISSUE_TEMPLATE/feature.md": strings.ReplaceAll(featureTemplate, "\n", "\r\n")})
-	template, err := LoadIssueTemplate(repo, "feature")
+	template, err := LoadIssueTemplate(repo, "", "feature")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,17 +126,17 @@ func TestAMissingIssueTemplateNamesTheOnesThereAre(t *testing.T) {
 		".github/ISSUE_TEMPLATE/bug_report.yml": bugForm,
 		".github/ISSUE_TEMPLATE/config.yml":     "blank_issues_enabled: false\n",
 	})
-	if _, err := LoadIssueTemplate(repo, "task"); err == nil || !strings.Contains(err.Error(), "the repository has bug_report, feature") {
+	if _, err := LoadIssueTemplate(repo, "", "task"); err == nil || !strings.Contains(err.Error(), "the repository has bug_report, feature") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := LoadIssueTemplate(repo, "../../etc/passwd"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+	if _, err := LoadIssueTemplate(repo, "", "../../etc/passwd"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := LoadIssueTemplate(t.TempDir(), "feature"); err == nil || !strings.Contains(err.Error(), "none in .github/ISSUE_TEMPLATE") {
+	if _, err := LoadIssueTemplate(t.TempDir(), "", "feature"); err == nil || !strings.Contains(err.Error(), "or in Machinist's shared prompts (add it as prompts/feature.md") {
 		t.Fatalf("err = %v", err)
 	}
 	broken := writeRepo(t, map[string]string{"docs/task.md": "---\ntitle: x\n"})
-	if _, err := LoadIssueTemplate(broken, "docs/task.md"); err == nil || !strings.Contains(err.Error(), "no closing") {
+	if _, err := LoadIssueTemplate(broken, "", "docs/task.md"); err == nil || !strings.Contains(err.Error(), "no closing") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -146,7 +146,7 @@ func TestIssuesAreFiledFromTheTemplate(t *testing.T) {
 	// Task 1 is already open under its template title, from an earlier run.
 	github.issues = []githubIssue{{Number: 7, ID: 707, Title: "[Feature]: Add the users table", URL: "https://github.com/acme/app/issues/7"}}
 	repo := writeRepo(t, map[string]string{".github/ISSUE_TEMPLATE/feature.md": strings.Replace(featureTemplate, "labels: enhancement, triage", "labels: enhancement, machinist", 1)})
-	template, err := LoadIssueTemplate(repo, "feature")
+	template, err := LoadIssueTemplate(repo, "", "feature")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,5 +178,49 @@ func TestIssuesAreFiledFromTheTemplate(t *testing.T) {
 	// The caller's template keeps its labels.
 	if !slices.Contains(template.Labels, "machinist") {
 		t.Fatalf("labels = %q", template.Labels)
+	}
+}
+
+func TestASharedPromptIsAnIssueTemplateUnlessTheRepositoryHasItsOwn(t *testing.T) {
+	control := writeRepo(t, map[string]string{"prompts/feature.md": featureTemplate, "prompts/task.md": "## Goal\n"})
+	repo := writeRepo(t, map[string]string{".github/ISSUE_TEMPLATE/task.yml": bugForm})
+
+	template, err := LoadIssueTemplate(repo, control, "feature")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if template.Path != "prompts/feature.md" || template.Title != "[Feature]: " || !slices.Equal(template.Sections, []string{"Summary", "Acceptance criteria"}) {
+		t.Fatalf("template = %+v", template)
+	}
+	// The repository's own template wins over the shared one of its name.
+	if template, err := LoadIssueTemplate(repo, control, "task"); err != nil || template.Path != ".github/ISSUE_TEMPLATE/task.yml" {
+		t.Fatalf("template = %+v, err = %v", template, err)
+	}
+	// prompts/<name> is only the shared prompt.
+	for _, name := range []string{"prompts/task", "prompts/task.md"} {
+		if template, err := LoadIssueTemplate(repo, control, name); err != nil || template.Path != "prompts/task.md" {
+			t.Fatalf("%s: template = %+v, err = %v", name, template, err)
+		}
+	}
+	if _, err := LoadIssueTemplate(repo, control, "prompts/../../x"); err == nil || !strings.Contains(err.Error(), "outside the repository") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := LoadIssueTemplate(repo, control, "prompts/bug"); err == nil || strings.Contains(err.Error(), "add it as") {
+		t.Fatalf("err = %v", err)
+	}
+
+	written := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(written, "prompts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(written, "prompts", "feature.md"), []byte(featureTemplate), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteIssueTemplate(repo, written, "feature"); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := os.ReadFile(filepath.Join(written, IssueTemplateFile))
+	if !strings.HasPrefix(string(body), "## Summary") {
+		t.Fatalf("issue-template.md = %q", body)
 	}
 }
