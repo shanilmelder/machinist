@@ -68,6 +68,7 @@ func newRootCommand(options *commandOptions) *cobra.Command {
 	root.AddCommand(newPushCommand(options))
 	root.AddCommand(newMergeCommand(options))
 	root.AddCommand(newFileIssuesCommand(options))
+	root.AddCommand(newIssueTemplateCommand(options))
 	root.AddCommand(newVerdictCommand(options))
 	root.AddCommand(newGateCommand(options))
 	root.AddCommand(&cobra.Command{

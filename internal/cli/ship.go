@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -52,6 +53,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 
 // newFileIssuesCommand files an approved plan's tasks as GitHub issues.
 func newFileIssuesCommand(options *commandOptions) *cobra.Command {
+	var label, template string
 	command := &cobra.Command{
 		Use:   "file-issues",
 		Short: "File the tasks of the approved plan.md as GitHub issues, inside a step",
@@ -61,30 +63,67 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 			"as GitHub's blocked-by relation where the repository allows. The issues go to $MACHINIST_OUTPUT as the " +
 			"filed_issues output: once a person has approved the job at a gate, Machinist starts each issue when the " +
 			"issues it is blocked by have closed. result.md is a checklist of them all, which Machinist posts on the " +
-			"issue the job came from.",
+			"issue the job came from. With --template, each issue is filed from that issue template in the checked-out " +
+			"repository: its title prefix, labels and assignees, less --label, which would start blocked issues early.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
 			if err != nil {
 				return err
 			}
-			return ship.FileIssues(command.Context(), ship.FileIssuesOptions{
+			fileOptions := ship.FileIssuesOptions{
 				Control: control,
 				Repo:    os.Getenv("MACHINIST_REPO"),
 				JobID:   os.Getenv("MACHINIST_JOB_ID"),
 				Output:  os.Getenv("MACHINIST_OUTPUT"),
+				Label:   label,
 				GH:      runGH,
 				Log:     options.stdout,
-			})
+			}
+			if template != "" {
+				loaded, err := ship.LoadIssueTemplate(".", template)
+				if err != nil {
+					return err
+				}
+				fileOptions.Template = &loaded
+			}
+			return ship.FileIssues(command.Context(), fileOptions)
 		},
 	}
+	command.Flags().StringVar(&template, "template", "", "an issue template in .github/ISSUE_TEMPLATE, by name (feature) or path, to file each issue from")
+	command.Flags().StringVar(&label, "label", "machinist", "the label that has Machinist start a job on an issue (github_issues.label), kept off issues a --template would label with it")
 	// Machinist starts the issues itself now. Pipelines made from the first
-	// plan-to-issues recipe still pass these, so they are kept, and ignored.
-	command.Flags().String("label", "", "")
+	// plan-to-issues recipe still pass --start, so it is kept, and ignored.
 	command.Flags().Bool("start", false, "")
-	_ = command.Flags().MarkHidden("label")
 	_ = command.Flags().MarkHidden("start")
 	return command
+}
+
+// newIssueTemplateCommand hands a planner the issue template its tasks are
+// written in.
+func newIssueTemplateCommand(options *commandOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "issue-template <name>",
+		Short: "Write a GitHub issue template's body to issue-template.md, for a planner to follow, inside a step",
+		Long: "Read the issue template <name> from .github/ISSUE_TEMPLATE in the checked-out repository, by its file name " +
+			"with or without its extension (feature, bug_report.yml) or by its path in the repository, and write its body " +
+			"to issue-template.md in the control directory. A Markdown template's body is written as it is; an issue form's " +
+			"fields become the \"### <label>\" sections GitHub files a form as. A planner writes each task's text in those " +
+			"sections, and machinist file-issues --template files them with the template's title prefix, labels and assignees.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			control, err := controlDirectory("issue-template")
+			if err != nil {
+				return err
+			}
+			template, err := ship.WriteIssueTemplate(".", control, args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(options.stdout, "The plan's tasks follow %s, with the sections %s\n", template.Path, strings.Join(template.Sections, ", "))
+			return nil
+		},
+	}
 }
 
 // newPushCommand pushes the job's branch. A push GitHub rejects fails the step

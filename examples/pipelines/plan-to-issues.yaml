@@ -7,13 +7,28 @@
 # the issues it is blocked by have closed: the unblocked ones at once, the rest
 # as their pull requests merge. This needs Machinist to watch the repository's
 # GitHub issues (github_issues). The issue the job came from gets a checklist.
+#
+# Set the template input to one of the repository's issue templates, such as
+# feature or bug_report.yml, and the planner writes each task in its sections,
+# and each issue gets its title prefix, labels and assignees.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work in order.
 timeout: 1h
 
+inputs:
+  template:
+    description: An issue template in the repository's .github/ISSUE_TEMPLATE, by name (feature, bug_report.yml) or path, for each issue to follow; empty for none
+    default: ""
 steps:
   - name: checkout
     timeout: 5m
     run: checkout-worktree.sh
+
+  - name: issue-template
+    timeout: 1m
+    run: |
+      if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
+        machinist issue-template "$MACHINIST_INPUT_TEMPLATE"
+      fi
 
   - name: plan
     timeout: 30m
@@ -27,4 +42,9 @@ steps:
 
   - name: file-issues
     timeout: 10m
-    run: machinist file-issues
+    run: |
+      if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
+        machinist file-issues --template "$MACHINIST_INPUT_TEMPLATE"
+      else
+        machinist file-issues
+      fi
