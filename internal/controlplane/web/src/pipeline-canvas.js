@@ -23,6 +23,9 @@ const innerGap = 36;
 const branchGap = 16;
 const padding = 16;
 export const containerHead = 60;
+export const ifWidth = 232;
+export const ifHeight = 40;
+const ifGap = 30;
 const containerFoot = 44;
 const looseColumn = 360;
 
@@ -313,7 +316,15 @@ export function layout(form, pins = {}) {
     return size;
   };
   for (const row of form.steps) {
-    const size = add(row, { x: -sizeOf(row).width / 2, y }, true);
+    const width = sizeOf(row).width;
+    const conditioned = hasIf(row);
+    if (conditioned) y += ifHeight + ifGap;
+    const size = add(row, { x: -width / 2, y }, true);
+    if (conditioned) {
+      // The If sits above its step, wherever the step is put.
+      const at = nodes.find(node => node.id === row.key).position;
+      nodes.splice(nodes.findIndex(node => node.id === row.key), 0, { id: ifId(row.key), kind: "condition", row, wired: true, position: ifPosition(at, width), width: ifWidth, height: ifHeight });
+    }
     y += size.height + rowGap;
   }
   nodes.push({ id: endId, kind: "end", position: pinned(endId, { x: -terminalWidth / 2, y }), width: terminalWidth, height: terminalHeight });
@@ -331,8 +342,17 @@ export function layout(form, pins = {}) {
 export function wires(form) {
   const list = [];
   const chain = [startId, ...form.steps.map(row => row.key), endId];
+  const conditioned = new Set(form.steps.filter(hasIf).map(row => row.key));
+  // A step with an If is entered through it.
+  const entry = key => conditioned.has(key) ? ifId(key) : key;
   for (let index = 1; index < chain.length; index++) {
-    list.push({ id: `${chain[index - 1]}->${chain[index]}`, source: chain[index - 1], target: chain[index], after: chain[index - 1], container: null });
+    const source = chain[index - 1];
+    const step = chain[index];
+    list.push({ id: `${source}->${entry(step)}`, source, target: entry(step), after: source, step, container: null });
+    if (conditioned.has(step)) {
+      list.push({ id: `${ifId(step)}->${step}`, source: ifId(step), target: step, after: source, step, container: null, branch: "yes" });
+      list.push({ id: `${ifId(step)}->skip`, source: ifId(step), sourceHandle: "no", target: entry(chain[index + 1]), after: step, step: chain[index + 1], container: null, branch: "no", past: step });
+    }
   }
   for (const row of [...form.steps, ...(form.loose || [])]) {
     if (row.kind !== "loop") continue;
@@ -364,6 +384,7 @@ export function dropTarget(form, nodes, point, kind) {
   }
   let best = null;
   for (const wire of wires(form)) {
+    if (wire.branch) continue;
     const from = nodes.find(node => node.id === wire.source);
     const to = nodes.find(node => node.id === wire.target);
     if (!from || !to) continue;
@@ -374,7 +395,7 @@ export function dropTarget(form, nodes, point, kind) {
     const distance = segmentDistance(point, start, end);
     if (distance <= 48 && (!best || distance < best.distance)) best = { distance, wire };
   }
-  if (best) return { after: best.wire.after, container: best.wire.container };
+  if (best) return { after: best.wire.after, container: best.wire.container, step: best.wire.step };
   return { onto: null };
 }
 
@@ -531,4 +552,76 @@ export function changeBase(view, key) {
 // one inside a base group or loop.
 export function locked(found) {
   return Boolean(found?.row.locked || found?.parent?.locked);
+}
+
+// A step's condition is drawn as an If node in front of it: the job goes on
+// to the step when it holds, and past it when it does not. It is saved as the
+// step's if, so only the steps in the flow have one on the canvas; inside a
+// group or loop, a step's condition is set in its panel.
+
+export function ifId(key) {
+  return `if:${key}`;
+}
+
+export function isIf(id) {
+  return typeof id === "string" && id.startsWith("if:");
+}
+
+// stepOfIf is the key of the step an If decides on.
+export function stepOfIf(id) {
+  return id.slice(3);
+}
+
+function ifPosition(at, width) {
+  return { x: at.x + (width - ifWidth) / 2, y: at.y - ifHeight - ifGap };
+}
+
+// ifAbove is where a step's If goes when the step is at a point.
+export function ifAbove(at, row) {
+  return ifPosition(at, sizeOf(row).width);
+}
+
+// conditionOf is the condition a step runs under, as the canvas draws it:
+// its text, and whether it is an If not written yet. A change to a base step
+// that sets no condition keeps the base step's, or clears it.
+export function conditionOf(row) {
+  const own = row.change || row;
+  if (own.condition.trim() || own.conditionOpen) return { text: own.condition.trim(), open: Boolean(own.conditionOpen) };
+  if (row.change && !own.clearCondition && row.condition.trim()) return { text: row.condition.trim(), open: false, inherited: true };
+  return null;
+}
+
+export function hasIf(row) {
+  return Boolean(conditionOf(row));
+}
+
+// addIf puts an If in front of a step, to write its condition in. A base step
+// is changed first, so the If is this pipeline's.
+export function addIf(form, key) {
+  let found = findRow(form, key);
+  if (!found || found.parent || hasIf(found.row)) return { form, key };
+  let next = form;
+  if (found.row.locked && !found.row.change) {
+    const changed = changeBase(form, key);
+    next = changed.form;
+    key = changed.key;
+    found = findRow(next, key);
+  }
+  return { form: updateRow(next, key, { conditionOpen: true }), key };
+}
+
+// removeIf takes a step's If away, so it runs every time. On a step that
+// changes a base step with a condition, that clears the base step's.
+export function removeIf(form, key) {
+  const found = findRow(form, key);
+  if (!found || (found.row.locked && !found.row.change)) return form;
+  const base = found.row.restore || null;
+  return updateRow(form, key, { condition: "", conditionOpen: false, clearCondition: Boolean(base?.condition.trim()) });
+}
+
+// canIf says whether an If can go in front of a step: one in the flow with
+// none yet.
+export function canIf(form, key) {
+  const found = findRow(form, key);
+  return Boolean(found && !found.parent && found.list === "steps" && !hasIf(found.row));
 }

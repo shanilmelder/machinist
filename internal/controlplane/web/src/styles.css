@@ -1251,6 +1251,35 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 [data-kind="trigger"] { --kind: var(--success); }
 [data-kind="block"] { --kind: var(--primary); }
 [data-kind="change"] { --kind: var(--faint); }
+[data-kind="if"] { --kind: color-mix(in srgb, var(--warning) 55%, var(--danger)); }
+
+/* An If: a decision in front of its step, with yes down and no around. */
+.canvas-if { display: flex; width: 100%; height: 100%; align-items: center; gap: 7px; border: 1px solid color-mix(in srgb, var(--kind) 45%, var(--border)); border-radius: 999px; background: color-mix(in srgb, var(--kind) 9%, var(--surface-raised)); padding: 0 12px 0 6px; box-shadow: var(--shadow-xs); }
+.canvas-if[data-selected] { border-color: var(--kind); box-shadow: 0 0 0 3px color-mix(in srgb, var(--kind) 22%, transparent); }
+.canvas-if[data-open] { border-style: dashed; }
+.canvas-if[data-base] { background: color-mix(in srgb, var(--muted) 55%, var(--surface-raised)); }
+.canvas-if[data-result="no"] { opacity: .7; }
+.canvas-if-mark { display: inline-flex; width: 26px; height: 26px; flex: none; align-items: center; justify-content: center; border-radius: 7px; background: color-mix(in srgb, var(--kind) 18%, transparent); color: var(--kind); transform: rotate(45deg); }
+.canvas-if-mark svg { transform: rotate(-45deg); }
+.canvas-if-word { flex: none; color: var(--kind); font-size: 12px; font-weight: 700; }
+.canvas-if-text { overflow: hidden; min-width: 0; flex: 1; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-if[data-open] .canvas-if-text { color: var(--faint); font-style: italic; }
+.canvas-if-lock { flex: none; color: var(--faint); }
+.canvas-if-problem { flex: none; color: var(--danger); }
+.canvas-if-result { flex: none; border-radius: 999px; padding: 0 6px; font-size: 10.5px; font-weight: 600; line-height: 16px; }
+.canvas-if-result[data-result="yes"] { background: var(--success-soft); color: var(--success); }
+.canvas-if-result[data-result="no"] { background: var(--muted); color: var(--muted-foreground); }
+.canvas-if .react-flow__handle { opacity: 0; }
+.react-flow__edge-path.canvas-edge-no, .canvas-edge-no { stroke-dasharray: 5 4; }
+.canvas-edge-label { position: absolute; z-index: 5; border-radius: 999px; background: var(--surface); padding: 0 5px; color: var(--muted-foreground); font-size: 10.5px; font-weight: 600; line-height: 15px; pointer-events: none; }
+.canvas-edge-label[data-branch="yes"] { color: var(--success); }
+.canvas-if-for { margin: 2px 0 0; font-size: 13px; }
+.canvas-if-input { resize: vertical; line-height: 1.5; }
+.canvas-if-paths { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--muted-foreground); }
+.canvas-if-paths strong { display: inline-block; min-width: 30px; color: var(--foreground); }
+.canvas-if-paths [data-branch="yes"] strong { color: var(--success); }
+.canvas-if-link { display: flex; align-items: center; gap: 7px; border-radius: 9px; background: var(--muted); padding: 7px 10px; color: var(--muted-foreground); font-size: 12.5px; }
+.canvas-if-link svg { flex: none; color: color-mix(in srgb, var(--warning) 55%, var(--danger)); }
 
 /* The nodes */
 .canvas-node { display: flex; width: 100%; height: 100%; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-raised); padding: 0 12px; box-shadow: var(--shadow-xs); transition: border-color .12s ease, box-shadow .12s ease; }
