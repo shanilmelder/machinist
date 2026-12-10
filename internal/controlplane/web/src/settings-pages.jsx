@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Blocks, Check, ChevronRight, CircleAlert, CirclePause, Columns3, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plus, RefreshCw, Repeat, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
+import { Blocks, Check, ChevronRight, CircleAlert, CirclePause, Columns3, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Repeat, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -13,7 +13,8 @@ import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
 import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
-import { AgentDialog, ConfirmDialog, FileDialog } from "./factory-dialogs.jsx";
+import { AgentDialog, ConfirmDialog, FileDialog, McpServerDialog } from "./factory-dialogs.jsx";
+import { bodyVariables, isMcpPath, mcpName, serverSummary } from "./mcp-servers.js";
 import { PipelineEditor } from "./pipeline-editor-page.jsx";
 import { BlockEditor } from "./block-editor-page.jsx";
 import { copyName, fileKind, newPipelineHref, pipelineEditHref, blockEditHref, newBlockHref } from "./pipeline-editor.js";
@@ -936,7 +937,9 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
   if (editing) return <PipelineEditor key={item.isNew ? "new" : `edit:${item.name}`} item={item} onSignedOut={onSignedOut} />;
 
   const pipelineList = pipelinesRes?.pipelines || pipelinesRes?.presets || [];
-  const files = filesRes?.files || [];
+  const allFiles = filesRes?.files || [];
+  const files = allFiles.filter(file => !isMcpPath(file.path));
+  const servers = allFiles.filter(file => isMcpPath(file.path));
   const blocks = blocksRes?.blocks || [];
   const agentsByName = new Map((agents?.agents || []).map(agent => [agent.name, agent]));
   const grouped = groupAgents(agents?.agents || []);
@@ -988,7 +991,7 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
   } : null;
 
   const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-  const sub = data && `${count(pipelineList.length, "pipeline", "pipelines")} and ${count(agents.agents.length, "agent", "agents")}${isAdmin ? `, ${count(files.length, "script or prompt", "scripts and prompts")}` : ""}.`;
+  const sub = data && `${count(pipelineList.length, "pipeline", "pipelines")} and ${count(agents.agents.length, "agent", "agents")}${isAdmin ? `${servers.length ? `, ${count(servers.length, "MCP server", "MCP servers")}` : ""}, ${count(files.length, "script or prompt", "scripts and prompts")}` : ""}.`;
 
   return <>
     <SettingsHead title="Pipelines and agents" sub={sub} loading={loading} refreshing={Boolean(data && refreshing)}>
@@ -1080,6 +1083,35 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
           })}</ul>
           : <p className="empty">No blocks yet. Make one when several pipelines share the same steps, such as a review and fix loop.</p>}
       </section>}
+      {isAdmin && <section className="settings-section" aria-labelledby="mcp-title">
+        <div className="section-head">
+          <div>
+            <h2 id="mcp-title" className="chart-title">MCP servers</h2>
+            <p className="ticket-meta">Servers a Claude Code agent can be given. An agent gets only the servers ticked on it, and no others.</p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp" })}><Plus className="size-3.5" aria-hidden="true" />New MCP server</Button>
+        </div>
+        {servers.length
+          ? <ul className="list" aria-label="MCP servers">{servers.map(server => {
+            const usedBy = server.used_by || [];
+            const needs = bodyVariables(server.body);
+            return <li key={server.path} className="factory-file-row">
+              <Plug className="size-4 factory-file-icon" aria-hidden="true" />
+              <span className="factory-file-main">
+                <span className="mcp-row-title"><code>{mcpName(server.path)}</code> <span className="ticket-meta mcp-row-summary">{serverSummary(server.body)}</span></span>
+                <span className="ticket-meta">
+                  {usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}.` : "No agent uses it."}
+                  {needs.length > 0 && <> Runners need {needs.map((name, index) => <Fragment key={name}>{index > 0 && ", "}<code>{name}</code></Fragment>)}.</>}
+                </span>
+              </span>
+              <span className="inline-actions">
+                <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp", target: server })} aria-label={`Edit MCP server ${mcpName(server.path)}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-file", target: server })} aria-label={`Delete MCP server ${mcpName(server.path)}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+              </span>
+            </li>;
+          })}</ul>
+          : <p className="empty">No MCP servers yet. Add one, such as Linear or Sentry, then tick it on the agents that need it.</p>}
+      </section>}
       {isAdmin && <section className="settings-section" aria-labelledby="files-title">
         <div className="section-head">
           <div>
@@ -1110,7 +1142,8 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
           : <p className="empty">No scripts or prompts.</p>}
       </section>}
     </>}
-    {dialog?.type === "agent" && <AgentDialog agent={dialog.target || null} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
+    {dialog?.type === "agent" && <AgentDialog agent={dialog.target || null} servers={servers} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
+    {dialog?.type === "mcp" && <McpServerDialog server={dialog.target || null} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
     {dialog?.type === "file" && <FileDialog file={dialog.target || null} kind={dialog.kind} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
     {dialog?.type === "delete-pipeline" && <ConfirmDialog id="delete-pipeline-title" title={`Delete ${dialog.target.name}?`} confirmLabel="Delete pipeline" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/pipelines/${encodeURIComponent(dialog.target.name)}`, { method: "DELETE" }); reload(); }}>
       {dialog.usedBy.length

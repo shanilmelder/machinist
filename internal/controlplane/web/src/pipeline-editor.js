@@ -572,9 +572,10 @@ export function filePath(kind, name) {
 }
 
 export function fileKind(path) {
+  if (String(path).startsWith("mcp/")) return "mcp";
   return String(path).startsWith("prompts/") ? "prompt" : "script";
 }
 
 export function fileName(path) {
-  return String(path).replace(/^(scripts|prompts)\//, "");
+  return String(path).replace(/^(scripts|prompts|mcp)\//, "");
 }

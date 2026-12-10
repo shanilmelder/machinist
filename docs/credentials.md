@@ -12,7 +12,8 @@ env: [ANTHROPIC_API_KEY, LINEAR_API_KEY]
 ```
 
 Every step of every pipeline on that runner gets these variables. Run pipelines that need
-different credentials on different runners.
+different credentials on different runners. An [MCP server](factory.md#tools-and-mcp-servers) names the
+variables it needs as `${NAME}`, and its agents get the values from these.
 
 ## GitHub token scopes
 

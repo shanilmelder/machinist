@@ -8,6 +8,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/harness"
 )
 
 // PipelineSpec is a pipeline as it is stored and edited: the keys of a
@@ -162,20 +163,32 @@ type AgentSpec struct {
 	Harness string `json:"harness"`
 	Model   string `json:"model,omitempty"`
 	Command string `json:"command,omitempty"`
-	Prompt  string `json:"prompt"`
+	// Tools are the built-in tools the agent may use; none means the
+	// harness's default set.
+	Tools []string `json:"tools,omitempty"`
+	// MCP names the factory's MCP servers the agent may use.
+	MCP    []string `json:"mcp,omitempty"`
+	Prompt string   `json:"prompt"`
+}
+
+// agentSpecOf is an agent read from its file, as it is stored.
+func agentSpecOf(agent harness.Agent) AgentSpec {
+	return AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Tools: agent.Tools, MCP: agent.MCP, Prompt: agent.Prompt}
 }
 
 // File is the agent as an agents/<name>.md file, which steps read from the
 // run's control directory.
 func (a AgentSpec) File() string {
 	front := struct {
-		Harness string `yaml:"harness"`
-		Model   string `yaml:"model,omitempty"`
-		Command string `yaml:"command,omitempty"`
-	}{a.Harness, a.Model, a.Command}
+		Harness string   `yaml:"harness"`
+		Model   string   `yaml:"model,omitempty"`
+		Command string   `yaml:"command,omitempty"`
+		Tools   []string `yaml:"tools,omitempty,flow"`
+		MCP     []string `yaml:"mcp,omitempty,flow"`
+	}{a.Harness, a.Model, a.Command, a.Tools, a.MCP}
 	body, err := yaml.Marshal(front)
 	if err != nil {
-		// Three strings always encode.
+		// Strings and lists of strings always encode.
 		panic(err)
 	}
 	return "---\n" + string(body) + "---\n" + strings.TrimSpace(strings.ReplaceAll(a.Prompt, "\r\n", "\n")) + "\n"

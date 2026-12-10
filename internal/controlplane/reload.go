@@ -558,12 +558,13 @@ func diffFactory(prev, next *factory.Factory) []string {
 			changed = append(changed, "agent added: "+name)
 		case hadOld && !hasNew:
 			changed = append(changed, "agent removed: "+name)
-		case oldAgent != newAgent || prev.Files[fileKey] != next.Files[fileKey]:
+		case !oldAgent.Equal(newAgent) || prev.Files[fileKey] != next.Files[fileKey]:
 			changed = append(changed, "agent updated: "+name)
 		}
 	}
 
 	for _, kind := range []struct{ prefix, label string }{
+		{"mcp/", "MCP server"},
 		{"prompts/", "prompt"},
 		{"scripts/", "script"},
 	} {

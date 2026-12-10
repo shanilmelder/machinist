@@ -14,9 +14,19 @@ type Claude struct{}
 func (Claude) Name() string { return "claude" }
 
 func (Claude) Command(request Request) ([]string, string) {
-	args := []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--append-system-prompt", request.System}
+	// Claude reads only the repository's own settings, and no MCP server but
+	// the agent's, so a run on a login does not pick up the user's settings,
+	// plugins or connectors, and a repository cannot add servers.
+	args := []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions",
+		"--setting-sources", "project", "--strict-mcp-config", "--append-system-prompt", request.System}
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
+	}
+	if len(request.Tools) > 0 {
+		args = append(args, "--tools", strings.Join(request.Tools, ","))
+	}
+	if request.MCPConfig != "" {
+		args = append(args, "--mcp-config", request.MCPConfig)
 	}
 	return args, request.Prompt
 }

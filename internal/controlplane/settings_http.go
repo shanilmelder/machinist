@@ -481,12 +481,15 @@ type AgentUse struct {
 }
 
 // AgentView is one agent file: its front matter (harness, model, optional
-// command), its prompt body, and the pipelines and steps that run it.
+// command, tools and MCP servers), its prompt body, and the pipelines and
+// steps that run it.
 type AgentView struct {
 	Name      string     `json:"name"`
 	Harness   string     `json:"harness"`
 	Model     string     `json:"model,omitempty"`
 	Command   string     `json:"command,omitempty"`
+	Tools     []string   `json:"tools"`
+	MCP       []string   `json:"mcp"`
 	Prompt    string     `json:"prompt"`
 	Pipelines []string   `json:"pipelines"`
 	Presets   []string   `json:"presets"`
@@ -522,6 +525,8 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ string) {
 				Harness:   agent.Harness,
 				Model:     agent.Model,
 				Command:   agent.Program,
+				Tools:     orEmpty(agent.Tools),
+				MCP:       orEmpty(agent.MCP),
 				Prompt:    agent.Prompt,
 				Pipelines: append([]string{}, usedBy[name]...),
 				Presets:   append([]string{}, usedBy[name]...),

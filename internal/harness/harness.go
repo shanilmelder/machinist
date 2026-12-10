@@ -55,6 +55,12 @@ type Request struct {
 	Prompt string
 	// Model is the model to ask for. Empty means the harness's default.
 	Model string
+	// Tools are the built-in tools the agent may use. None means the
+	// harness's default set. Only a harness in accessHarnesses reads it.
+	Tools []string
+	// MCPConfig is the file that holds the agent's MCP servers, or empty
+	// when it has none. Only a harness in accessHarnesses reads it.
+	MCPConfig string
 }
 
 // Harness is one coding agent's command line.

@@ -246,6 +246,8 @@ export function agentFrontMatter(agent) {
   if (agent.harness) lines.push(`harness: ${agent.harness}`);
   if (agent.model) lines.push(`model: ${agent.model}`);
   if (agent.command) lines.push(`command: ${agent.command}`);
+  if (agent.tools?.length) lines.push(`tools: [${agent.tools.join(", ")}]`);
+  if (agent.mcp?.length) lines.push(`mcp: [${agent.mcp.join(", ")}]`);
   return lines.join("\n");
 }
 

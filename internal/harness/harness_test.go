@@ -20,10 +20,10 @@ func TestParseAgentReadsFrontMatterAndPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if agent != (Agent{Name: "review", Harness: "codex", Model: "gpt-5", Program: "/opt/bin/codex", Prompt: "Review the branch."}) {
+	if !agent.Equal(Agent{Name: "review", Harness: "codex", Model: "gpt-5", Program: "/opt/bin/codex", Prompt: "Review the branch."}) {
 		t.Fatalf("agent = %+v", agent)
 	}
-	args, stdin := agent.Command("Rules.", "Fix it.")
+	args, stdin := agent.Command("Rules.", "Fix it.", "")
 	if args[0] != "/opt/bin/codex" || !slices.Contains(args, "gpt-5") || stdin != "Rules.\n\n# The task\n\nFix it." {
 		t.Fatalf("args = %q, stdin = %q", args, stdin)
 	}
@@ -37,6 +37,11 @@ func TestParseAgentRejectsBadFiles(t *testing.T) {
 		{"unknown harness", "---\nharness: gemini\n---\nReview.\n", `not "gemini"`},
 		{"unknown key", "---\nharness: claude\nsteps: 3\n---\nReview.\n", "steps"},
 		{"empty prompt", "---\nharness: claude\n---\n\n", "prompt after the front matter is empty"},
+		{"bad tool", "---\nharness: claude\ntools: [Read, \"Bash(git *)\"]\n---\nReview.\n", `tools: "Bash(git *)" is not a name`},
+		{"tool twice", "---\nharness: claude\ntools: [Read, Read]\n---\nReview.\n", "tools: Read is listed twice"},
+		{"bad server", "---\nharness: claude\nmcp: [../x]\n---\nReview.\n", `mcp: "../x" is not a name`},
+		{"tools on codex", "---\nharness: codex\ntools: [Read]\n---\nReview.\n", "only the claude harness supports, not codex"},
+		{"mcp on pi", "---\nharness: pi\nmcp: [linear]\n---\nReview.\n", "only the claude harness supports, not pi"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := ParseAgent("a", test.body); err == nil || !strings.Contains(err.Error(), test.want) {
@@ -53,7 +58,7 @@ func TestEachHarnessBuildsItsCommand(t *testing.T) {
 		args    []string
 		stdin   string
 	}{
-		{Claude{}, []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--append-system-prompt", "Rules.", "--model", "m"}, "Fix it."},
+		{Claude{}, []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions", "--setting-sources", "project", "--strict-mcp-config", "--append-system-prompt", "Rules.", "--model", "m"}, "Fix it."},
 		{Codex{}, []string{"codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "--model", "m", "-"}, "Rules.\n\n# The task\n\nFix it."},
 		{Pi{}, []string{"pi", "--print", "--mode", "json", "--no-session", "--append-system-prompt", "Rules.", "--model", "m", "--", "Fix it."}, ""},
 		{Agy{}, []string{"agy", "--print", "Rules.\n\n# The task\n\nFix it.", "--output-format", "stream-json", "--dangerously-skip-permissions", "--model", "m"}, ""},
@@ -66,8 +71,15 @@ func TestEachHarnessBuildsItsCommand(t *testing.T) {
 			t.Errorf("Find(%q) = %v, %v", test.harness.Name(), found, ok)
 		}
 	}
-	if args, _ := (Claude{}).Command(Request{System: "Rules."}); slices.Contains(args, "--model") {
-		t.Fatalf("an empty model still passed --model: %q", args)
+	if args, _ := (Claude{}).Command(Request{System: "Rules."}); slices.Contains(args, "--model") || slices.Contains(args, "--tools") || slices.Contains(args, "--mcp-config") {
+		t.Fatalf("an empty model, tools or MCP config still passed a flag: %q", args)
+	}
+	args, _ := (Claude{}).Command(Request{System: "Rules.", Tools: []string{"Read", "Grep"}, MCPConfig: "/control/mcp-1.json"})
+	if tools := slices.Index(args, "--tools"); tools < 0 || args[tools+1] != "Read,Grep" {
+		t.Fatalf("tools: %q", args)
+	}
+	if config := slices.Index(args, "--mcp-config"); config < 0 || args[config+1] != "/control/mcp-1.json" {
+		t.Fatalf("mcp config: %q", args)
 	}
 	if args, stdin := (Pi{}).Command(Request{System: "Rules.", Prompt: "--help\n- list item"}); stdin != "" || len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "--help\n- list item" {
 		t.Fatalf("pi flag-like prompt: args = %q, stdin = %q", args, stdin)
@@ -308,7 +320,7 @@ func TestAgentOverrideAndMergeOverride(t *testing.T) {
 	base := Agent{Name: "review", Harness: "codex", Model: "gpt-5", Program: "/opt/codex", Prompt: "Review."}
 
 	same, err := base.Override("", "")
-	if err != nil || same != base {
+	if err != nil || !same.Equal(base) {
 		t.Fatalf("no override: %+v, err = %v", same, err)
 	}
 
@@ -318,7 +330,7 @@ func TestAgentOverrideAndMergeOverride(t *testing.T) {
 	}
 
 	sameHarness, err := base.Override("codex", "")
-	if err != nil || sameHarness != base {
+	if err != nil || !sameHarness.Equal(base) {
 		t.Fatalf("same harness: %+v, err = %v", sameHarness, err)
 	}
 
@@ -352,5 +364,33 @@ func TestAgentOverrideAndMergeOverride(t *testing.T) {
 		if h != test.wantH || m != test.wantM {
 			t.Errorf("MergeOverride(%q, %q, %q, %q) = (%q, %q), want (%q, %q)", test.baseH, test.baseM, test.overH, test.overM, h, m, test.wantH, test.wantM)
 		}
+	}
+}
+
+func TestParseAgentReadsToolsAndMCPServers(t *testing.T) {
+	agent, err := ParseAgent("triage", "---\nharness: claude\ntools: [Read, Grep]\nmcp: [linear]\n---\nTriage it.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(agent.Tools, []string{"Read", "Grep"}) || !slices.Equal(agent.MCP, []string{"linear"}) || !agent.Limited() {
+		t.Fatalf("agent = %+v", agent)
+	}
+	args, _ := agent.Command("Rules.", "Fix it.", "/control/mcp.json")
+	if !slices.Contains(args, "Read,Grep") || !slices.Contains(args, "/control/mcp.json") {
+		t.Fatalf("args = %q", args)
+	}
+	// An empty list is the same as no list: the harness's own tools.
+	open, err := ParseAgent("open", "---\nharness: codex\ntools: []\nmcp: []\n---\nDo it.\n")
+	if err != nil || open.Tools != nil || open.MCP != nil || open.Limited() {
+		t.Fatalf("empty lists: %+v, err = %v", open, err)
+	}
+	// Switching a limited agent to a harness that cannot limit it is refused
+	// when it runs, not silently given every tool.
+	switched, err := agent.Override("codex", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := switched.CheckAccess(); err == nil || !strings.Contains(err.Error(), "agent triage sets tools or mcp") {
+		t.Fatalf("CheckAccess = %v", err)
 	}
 }

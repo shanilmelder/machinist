@@ -5,8 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // parseDirect reads a factory folder's pipelines straight from their YAML, as
@@ -199,6 +203,69 @@ func TestAgentSpecRoundTrips(t *testing.T) {
 	}
 }
 
+func TestAgentToolsAndMCPServersRoundTrip(t *testing.T) {
+	spec := AgentSpec{Harness: "claude", Tools: []string{"Read", "Grep"}, MCP: []string{"linear"}, Prompt: "Triage."}
+	body := spec.File()
+	if !strings.Contains(body, "tools: [Read, Grep]\n") || !strings.Contains(body, "mcp: [linear]\n") {
+		t.Fatalf("file = %q", body)
+	}
+	read, err := ReadFS(fstest.MapFS{
+		"agents/triage.md": {Data: []byte(body)},
+		"mcp/linear.json":  {Data: []byte(`{"type": "http", "url": "https://mcp.linear.app/mcp"}`)},
+		"pipelines/p.yaml": {Data: []byte("description: d\nsteps:\n  - name: triage\n    agent: triage\n")},
+		"mcp/ignored.txt":  {Data: []byte("not a server")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := read.Agents["triage"]; !slices.Equal(got.Tools, spec.Tools) || !slices.Equal(got.MCP, spec.MCP) {
+		t.Fatalf("read agent = %+v", got)
+	}
+	if _, ok := read.Files["mcp/ignored.txt"]; ok || read.Files["mcp/linear.json"] == "" {
+		t.Fatalf("files = %v", read.Files)
+	}
+	built, err := Build(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if built.Files["agents/triage.md"] != body {
+		t.Fatalf("runs carry %q, want %q", built.Files["agents/triage.md"], body)
+	}
+}
+
+func TestAPipelineWithALimitedAgentNeedsAgentAccess(t *testing.T) {
+	built, err := Build(Source{
+		Agents: map[string]AgentSpec{
+			"triage": {Harness: "claude", MCP: []string{"linear"}, Prompt: "Triage."},
+			"impl":   {Harness: "claude", Prompt: "Do it."},
+		},
+		Files: map[string]string{"mcp/linear.json": `{"type": "http", "url": "https://mcp.linear.app/mcp"}`, "scripts/triage.sh": "machinist agent triage\n"},
+		Pipelines: map[string]PipelineSpec{
+			"open":    {Description: "d", Steps: []StepSpec{{Name: "work", Agent: "impl"}}},
+			"direct":  {Description: "d", Steps: []StepSpec{{Name: "triage", Agent: "triage"}}},
+			"grouped": {Description: "d", Steps: []StepSpec{{Name: "both", Parallel: &[]StepSpec{{Name: "a", Agent: "impl"}, {Name: "b", Run: "triage.sh"}}}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{"open": false, "direct": true, "grouped": true} {
+		features := built.RequiredFeatures(built.Presets[name])
+		if slices.Contains(features, protocol.FeatureAgentAccess) != want {
+			t.Errorf("%s: features = %q", name, features)
+		}
+	}
+	if _, ok := built.RunFiles(nil)["mcp/linear.json"]; ok {
+		t.Fatal("a runner from before agent access was sent an mcp/ file")
+	}
+	if _, ok := built.RunFiles(nil)["scripts/triage.sh"]; !ok {
+		t.Fatal("RunFiles dropped a script")
+	}
+	if _, ok := built.RunFiles([]string{protocol.FeatureAgentAccess})["mcp/linear.json"]; !ok {
+		t.Fatal("a runner with agent access was not sent the MCP server")
+	}
+}
+
 func TestBuildRefusesWhatALoadWould(t *testing.T) {
 	base := func() Source {
 		return Source{
@@ -217,7 +284,14 @@ func TestBuildRefusesWhatALoadWould(t *testing.T) {
 		{"empty prompt", func(s *Source) { s.Agents["impl"] = AgentSpec{Harness: "claude", Prompt: "  "} }, "prompt"},
 		{"no pipelines", func(s *Source) { s.Pipelines = nil }, "no pipelines"},
 		{"bad pipeline name", func(s *Source) { s.Pipelines["Bad Name"] = s.Pipelines["p"] }, "invalid name"},
-		{"file outside scripts and prompts", func(s *Source) { s.Files["agents/x.md"] = "x" }, "scripts/<name> or prompts/<name>.md"},
+		{"file outside scripts and prompts", func(s *Source) { s.Files["agents/x.md"] = "x" }, "scripts/<name>, prompts/<name>.md or mcp/<name>.json"},
+		{"MCP server without .json", func(s *Source) { s.Files["mcp/linear"] = "{}" }, "mcp/<name>.json"},
+		{"bad MCP server", func(s *Source) { s.Files["mcp/linear.json"] = `{"type": "stdio"}` }, "mcp/linear.json: a stdio server needs a command"},
+		{"agent with a missing MCP server", func(s *Source) { s.Agents["impl"] = AgentSpec{Harness: "claude", MCP: []string{"linear"}, Prompt: "x"} }, "there is no MCP server linear; add mcp/linear.json"},
+		{"limited agent switched to codex", func(s *Source) {
+			s.Agents["impl"] = AgentSpec{Harness: "claude", Tools: []string{"Read"}, Prompt: "x"}
+			s.Pipelines["p"].Steps[0].Harness = "codex"
+		}, "pipeline: p: step work: agent impl sets tools or mcp"},
 		{"prompt without .md", func(s *Source) { s.Files["prompts/rules"] = "x" }, "ends in .md"},
 		{"gate and run", func(s *Source) {
 			message := "ok?"

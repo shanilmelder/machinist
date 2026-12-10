@@ -850,6 +850,8 @@ An agent says which harness runs it, which model to ask for, and what to tell it
 | `harness` | `agy`, `claude`, `codex` or `pi` |
 | `model` | Optional. The harness's default otherwise |
 | `command` | Optional. The program to run for the harness, if it is not the one on `PATH`, such as `/opt/codex` |
+| `tools` | Optional, `claude` only. The built-in tools the agent may use, such as `[Read, Grep, Glob]`. All of the harness's tools otherwise. See [Tools and MCP servers](#tools-and-mcp-servers) |
+| `mcp` | Optional, `claude` only. The [MCP servers](#tools-and-mcp-servers) the agent may use, by name. None otherwise |
 | `prompt` | What the agent is told, such as "Review the change on this branch..." |
 
 `machinist agent <name>` gives the agent a system prompt in three parts: where it is
@@ -875,7 +877,7 @@ exit "$failed"
 
 | Harness | Runs |
 | --- | --- |
-| `claude` | `claude --print --output-format stream-json` with the system prompt appended to Claude Code's own |
+| `claude` | `claude --print --output-format stream-json --setting-sources project --strict-mcp-config` with the system prompt appended to Claude Code's own. It reads the repository's Claude settings but not the user's, and no MCP server but the agent's own, even on a runner with `login: true` |
 | `codex` | `codex exec --json`, with the system prompt first in the message, since Codex takes no separate one |
 | `pi` | `pi --print --mode json --no-session` with the system prompt appended to Pi's own |
 | `agy` | Google's Antigravity CLI: `agy --print <prompt> --output-format stream-json --dangerously-skip-permissions`, with the system prompt first in the prompt, since agy takes no separate one. Gemini models such as `gemini-4-neon-high`. agy reports tokens but no cost |
@@ -933,6 +935,58 @@ the new head. It merges with the first of a merge commit, a squash and a rebase 
 repository allows, so squash-only and rebase-only repositories work without a setting. With a
 GitHub App the control plane merges with the app's token, and otherwise with its own
 `GH_TOKEN`, so that token needs to be able to merge.
+
+### Tools and MCP servers
+
+An agent on the `claude` harness can be limited to some of Claude Code's built-in tools, and
+given MCP servers. Set them on the agent in Settings → Pipelines and agents, or in its front
+matter:
+
+```yaml
+---
+harness: claude
+tools: [Read, Grep, Glob]   # leave out for all of Claude Code's tools
+mcp: [linear]               # leave out for no MCP server
+---
+Triage the issue. Read the code it names, then comment on the Linear issue with what you found.
+```
+
+An agent with `tools` can use only those (`--tools`). Without `Bash` it cannot run commands;
+without `Edit` and `Write` it cannot change files. An agent gets no MCP server it does not
+list: not the user's, not a plugin's and not one the repository's `.mcp.json` names.
+
+An MCP server is made in Settings → Pipelines and agents → MCP servers, and stored as
+`mcp/<name>.json` in Claude Code's form for one server: `http` or `sse` with a `url` and
+optional `headers`, or `stdio` with a `command`, `args` and `env`.
+
+```json
+{
+  "type": "http",
+  "url": "https://mcp.linear.app/mcp",
+  "headers": { "Authorization": "Bearer ${LINEAR_API_KEY}" }
+}
+```
+
+A secret is never written in the server. Write `${NAME}`, and give `NAME` to each runner
+that runs the agent as a [credential](credentials.md): in `env` in its `runner.yaml`, or in
+its Secret on Kubernetes:
+
+```yaml
+env: [ANTHROPIC_API_KEY, LINEAR_API_KEY]
+```
+
+When the agent starts, `machinist agent` fills in each `${NAME}` from the runner's
+environment and writes the agent's servers to a file in the control directory that only the
+runner's user can read, and deletes it when the agent exits. A variable the runner does not
+have fails the step before the agent starts:
+`MCP server linear: LINEAR_API_KEY is not set on this runner; add it to env in runner.yaml`.
+A `stdio` server runs on the runner, so the runner needs its program.
+
+Only `claude` can do this so far. An agent with `tools` or `mcp` on another harness is
+refused when it is saved, and so is a step or pipeline that switches one to another harness.
+A job that does so fails at that step rather than run the agent with every tool. A pipeline
+whose agents use `tools` or `mcp` runs only on runners from this version on; older runners
+are not given it, and are not sent `mcp/` files.
 
 ### PR Steward
 

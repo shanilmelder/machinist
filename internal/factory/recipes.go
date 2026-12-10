@@ -36,7 +36,7 @@ func readRecipes(fsys fs.FS, directory string) ([]Recipe, error) {
 		if err != nil {
 			return err
 		}
-		bundled[name] = AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Prompt: agent.Prompt}
+		bundled[name] = agentSpecOf(agent)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("recipe agent: %w", err)

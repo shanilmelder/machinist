@@ -477,7 +477,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
 			return false
 		}
-		if !HasAll(features, preset.RequiredFeatures()) {
+		if !HasAll(features, cfg.factory.RequiredFeatures(preset)) {
 			return false
 		}
 		if !probed {
@@ -572,7 +572,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		Vars:           map[string]string{"repo": claim.Ticket.Repo, "auto_merge": strconv.FormatBool(cfg.autoMerge)},
 		Inputs:         inputs,
 		Prompt:         tickets.RenderLog(claim.Entries),
-		Files:          cfg.factory.Files,
+		Files:          cfg.factory.RunFiles(features),
 		Steps:          steps,
 		TimeoutMillis:  timeoutMillis,
 		GitName:        gitName,

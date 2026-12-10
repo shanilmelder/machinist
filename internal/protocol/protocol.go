@@ -43,13 +43,16 @@ const (
 	FeatureParallel = "parallel"
 	// FeatureLoops is a runner that runs loops and keeps a run's budget.
 	FeatureLoops = "loops"
+	// FeatureAgentAccess is a runner that takes a factory's mcp/ files and
+	// gives agents only the tools and MCP servers their files list.
+	FeatureAgentAccess = "agent-access"
 	// FeatureStepPrompt is a runner that gives a step's prompt to the
 	// agents it runs, as MACHINIST_STEP_PROMPT.
 	FeatureStepPrompt = "step-prompt"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureStepPrompt}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt}
 
 type HeartbeatResponse struct {
 	Cancel bool `json:"cancel"`

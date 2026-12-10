@@ -25,7 +25,9 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			"override the harness and model from the agent file. Progress prints as readable lines, " +
 			"and the tokens and cost the agent reports are recorded. It exits with the agent's exit code.\n\n" +
 			"With --task-file, the agent works on that file instead of the job's prompt, so a step can hand one agent " +
-			"only part of the job. Agents run side by side in one step each record their own usage.",
+			"only part of the job. Agents run side by side in one step each record their own usage.\n\n" +
+			"An agent whose file lists tools gets only those built-in tools, and one that lists mcp gets those servers from " +
+			"$MACHINIST_DIR/mcp/, with each ${NAME} in them filled in from this runner's environment, and no other MCP server.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(command *cobra.Command, args []string) error {
 			control := os.Getenv("MACHINIST_DIR")
@@ -40,7 +42,14 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			argv, stdin := agent.Command(system, prompt)
+			mcpConfig, err := writeMCPConfig(control, agent)
+			if err != nil {
+				return fmt.Errorf("agent %s: %w", agent.Name, err)
+			}
+			if mcpConfig != "" {
+				defer os.Remove(mcpConfig)
+			}
+			argv, stdin := agent.Command(system, prompt, mcpConfig)
 			usagePath := harness.UsagePath(control)
 			slot := harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
 			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, slot)
@@ -71,6 +80,10 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 	agent, err = agent.Override(strings.TrimSpace(os.Getenv("MACHINIST_HARNESS")), strings.TrimSpace(os.Getenv("MACHINIST_MODEL")))
 	if err != nil {
 		return "", "", harness.Agent{}, fmt.Errorf("MACHINIST_HARNESS: %w", err)
+	}
+	// A job or step may switch the agent to a harness that cannot limit it.
+	if err := agent.CheckAccess(); err != nil {
+		return "", "", harness.Agent{}, err
 	}
 	header := fmt.Sprintf("You are working in a clone of %s on branch %s.",
 		os.Getenv("MACHINIST_REPO"), os.Getenv("MACHINIST_BRANCH"))
@@ -103,4 +116,46 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 		return "", "", harness.Agent{}, fmt.Errorf("the task file %s is empty", taskPath)
 	}
 	return strings.Join(parts, "\n\n"), string(prompt), agent, nil
+}
+
+// writeMCPConfig writes the agent's MCP servers, with the runner's secrets
+// filled in, to a file in the control directory only this user can read, and
+// returns its path. An agent with no MCP servers has no file.
+func writeMCPConfig(control string, agent harness.Agent) (string, error) {
+	if len(agent.MCP) == 0 {
+		return "", nil
+	}
+	servers := make(map[string]harness.MCPServer, len(agent.MCP))
+	for _, name := range agent.MCP {
+		path := harness.MCPPath(name)
+		body, err := os.ReadFile(filepath.Join(control, filepath.FromSlash(path)))
+		if err != nil {
+			return "", fmt.Errorf("MCP server %s is not in the factory's mcp/: %w", name, err)
+		}
+		server, err := harness.ParseMCPServer(string(body))
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", path, err)
+		}
+		if servers[name], err = server.Expand(os.LookupEnv); err != nil {
+			return "", fmt.Errorf("MCP server %s: %w", name, err)
+		}
+	}
+	config, err := harness.MCPConfig(servers)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.CreateTemp(control, "mcp-*.json")
+	if err != nil {
+		return "", err
+	}
+	if _, err := file.Write(config); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		os.Remove(file.Name())
+		return "", err
+	}
+	return file.Name(), nil
 }

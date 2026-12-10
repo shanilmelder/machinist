@@ -90,6 +90,8 @@ test("labels, names and paths", () => {
   assert.equal(filePath("script", " lint.sh "), "scripts/lint.sh");
   assert.equal(fileKind("prompts/rules.md"), "prompt");
   assert.equal(fileName("scripts/lint.sh"), "lint.sh");
+  assert.equal(fileKind("mcp/linear.json"), "mcp");
+  assert.equal(fileName("mcp/linear.json"), "linear.json");
 });
 
 test("an unchanged form is not dirty", () => {
