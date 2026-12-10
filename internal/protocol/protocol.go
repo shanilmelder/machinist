@@ -43,10 +43,13 @@ const (
 	FeatureParallel = "parallel"
 	// FeatureLoops is a runner that runs loops and keeps a run's budget.
 	FeatureLoops = "loops"
+	// FeatureStepPrompt is a runner that gives a step's prompt to the
+	// agents it runs, as MACHINIST_STEP_PROMPT.
+	FeatureStepPrompt = "step-prompt"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureStepPrompt}
 
 type HeartbeatResponse struct {
 	Cancel bool `json:"cancel"`

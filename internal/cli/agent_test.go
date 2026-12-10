@@ -32,6 +32,7 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 	writeControl("prompt.md", "Fix the toast.")
 	t.Setenv("MACHINIST_REPO", "owner/repo")
 	t.Setenv("MACHINIST_BRANCH", "machinist/7")
+	t.Setenv("MACHINIST_STEP_PROMPT", "")
 	t.Setenv("MACHINIST_HARNESS", "")
 	t.Setenv("MACHINIST_MODEL", "")
 
@@ -46,6 +47,13 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 	if system != want {
 		t.Fatalf("system =\n%s\nwant\n%s", system, want)
 	}
+	// A step's prompt comes last: what the agent is for in this step.
+	t.Setenv("MACHINIST_STEP_PROMPT", "Look only at the tests.\n")
+	system, _, _, err = agentTurn(control, "review", filepath.Join(control, "prompt.md"))
+	if err != nil || system != want+"\n\n## This step\n\nLook only at the tests." {
+		t.Fatalf("system with a step prompt =\n%s\n(%v)", system, err)
+	}
+	t.Setenv("MACHINIST_STEP_PROMPT", "")
 	if _, _, _, err := agentTurn(control, "missing", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "agent missing is not in the factory's agents/") {
 		t.Fatalf("missing agent error = %v", err)
 	}

@@ -219,6 +219,8 @@ func usesExtras(step StepSpec) string {
 		return "a harness or model"
 	case step.Task != nil:
 		return "task"
+	case step.Prompt != nil:
+		return "prompt"
 	case step.Hide != nil:
 		return "hide"
 	case step.ContinueOnError != nil:

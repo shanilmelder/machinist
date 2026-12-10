@@ -465,6 +465,7 @@ export function baseRow(step, from) {
     condition: step.if || "",
     continueOnError: step.continue_on_error ? "yes" : "",
     task: step.task || "",
+    prompt: step.prompt || "",
     hide: (step.hide || []).join("\n"),
     branches: (step.loop?.steps || step.parallel || []).map(inner => baseRow(inner, from)),
   });

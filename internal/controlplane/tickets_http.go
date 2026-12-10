@@ -1221,6 +1221,7 @@ type presetStepView struct {
 	If                string               `json:"if,omitempty"`
 	ContinueOnError   bool                 `json:"continue_on_error,omitempty"`
 	Task              string               `json:"task,omitempty"`
+	Prompt            string               `json:"prompt,omitempty"`
 	Hide              []string             `json:"hide,omitempty"`
 	Agents            []protocol.Agent     `json:"agents"`
 	// Parallel is a group's branches.
@@ -1294,6 +1295,7 @@ func presetStepViewOf(loaded *factory.Factory, step runner.Step) presetStepView 
 		If:                step.If,
 		ContinueOnError:   step.ContinueOnError,
 		Task:              step.Task,
+		Prompt:            step.Prompt,
 		Hide:              slices.Clone(step.Hide),
 		Agents:            loaded.StepAgents(step),
 	}
