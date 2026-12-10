@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, getSmoothStepPath, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { ArrowDown, ArrowUp, CircleAlert, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MessageSquareText, MousePointerClick, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MessageSquareText, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { ConditionHint, kindIcons, StepFields } from "./pipeline-steps.jsx";
@@ -51,6 +51,8 @@ function Canvas({ form, onChange, name, what = "pipeline", agents, files, pipeli
   const [scenario, setScenario] = useState({});
   const [inputs, setInputs] = useState({});
   const [dragging, setDragging] = useState(null);
+  const [showPalette, setShowPalette] = useRemembered("machinist-canvas-palette");
+  const [showInspector, setShowInspector] = useRemembered("machinist-canvas-inspector");
   // A pipeline that extends another is drawn among its base's steps. The
   // canvas works on that view, and each change goes back to the form as the
   // pipeline's own steps.
@@ -289,6 +291,7 @@ function Canvas({ form, onChange, name, what = "pipeline", agents, files, pipeli
 
   return <div className="canvas-shell" data-simulating={simulating || undefined}>
     <div className="canvas-toolbar" role="toolbar" aria-label="Canvas">
+      {!simulating && <PanelToggle side="left" open={showPalette} onToggle={setShowPalette} label="step palette" />}
       {!inBlock && <div className="range canvas-modes" role="group" aria-label="Mode">
         <button type="button" aria-pressed={!simulating} onClick={() => setSimulating(false)}><MousePointerClick className="size-3.5" aria-hidden="true" />Build</button>
         <button type="button" aria-pressed={simulating} onClick={() => setSimulating(true)}><FlaskConical className="size-3.5" aria-hidden="true" />Simulate</button>
@@ -298,9 +301,10 @@ function Canvas({ form, onChange, name, what = "pipeline", agents, files, pipeli
       <span className="canvas-toolbar-gap" />
       <Button type="button" variant="ghost" size="sm" onClick={tidy} disabled={!Object.keys(pins).length}><Sparkles className="size-3.5" aria-hidden="true" />Tidy up</Button>
       {onList && <Button type="button" variant="ghost" size="sm" onClick={onList}><LayoutList className="size-3.5" aria-hidden="true" />List view</Button>}
+      <PanelToggle side="right" open={showInspector} onToggle={setShowInspector} label={simulating ? "simulation panel" : "step settings"} />
     </div>
     <div className="canvas-body">
-      {!simulating && <Palette kinds={withIf(inBlock ? blockStepKinds : stepKinds)} onAdd={addLast} disabled={disabled} />}
+      {!simulating && showPalette && <Palette kinds={withIf(inBlock ? blockStepKinds : stepKinds)} onAdd={addLast} disabled={disabled} />}
       <div className="canvas-flow" onDragOver={event => { if (event.dataTransfer?.types?.includes(dragType)) { event.preventDefault(); event.dataTransfer.dropEffect = "copy"; } }} onDrop={onDrop}>
         <ReactFlow
           nodes={nodes}
@@ -327,7 +331,7 @@ function Canvas({ form, onChange, name, what = "pipeline", agents, files, pipeli
         </ReactFlow>
         {notice && <p className="canvas-notice" role="status">{notice}<button type="button" aria-label="Dismiss" onClick={() => setNotice("")}><X className="size-3" aria-hidden="true" /></button></p>}
       </div>
-      <aside className="canvas-inspector" aria-label="Step settings">
+      {showInspector && <aside className="canvas-inspector" aria-label="Step settings">
         {simulating
           ? <SimulateInspector found={found} form={form} dryRun={dryRun} scenario={scenario} onScenario={setScenario} inputs={inputs} onInputs={setInputs} />
           : found && isIf(selected)
@@ -337,7 +341,7 @@ function Canvas({ form, onChange, name, what = "pipeline", agents, files, pipeli
           : found
           ? <StepInspector key={found.row.key} found={found} form={view} base={base} problems={problemsOf(problems, found.row.name)} onChange={emit} onSelect={select} onUndo={() => undoChange(found.row)} onIf={() => putIf(found.row.key)} agents={agents} files={files} pipelines={pipelines} blocks={blocks} inBlock={inBlock} disabled={disabled} />
           : <CanvasHelp form={view} base={base} inBlock={inBlock} onSelect={select} />}
-      </aside>
+      </aside>}
     </div>
   </div>;
 }
@@ -383,6 +387,26 @@ function Palette({ kinds, onAdd, disabled }) {
       </li>;
     })}</ul>
   </nav>;
+}
+
+// useRemembered is a panel's open state, kept between visits. Panels start open.
+function useRemembered(key) {
+  const [open, setOpen] = useState(() => {
+    try { return window.localStorage.getItem(key) !== "closed"; } catch { return true; }
+  });
+  const toggle = useCallback(() => setOpen(current => {
+    try { window.localStorage.setItem(key, current ? "closed" : "open"); } catch { /* storage is optional */ }
+    return !current;
+  }), [key]);
+  return [open, toggle];
+}
+
+function PanelToggle({ side, open, onToggle, label }) {
+  const Icon = side === "left" ? (open ? PanelLeftClose : PanelLeftOpen) : (open ? PanelRightClose : PanelRightOpen);
+  const text = `${open ? "Hide" : "Show"} ${label}`;
+  return <Button type="button" variant="ghost" size="sm" className="canvas-panel-toggle" onClick={onToggle} aria-pressed={open} aria-label={text} title={text}>
+    <Icon className="size-4" aria-hidden="true" />
+  </Button>;
 }
 
 // movePin moves where a step is drawn to its new key.
