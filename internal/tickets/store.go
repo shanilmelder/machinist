@@ -266,7 +266,18 @@ CREATE TABLE IF NOT EXISTS mcp_discoveries (
   tools TEXT NOT NULL DEFAULT '',
   tools_body TEXT NOT NULL DEFAULT '',
   tools_runner TEXT NOT NULL DEFAULT '',
-  tools_at TEXT);`
+  tools_at TEXT);
+CREATE TABLE IF NOT EXISTS planned_issues (
+  repo TEXT NOT NULL COLLATE NOCASE,
+  number INTEGER NOT NULL,
+  plan_ticket TEXT NOT NULL,
+  blocked_by TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  ticket_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (repo, number));
+CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state);`
 
 type Store struct {
 	db      *sql.DB
@@ -2613,6 +2624,9 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, outputs, stage.Detail, stage.Group, stage.Iteration); err != nil {
 				return err
 			}
+		}
+		if err = recordFiledIssues(ctx, tx, ticket, completion.Stages, stamp(s.now())); err != nil {
+			return err
 		}
 		if !isTurn {
 			return nil

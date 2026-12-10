@@ -472,6 +472,24 @@ var postgresMigrations = []postgresMigration{
   tools_at TEXT)`,
 		},
 	},
+	{
+		// The issues each approved plan filed, so Machinist starts each one
+		// once the issues it is blocked by have closed.
+		version: 19,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS planned_issues (
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  plan_ticket TEXT NOT NULL,
+  blocked_by TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  ticket_id TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (repo, number))`,
+			`CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

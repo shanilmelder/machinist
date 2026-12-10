@@ -169,34 +169,10 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 				if err != nil {
 					return nil, err
 				}
-				issueRef := formatGitHubIssue(repo, item.Number)
-				issueURL := item.HTMLURL
-				if issueURL == "" {
-					issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
-				}
-				var labels []string
-				if len(item.Labels) > 0 {
-					labels = make([]string, 0, len(item.Labels))
-					for _, l := range item.Labels {
-						if l.Name != "" {
-							labels = append(labels, l.Name)
-						}
-					}
-				}
-				assignments = append(assignments, Assignment{
-					Key:        "github:" + issueRef,
-					Issue:      issueRef,
-					Identifier: issueRef,
-					Ref:        strconv.Itoa(item.Number),
-					Title:      item.Title,
-					Body:       item.Body,
-					URL:        issueURL,
-					Repo:       repo,
-					Labels:     labels,
-					Actor:      actor,
-					GivenAt:    givenAt,
-					UpdatedAt:  item.UpdatedAt,
-				})
+				assignment := githubAssignment(repo, item)
+				assignment.Actor = actor
+				assignment.GivenAt = givenAt
+				assignments = append(assignments, assignment)
 			}
 			nextURL = parseNextLink(link, g.endpoint())
 		}
@@ -205,6 +181,54 @@ func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assi
 		return assignments[a].UpdatedAt.Before(assignments[b].UpdatedAt)
 	})
 	return assignments, nil
+}
+
+// githubAssignment is an issue as Machinist starts a job for it, with no
+// actor.
+func githubAssignment(repo string, item githubIssue) Assignment {
+	issueRef := formatGitHubIssue(repo, item.Number)
+	issueURL := item.HTMLURL
+	if issueURL == "" {
+		issueURL = fmt.Sprintf("https://github.com/%s/issues/%d", repo, item.Number)
+	}
+	var labels []string
+	if len(item.Labels) > 0 {
+		labels = make([]string, 0, len(item.Labels))
+		for _, l := range item.Labels {
+			if l.Name != "" {
+				labels = append(labels, l.Name)
+			}
+		}
+	}
+	return Assignment{
+		Key:        "github:" + issueRef,
+		Issue:      issueRef,
+		Identifier: issueRef,
+		Ref:        strconv.Itoa(item.Number),
+		Title:      item.Title,
+		Body:       item.Body,
+		URL:        issueURL,
+		Repo:       repo,
+		Labels:     labels,
+		UpdatedAt:  item.UpdatedAt,
+	}
+}
+
+// ReadIssue reads one issue, and whether it is open. An issue that is gone,
+// or is a pull request, reads as closed.
+func (g *GitHubIssues) ReadIssue(ctx context.Context, repo string, number int) (Assignment, bool, error) {
+	if err := validateGitHubRepo(repo); err != nil {
+		return Assignment{}, false, err
+	}
+	var item githubIssue
+	_, err := g.doJSON(ctx, repo, http.MethodGet, fmt.Sprintf("%s/repos/%s/issues/%d", g.endpoint(), repo, number), nil, &item)
+	if errors.Is(err, errGitHubNotFound) {
+		return Assignment{}, false, nil
+	}
+	if err != nil {
+		return Assignment{}, false, err
+	}
+	return githubAssignment(repo, item), !item.isPR() && strings.EqualFold(item.State, "open"), nil
 }
 
 // labelActor reads the issue's timeline to find who most recently applied label.
