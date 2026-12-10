@@ -186,6 +186,7 @@ curl -sS -X POST "$MACHINIST_URL/api/v1/pipelines" \
 | `inputs` | A map of input name to `{description, default}`. Leave `default` out to make the input required |
 | `on_merge` | A list of `{pipeline, vars}` to start when the job's pull request merges |
 | `steps` | A list of steps, in order. Each has a `name` and one of `agent`, `run`, `gate` (`{message, timeout, details}`) or `trigger` (`{pipeline, vars}`), and optionally `timeout`, `idle_timeout`, `harness`, `model`, and `before` or `after` in a pipeline that extends another |
+| `layout` | Where the web app's canvas draws each step: a map of step name to `{x, y}`, with `:start` and `:end` for the start and end. Optional, at most 1000 entries; no job reads it |
 
 The control plane checks the whole pipeline, as a job would run it, before it saves anything.
 A pipeline a job could not run returns `400` with the reason.

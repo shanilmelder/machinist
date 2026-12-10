@@ -63,6 +63,16 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   walks it as a dry run: pick what each step does, and see which steps run, which are skipped,
   and how the job ends. Nothing is saved or run. See
   [Previewing a pipeline](docs/factory.md#previewing-a-pipeline)
+- The pipeline editor is a canvas: drag steps from a palette onto the flow, into a parallel group
+  or loop, or onto an arrow; wire them by dragging between their dots; and set each one up in a
+  side panel that shows what it needs, with the rest under More options. **Simulate** paints a
+  dry run on the canvas. The settings sit in one panel, closed until needed. **List view**
+  keeps the step list. See [The canvas](docs/factory.md#the-canvas)
+- A pipeline that extends another is built on the canvas too: its base's steps are drawn locked,
+  in the order a job runs them, with its own steps wired among them, and a base step's
+  settings change with **Change this step**
+- Pipelines and blocks keep where the canvas draws each step, as `layout`, so it is the same in
+  every browser. No job reads it
 - Blocks: steps kept apart for many pipelines to use. A step with `uses: <block>` puts the
   block's steps in its place, named after the step. Edit blocks under **Blocks** in Pipelines
   and agents, and add one to a pipeline with the editor's **Block** step. See

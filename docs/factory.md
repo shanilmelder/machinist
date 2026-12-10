@@ -36,18 +36,59 @@ prompts. Only admins can change them.
 New and Edit on a pipeline open the pipeline editor, a page of its own
 (`#/settings/pipelines/new` and `#/settings/pipelines/edit/<name>`). It has:
 
-- The name, a one-sentence description, the base pipeline it extends, a timeout, a harness and
-  model for every agent in it, and runner labels.
-- **Inputs:** a name and description for each, and either **Required** or a default value.
-- **On merge:** pipelines to start when the job's pull request merges, with input values.
-- **Steps**, in order. Each step is an **Agent**, a **Shell** command, a **Parallel** group, a
-  **Loop**, a **Gate** or a **Trigger**. In a pipeline that extends another, a step can also
-  change a base step. Drag a step by its handle to reorder it, or use the move up and move down
-  buttons. Each step can set a timeout, an idle timeout, a harness and a model. A new step in an
-  extending pipeline goes before or after a base step.
-- **Preview:** the pipeline as a job would run it, drawn as a graph, with what it extends
-  filled in. See [Previewing a pipeline](#previewing-a-pipeline).
+- The name, a one-sentence description, and the base pipeline it extends.
+- **The canvas**, where you build the steps. See [The canvas](#the-canvas).
+- **Settings**, closed until you open it: a timeout, a budget, a harness and model for every
+  agent in the pipeline, runner labels, **Inputs** (a name and description for each, and
+  either **Required** or a default value) and **On merge** (pipelines to start when the job's
+  pull request merges, with input values). Its title line says what is set.
 - **History:** each saved version of the pipeline. See [Versions](#versions).
+
+### The canvas
+
+The canvas draws the pipeline as boxes joined by arrows, from **Job starts** to **Job ends**. A
+job runs the steps along the arrows. A **Parallel** group or a **Loop** is a box with its own
+steps inside: a group's side by side, a loop's in turn.
+
+- **Add a step** from the list on the left: **Agent**, **Shell**, **Parallel**, **Loop**,
+  **Gate**, **Trigger** or **Block**. Drag it onto an arrow to put it there, into a group or
+  loop box to run it there, or anywhere else to place it. Clicking it adds it at the end. The
+  **+** on each arrow adds a step there too. A new step has a name, such as `agent-1`.
+- **Click a step** to set it up in the panel on the right. It shows what the step needs: the
+  agent, the command, the gate's message. Timeouts, the harness and model, **Run only if**,
+  **Keep going if it fails**, the task file and hidden paths are under **More options**, which
+  says how many are set. Icons on a step show that it has a condition, keeps going, works on a
+  task file or hides paths.
+- **Wire steps** by dragging from the dot under one step to the dot above another: the second
+  then runs straight after the first. A step not wired in is drawn dashed, would not run, and
+  keeps the pipeline from saving until you wire it in or delete it. **Disconnect** takes a
+  step out of the order and joins its neighbours.
+- **Move a step** anywhere by dragging it. **Tidy up** puts every step back in a column. Where
+  you put steps is saved with the pipeline, as its `layout`, so it is the same in every
+  browser. Moving a step is a change to save; no job reads it.
+- **Delete** a selected step or arrow with the Delete key, or **Delete step** in the panel.
+  Deleting an arrow disconnects the step it leads to.
+- A step in a group or loop moves with **Earlier** and **Later** (**Left** and **Right** in a
+  group), and **Take out of** puts it straight after the box.
+- A step with a problem has a red mark, and the panel says what is wrong.
+
+**Simulate** walks the pipeline as a dry run on the canvas. Each step is marked with what it
+would do, and the panel says how the job ends; click a step to choose what it does. See
+[Previewing a pipeline](#previewing-a-pipeline).
+
+A pipeline that **extends** another is drawn as a job runs it: the base pipeline's steps, each
+with a lock, and the pipeline's own steps among them. A base step runs where it is, so it
+cannot be moved in the order or deleted; wire your own steps before, after and between them,
+and the editor saves each one `after` the base step before it, or `before` the first. Click a
+base step and **Change this step** to change some of its settings, such as its condition or
+model, for this pipeline; it is then marked **changed**, and **Undo change** gives back the
+base step as it is. A base group or loop takes no steps of its own unless you replace it, in
+the list view.
+
+**List view** shows the steps as a list instead, in order, with the **Preview** under it. It
+suits the keyboard. In the list, drag a step by its handle to reorder it, or use the move up
+and move down buttons, and a new step in an extending pipeline goes before or after a base
+step. The editor remembers which view you used last. Blocks are edited on the same canvas.
 
 The editor lists problems before you save. The control plane checks the whole pipeline again
 and refuses one a job could not run, with the reason. If you leave with unsaved changes, it
@@ -59,7 +100,8 @@ changes within about 5 seconds. No restart or `machinist reload` is needed.
 
 ### Previewing a pipeline
 
-The editor's **Preview** draws the pipeline as you edit it: each step in order, a group's
+**Simulate** on the canvas, and the list view's **Preview**, walk the pipeline as you edit it.
+The Preview draws it: each step in order, a group's
 branches side by side, a loop's steps in their box with its `until`, and each step's `if` above
 it. It also walks the pipeline as a dry run, without saving it or running anything. Every step
 succeeds and writes no outputs unless you say otherwise:

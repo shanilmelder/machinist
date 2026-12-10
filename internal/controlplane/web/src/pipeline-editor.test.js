@@ -66,9 +66,10 @@ test("the form names what keeps it from saving", () => {
   assert.deepEqual(formProblems(form), [
     "Give the pipeline a name.",
     "Add a description: one sentence on what a job on this pipeline does.",
-    "Step 1 needs a name.",
-    "Step 1: pick an agent.",
+    "agent-1: pick an agent.",
   ]);
+  form.steps[0].name = "";
+  assert.deepEqual(formProblems(form).slice(2), ["Step 1 needs a name.", "Step 1: pick an agent."]);
   form.name = "bad name";
   form.description = "d";
   form.timeout = "soon";

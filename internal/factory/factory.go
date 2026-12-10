@@ -437,10 +437,15 @@ func Build(source Source) (*Factory, error) {
 		if !validName.MatchString(name) {
 			return nil, fmt.Errorf("pipeline: invalid name %q", name)
 		}
+		if err := source.Pipelines[name].Layout.check(); err != nil {
+			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
+		}
 		spec, err := expandBlocks(source.Pipelines[name], source.Blocks)
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
 		}
+		// Where the canvas draws steps is for the editor alone.
+		spec.Layout = nil
 		body, err := spec.YAML()
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
