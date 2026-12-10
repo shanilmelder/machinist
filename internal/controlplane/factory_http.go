@@ -47,12 +47,14 @@ type pipelineDefinition struct {
 	UsedBy []string `json:"used_by"`
 }
 
-// factoryFileView is a script or shared prompt.
+// factoryFileView is a script, shared prompt or MCP server. An MCP server
+// has its Discovery: the tools a runner found on it.
 type factoryFileView struct {
 	Path string `json:"path"`
 	Body string `json:"body"`
 	factoryRecord
-	UsedBy []string `json:"used_by"`
+	UsedBy    []string          `json:"used_by"`
+	Discovery *mcpDiscoveryView `json:"discovery,omitempty"`
 }
 
 // storedForView reads the factory from the database for a listing, or reports
@@ -96,12 +98,14 @@ func orEmpty(list []string) []string {
 func (s *Server) listFactoryFiles(w http.ResponseWriter, r *http.Request, _ string) {
 	files := []factoryFileView{}
 	if stored, ok := s.storedForView(r.Context()); ok {
+		discoveries := s.mcpDiscoveryViews(r, stored.source.Files)
 		for _, path := range slices.Sorted(maps.Keys(stored.source.Files)) {
 			files = append(files, factoryFileView{
 				Path:          path,
 				Body:          stored.source.Files[path],
 				factoryRecord: recordOf(stored.items[factoryKey{tickets.FactoryFile, path}]),
 				UsedBy:        orEmpty(fileUses(path, stored.source)),
+				Discovery:     discoveries[path],
 			})
 		}
 	}

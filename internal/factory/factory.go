@@ -412,6 +412,11 @@ func Build(source Source) (*Factory, error) {
 		if !validName.MatchString(name) {
 			return nil, fmt.Errorf("agent: invalid name %q", name)
 		}
+		for _, server := range slices.Sorted(maps.Keys(source.Agents[name].MCPTools)) {
+			if !slices.Contains(source.Agents[name].MCP, server) {
+				return nil, fmt.Errorf("agent: %s: limits the tools of MCP server %s, which it does not use", name, server)
+			}
+		}
 		body := source.Agents[name].File()
 		agent, err := harness.ParseAgent(name, body)
 		if err != nil {

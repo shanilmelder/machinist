@@ -7,7 +7,7 @@ import { api, SignedOutError } from "./api.js";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
 import { fileKind, fileName, filePath, namePattern } from "./pipeline-editor.js";
-import { accessHarnesses, bodyVariables, commonTools, emptyServerForm, looksLikeSecret, mcpName, mcpPath, mcpTransports, serverBody, serverForm, serverProblems, serverVariables, formServer, splitTools, toolProblem } from "./mcp-servers.js";
+import { accessHarnesses, bodyVariables, commonTools, discoveryStatus, emptyServerForm, limitedTools, looksLikeSecret, mcpName, mcpPath, mcpToolProblem, mcpTransports, serverBody, serverForm, serverProblems, serverVariables, formServer, splitTools, toolChoices, toolProblem } from "./mcp-servers.js";
 import { sentence } from "./setup-page.jsx";
 
 // useSave runs one save or delete, and keeps what went wrong to show.
@@ -66,6 +66,7 @@ export function AgentDialog({ agent, servers = [], onClose, onSaved, onSignedOut
   const [limitTools, setLimitTools] = useState(Boolean(agent?.tools?.length));
   const [tools, setTools] = useState(agent?.tools || []);
   const [mcp, setMcp] = useState(agent?.mcp || []);
+  const [mcpTools, setMcpTools] = useState(agent?.mcp_tools || {});
   const canLimit = accessHarnesses.includes(harness);
   const { busy, error, setError, run } = useSave(onSignedOut);
   const uses = agent?.uses || [];
@@ -79,7 +80,10 @@ export function AgentDialog({ agent, servers = [], onClose, onSaved, onSignedOut
     const chosenTools = limitTools ? tools : [];
     if (limitTools && !tools.length) return setError("Pick the tools the agent may use, or let it use all of them.");
     if (!canLimit && (chosenTools.length || mcp.length)) return setError(`${harnessLabel(harness)} cannot limit an agent's tools or give it MCP servers. Use Claude Code, or clear the tools and MCP servers.`);
-    const body = { name: trimmed, harness, model: model.trim(), command: command.trim(), tools: chosenTools, mcp, prompt };
+    const limits = limitedTools(mcp, mcpTools);
+    const empty = Object.keys(limits).find(server => !limits[server].length);
+    if (empty) return setError(`Pick the tools the agent may use of ${empty}, or let it use all of them.`);
+    const body = { name: trimmed, harness, model: model.trim(), command: command.trim(), tools: chosenTools, mcp, mcp_tools: limits, prompt };
     const saved = await run(() => isNew
       ? api("/api/v1/agents", { method: "POST", body })
       : api(`/api/v1/agents/${encodeURIComponent(agent.name)}`, { method: "PUT", body: { ...body, version: agent.version || 0 } }));
@@ -104,7 +108,7 @@ export function AgentDialog({ agent, servers = [], onClose, onSaved, onSignedOut
           <label className="field-label" htmlFor="agent-model">Model <span className="field-optional">optional</span></label>
           <input id="agent-model" className="field-control mono" value={model} onChange={event => setModel(event.target.value)} disabled={busy} placeholder={modelPlaceholder(harness)} spellCheck={false} />
         </div>
-        <AgentAccess harness={harness} canLimit={canLimit} limitTools={limitTools} setLimitTools={setLimitTools} tools={tools} setTools={setTools} mcp={mcp} setMcp={setMcp} servers={servers} busy={busy} />
+        <AgentAccess harness={harness} canLimit={canLimit} limitTools={limitTools} setLimitTools={setLimitTools} tools={tools} setTools={setTools} mcp={mcp} setMcp={setMcp} mcpTools={mcpTools} setMcpTools={setMcpTools} servers={servers} busy={busy} />
         <div className="editor-span">
           <label className="field-label" htmlFor="agent-prompt">Prompt</label>
           <textarea id="agent-prompt" className="field-control agent-prompt-field" rows={14} value={prompt} onChange={event => setPrompt(event.target.value)} disabled={busy} placeholder="What this agent does, and how. The job's own prompt comes after it." autoFocus={!isNew} />
@@ -144,7 +148,7 @@ function toggled(list, name, on) {
 }
 
 // AgentAccess picks the built-in tools and MCP servers an agent may use.
-function AgentAccess({ harness, canLimit, limitTools, setLimitTools, tools, setTools, mcp, setMcp, servers, busy }) {
+function AgentAccess({ harness, canLimit, limitTools, setLimitTools, tools, setTools, mcp, setMcp, mcpTools, setMcpTools, servers, busy }) {
   const [extra, setExtra] = useState("");
   const [extraError, setExtraError] = useState("");
   const choices = [...commonTools, ...tools.filter(tool => !commonTools.includes(tool))];
@@ -202,6 +206,17 @@ function AgentAccess({ harness, canLimit, limitTools, setLimitTools, tools, setT
                 <code>{name}</code>
                 {needs.length > 0 && <span className="ticket-meta">needs {needs.map((variable, index) => <React.Fragment key={variable}>{index > 0 && ", "}<code>{variable}</code></React.Fragment>)}</span>}
               </label>
+              {mcp.includes(name) && <ServerTools
+                name={name}
+                discovery={server.discovery}
+                picked={mcpTools[name] || null}
+                setPicked={picked => setMcpTools(current => {
+                  const next = { ...current };
+                  if (picked) next[name] = picked;
+                  else delete next[name];
+                  return next;
+                })}
+              />}
             </li>;
           })}
         </ul>
@@ -210,6 +225,63 @@ function AgentAccess({ harness, canLimit, limitTools, setLimitTools, tools, setT
       {mcp.length === 0 && servers.length > 0 && <p className="field-hint">The agent uses no MCP server, not even one the repository configures.</p>}
     </fieldset>
   </>;
+}
+
+// ServerTools picks which of a server's tools an agent may use: all of them,
+// or only those ticked from what a runner found on it, or typed by name.
+function ServerTools({ name, discovery, picked, setPicked }) {
+  const [extra, setExtra] = useState("");
+  const [extraError, setExtraError] = useState("");
+  const choices = toolChoices(discovery, picked || []);
+  const status = discoveryStatus(discovery);
+  const readOnly = choices.filter(tool => tool.read_only).map(tool => tool.name);
+
+  function addExtra() {
+    const names = splitTools(extra);
+    const problem = mcpToolProblem(names);
+    if (problem) return setExtraError(problem);
+    setPicked(names.reduce((list, tool) => toggled(list, tool, true), picked || []));
+    setExtra("");
+    setExtraError("");
+  }
+
+  return <div className="server-tools">
+    <div className="access-choice">
+      <label className="editor-check"><input type="radio" name={`server-tools-${name}`} checked={!picked} onChange={() => setPicked(null)} />All its tools</label>
+      <label className="editor-check"><input type="radio" name={`server-tools-${name}`} checked={Boolean(picked)} onChange={() => setPicked(picked || [])} />Only these</label>
+    </div>
+    {picked && <>
+      {choices.length > 0 && <>
+        <div className="server-tools-actions">
+          {readOnly.length > 0 && <button type="button" className="link-button" onClick={() => setPicked(readOnly)}>Only the read-only tools</button>}
+          {picked.length > 0 && <button type="button" className="link-button" onClick={() => setPicked([])}>Clear</button>}
+          <span className="ticket-meta server-tools-count">{picked.length} of {choices.length} ticked</span>
+        </div>
+        <ul className="server-tool-list" aria-label={`Tools of ${name} the agent may use`}>
+          {choices.map(tool => <li key={tool.name}>
+            <label className="server-tool">
+              <input type="checkbox" checked={picked.includes(tool.name)} onChange={event => setPicked(toggled(picked, tool.name, event.target.checked))} />
+              <span className="server-tool-text">
+                <span className="server-tool-name">
+                  <code>{tool.name}</code>
+                  {tool.read_only && <span className="tool-badge tool-badge-read">read-only</span>}
+                  {tool.destructive && <span className="tool-badge tool-badge-destructive">destructive</span>}
+                  {!tool.offered && <span className="tool-badge tool-badge-gone">no longer offered</span>}
+                </span>
+                {(tool.title || tool.description) && <span className="ticket-meta server-tool-description">{[tool.title, tool.description].filter(Boolean).join(" — ")}</span>}
+              </span>
+            </label>
+          </li>)}
+        </ul>
+      </>}
+      {!discovery?.tools?.length && <p className={`field-hint discovery-${status.tone}`}>{status.text} List them under MCP servers on this page to pick from them, or type their names.</p>}
+      <div className="access-extra">
+        <input className="field-control mono" value={extra} onChange={event => { setExtra(event.target.value); setExtraError(""); }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); addExtra(); } }} placeholder="A tool's name, such as get_issue" aria-label={`Another tool of ${name}`} spellCheck={false} />
+        <Button type="button" variant="outline" size="sm" onClick={addExtra} disabled={!extra.trim()}><Plus className="size-3.5" aria-hidden="true" />Add</Button>
+      </div>
+      {extraError && <p className="form-error" role="alert">{extraError}</p>}
+    </>}
+  </div>;
 }
 
 // PairRows edits a list of names and values: a server's headers, or the
@@ -245,9 +317,17 @@ export function McpServerDialog({ server, onClose, onSaved, onSignedOut }) {
     const problem = serverProblems(form);
     if (problem) return setError(problem);
     const body = { path: mcpPath(form.name), body: serverBody(form) };
-    const saved = await run(() => isNew
-      ? api("/api/v1/factory-files", { method: "POST", body })
-      : api(`/api/v1/factory-files/${server.path.split("/").map(encodeURIComponent).join("/")}`, { method: "PUT", body: { ...body, version: server.version || 0 } }));
+    const saved = await run(async () => {
+      const result = await (isNew
+        ? api("/api/v1/factory-files", { method: "POST", body })
+        : api(`/api/v1/factory-files/${server.path.split("/").map(encodeURIComponent).join("/")}`, { method: "PUT", body: { ...body, version: server.version || 0 } }));
+      // A runner lists the saved server's tools, so agents can pick from
+      // them. The server is saved whether or not one can.
+      await api(`/api/v1/mcp-servers/${encodeURIComponent(form.name.trim())}/discover`, { method: "POST" }).catch(error => {
+        if (error instanceof SignedOutError) throw error;
+      });
+      return result;
+    });
     if (saved) onSaved();
   }
 

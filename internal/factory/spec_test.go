@@ -106,6 +106,11 @@ func exampleSource(t *testing.T, directory string) Source {
 	for name, agent := range source.Agents {
 		shipped.Agents[name] = agent
 	}
+	for path, body := range source.Files {
+		if strings.HasPrefix(path, "mcp/") {
+			shipped.Files[path] = body
+		}
+	}
 	paths, _ := filepath.Glob(filepath.Join(directory, "*.yaml"))
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
@@ -230,6 +235,34 @@ func TestAgentToolsAndMCPServersRoundTrip(t *testing.T) {
 	}
 	if built.Files["agents/triage.md"] != body {
 		t.Fatalf("runs carry %q, want %q", built.Files["agents/triage.md"], body)
+	}
+}
+
+func TestAgentToolLimitsOnAServerRoundTrip(t *testing.T) {
+	spec := AgentSpec{Harness: "claude", MCP: []string{"sentry", "linear"}, MCPTools: map[string][]string{"linear": {"get_issue"}}, Prompt: "Triage."}
+	body := spec.File()
+	if !strings.Contains(body, "mcp:\n    sentry: all\n    linear: [get_issue]\n") {
+		t.Fatalf("file = %q", body)
+	}
+	servers := `{"type": "http", "url": "https://example.com/mcp"}`
+	built, err := Build(Source{
+		Agents:    map[string]AgentSpec{"triage": spec},
+		Files:     map[string]string{"mcp/linear.json": servers, "mcp/sentry.json": servers},
+		Pipelines: map[string]PipelineSpec{"p": {Description: "d", Steps: []StepSpec{{Name: "t", Agent: "triage"}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := built.Agents["triage"]
+	if !slices.Equal(agent.MCP, spec.MCP) || !slices.Equal(agent.MCPTools["linear"], []string{"get_issue"}) {
+		t.Fatalf("agent = %+v", agent)
+	}
+	if got := agentSpecOf(agent); got.File() != body {
+		t.Fatalf("read back as %q", got.File())
+	}
+	spec.MCPTools["github"] = []string{"x"}
+	if _, err := Build(Source{Agents: map[string]AgentSpec{"triage": spec}, Files: map[string]string{"mcp/linear.json": servers, "mcp/sentry.json": servers}, Pipelines: map[string]PipelineSpec{"p": {Description: "d", Steps: []StepSpec{{Name: "t", Agent: "triage"}}}}}); err == nil || !strings.Contains(err.Error(), "limits the tools of MCP server github, which it does not use") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

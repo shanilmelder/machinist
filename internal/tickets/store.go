@@ -254,7 +254,19 @@ CREATE TABLE IF NOT EXISTS factory_item_versions (
   updated_by TEXT NOT NULL DEFAULT '',
   updated_at TEXT NOT NULL,
   PRIMARY KEY (kind, name, version));
-INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at) SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING;`
+INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at) SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS mcp_discoveries (
+  server TEXT PRIMARY KEY,
+  request_body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'idle',
+  runner TEXT NOT NULL DEFAULT '',
+  requested_at TEXT,
+  claimed_at TEXT,
+  error TEXT NOT NULL DEFAULT '',
+  tools TEXT NOT NULL DEFAULT '',
+  tools_body TEXT NOT NULL DEFAULT '',
+  tools_runner TEXT NOT NULL DEFAULT '',
+  tools_at TEXT);`
 
 type Store struct {
 	db      *sql.DB
@@ -631,7 +643,7 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = addColumns(db, "runners", "probed INTEGER NOT NULL DEFAULT 0", "labels TEXT NOT NULL DEFAULT ''"); err != nil {
+	if err = addColumns(db, "runners", "probed INTEGER NOT NULL DEFAULT 0", "labels TEXT NOT NULL DEFAULT ''", "env TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}

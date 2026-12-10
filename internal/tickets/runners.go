@@ -21,6 +21,9 @@ type Runner struct {
 	// Probed is true when the runner looked up its harnesses, so a list with
 	// no agent harness means it has none, not that it did not say.
 	Probed bool `json:"probed"`
+	// Env names the environment variables the runner gives its steps, never
+	// their values. Only a runner that lists MCP servers' tools says.
+	Env []string `json:"env"`
 	// OwnerUserID and OwnerLogin name the person the runner belongs to; both
 	// are empty for a shared runner. Shareable is set when a person's runner
 	// also takes other people's jobs. See MayClaim.
@@ -208,7 +211,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 }
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),r.slots,r.last_contact,r.probed,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.env,''),r.slots,r.last_contact,r.probed,
   COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(u.github_login,'')
   FROM runners r
   LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
@@ -220,11 +223,11 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 	defer rows.Close()
 	runners := []Runner{}
 	for rows.Next() {
-		runner := Runner{Harnesses: []string{}, Labels: []string{}, Jobs: []RunnerJob{}}
-		var harnesses, labels string
+		runner := Runner{Harnesses: []string{}, Labels: []string{}, Env: []string{}, Jobs: []RunnerJob{}}
+		var harnesses, labels, env string
 		var contact sql.NullString
 		var probed, shareable int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &env, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0
@@ -234,6 +237,9 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		}
 		if labels != "" {
 			runner.Labels = strings.Split(labels, ",")
+		}
+		if env != "" {
+			runner.Env = strings.Split(env, ",")
 		}
 		if at := parseTime(contact); at != nil {
 			runner.LastContact = *at

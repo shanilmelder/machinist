@@ -111,6 +111,7 @@ test("durations, front matter, and override detection format cleanly", () => {
   assert.equal(durationShort(60 * 60 * 1000), "1h");
   assert.equal(agentFrontMatter({ harness: "codex", model: "gpt-5", command: "/opt/codex" }), "harness: codex\nmodel: gpt-5\ncommand: /opt/codex");
   assert.equal(agentFrontMatter({ harness: "claude" }), "harness: claude");
+  assert.equal(agentFrontMatter({ harness: "claude", mcp: ["sentry", "linear"], mcp_tools: { linear: ["get_issue"] } }), "harness: claude\nmcp:\n  sentry: all\n  linear: [get_issue]");
   assert.equal(agentFrontMatter({ harness: "claude", tools: ["Read", "Grep"], mcp: ["linear"] }), "harness: claude\ntools: [Read, Grep]\nmcp: [linear]");
   assert.equal(agentFrontMatter({ harness: "claude", tools: [], mcp: [] }), "harness: claude");
   assert.equal(agentOverridden({ harness: "claude", model: "" }, { harness: "claude", model: "" }), false);

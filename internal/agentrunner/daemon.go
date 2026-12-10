@@ -31,11 +31,14 @@ const (
 
 // Daemon polls the control plane and runs what it is given, one run per slot.
 type Daemon struct {
-	config            config.Runner
-	client            *Client
-	executor          Executor
-	log               io.Writer
-	pollInterval      time.Duration
+	config       config.Runner
+	client       *Client
+	executor     Executor
+	log          io.Writer
+	pollInterval time.Duration
+	// discoveryInterval is how often the runner asks for MCP servers to list
+	// the tools of.
+	discoveryInterval time.Duration
 	heartbeatInterval time.Duration
 	eventInterval     time.Duration
 	retryInterval     time.Duration
@@ -76,6 +79,7 @@ func NewDaemon(runnerConfig config.Runner, executor Executor, log io.Writer) (*D
 		executor:          executor,
 		log:               log,
 		pollInterval:      2 * time.Second,
+		discoveryInterval: defaultDiscoveryInterval,
 		heartbeatInterval: 30 * time.Second,
 		eventInterval:     time.Second,
 		retryInterval:     defaultRetryInterval,
@@ -128,6 +132,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	var slots sync.WaitGroup
 	for range d.config.Slots {
 		slots.Go(func() { d.serveSlot(ctx) })
+	}
+	// Listing MCP servers' tools takes no slot, so a busy runner still does it.
+	if setup, ok := d.discoverySetup(); ok {
+		slots.Go(func() { d.serveDiscovery(ctx, setup) })
 	}
 	slots.Wait()
 	return nil

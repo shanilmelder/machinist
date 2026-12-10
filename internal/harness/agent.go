@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,7 +20,9 @@ import (
 //	harness: claude
 //	model: opus
 //	tools: [Read, Grep, Glob]
-//	mcp: [linear]
+//	mcp:
+//	  linear: [get_issue, list_issues]
+//	  sentry: all
 //	---
 //	Review the change on this branch...
 type Agent struct {
@@ -35,8 +38,108 @@ type Agent struct {
 	Tools []string
 	// MCP names the factory's MCP servers, mcp/<name>.json, the agent may
 	// use. It uses no others.
-	MCP    []string
-	Prompt string
+	MCP []string
+	// MCPTools are the tools the agent may use of the servers it may use only
+	// some of, by server. A server in MCP but not here gives all its tools.
+	MCPTools map[string][]string
+	Prompt   string
+}
+
+// mcpToolName is the form of an MCP tool's name that Claude Code can call.
+var mcpToolName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// standardTools are the built-in tools an agent with no tools list may use
+// when some of its MCP servers are limited, which turns off Claude Code's
+// bypass of permission checks. Task and Agent are one tool, by its old and new
+// names.
+var standardTools = []string{"Task", "Agent", "Bash", "Edit", "Glob", "Grep", "NotebookEdit", "Read", "Skill", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Write"}
+
+// mcpSetting is an agent file's mcp key: a list of servers, each with all its
+// tools, or a map from server to all or to the tools it may use.
+type mcpSetting struct {
+	servers []string
+	tools   map[string][]string
+}
+
+func (m *mcpSetting) UnmarshalYAML(node *yaml.Node) error {
+	switch node.Kind {
+	case yaml.SequenceNode:
+		return node.Decode(&m.servers)
+	case yaml.MappingNode:
+		for index := 0; index+1 < len(node.Content); index += 2 {
+			server, value := node.Content[index].Value, node.Content[index+1]
+			m.servers = append(m.servers, server)
+			switch {
+			case value.Kind == yaml.ScalarNode && value.Value == "all":
+			case value.Kind == yaml.SequenceNode:
+				var tools []string
+				if err := value.Decode(&tools); err != nil {
+					return err
+				}
+				if len(tools) == 0 {
+					return fmt.Errorf("mcp: %s: list the tools it may use, or write all", server)
+				}
+				if m.tools == nil {
+					m.tools = map[string][]string{}
+				}
+				m.tools[server] = tools
+			default:
+				return fmt.Errorf("mcp: %s: write all, or a list of its tools", server)
+			}
+		}
+		return nil
+	default:
+		return errors.New("mcp: list the servers, or map each one to all or to its tools")
+	}
+}
+
+// MCPNode is the mcp key as an agent file writes it: a list when every server
+// gives all its tools, or else a map from each server to all or its tools.
+func MCPNode(servers []string, tools map[string][]string) *yaml.Node {
+	if len(tools) == 0 {
+		node := &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+		for _, server := range servers {
+			node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: server})
+		}
+		return node
+	}
+	node := &yaml.Node{Kind: yaml.MappingNode}
+	for _, server := range servers {
+		value := &yaml.Node{Kind: yaml.ScalarNode, Value: "all"}
+		if limited, ok := tools[server]; ok {
+			value = &yaml.Node{Kind: yaml.SequenceNode, Style: yaml.FlowStyle}
+			for _, tool := range limited {
+				value.Content = append(value.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: tool})
+			}
+		}
+		node.Content = append(node.Content, &yaml.Node{Kind: yaml.ScalarNode, Value: server}, value)
+	}
+	return node
+}
+
+// AllowedTools is what the agent may use when some of its MCP servers are
+// limited, as Claude Code's allow rules: its built-in tools, each allowed tool
+// of a limited server, and each other server whole. It is nil when no server
+// is limited, and the agent keeps the bypass of permission checks.
+func (a Agent) AllowedTools() []string {
+	if len(a.MCPTools) == 0 {
+		return nil
+	}
+	allowed := slices.Clone(a.Tools)
+	if len(allowed) == 0 {
+		allowed = slices.Clone(standardTools)
+	}
+	for _, server := range a.MCP {
+		limited, ok := a.MCPTools[server]
+		if !ok {
+			allowed = append(allowed, "mcp__"+server)
+			continue
+		}
+		for _, tool := range limited {
+			allowed = append(allowed, "mcp__"+server+"__"+tool)
+		}
+	}
+	return allowed
 }
 
 // toolName is the form of a harness's built-in tool's name, such as Read.
@@ -64,7 +167,8 @@ func (a Agent) CheckAccess() error {
 // Equal reports whether two agents are the same.
 func (a Agent) Equal(b Agent) bool {
 	return a.Name == b.Name && a.Harness == b.Harness && a.Model == b.Model && a.Program == b.Program &&
-		a.Prompt == b.Prompt && slices.Equal(a.Tools, b.Tools) && slices.Equal(a.MCP, b.MCP)
+		a.Prompt == b.Prompt && slices.Equal(a.Tools, b.Tools) && slices.Equal(a.MCP, b.MCP) &&
+		maps.EqualFunc(a.MCPTools, b.MCPTools, slices.Equal)
 }
 
 // checkNames refuses a list with a name not in form, or one named twice.
@@ -97,11 +201,11 @@ func ParseAgent(name, body string) (Agent, error) {
 		prompt = ""
 	}
 	var settings struct {
-		Harness string   `yaml:"harness"`
-		Model   string   `yaml:"model"`
-		Command string   `yaml:"command"`
-		Tools   []string `yaml:"tools"`
-		MCP     []string `yaml:"mcp"`
+		Harness string     `yaml:"harness"`
+		Model   string     `yaml:"model"`
+		Command string     `yaml:"command"`
+		Tools   []string   `yaml:"tools"`
+		MCP     mcpSetting `yaml:"mcp"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
 	decoder.KnownFields(true)
@@ -117,10 +221,15 @@ func ParseAgent(name, body string) (Agent, error) {
 	if err := checkNames("tools", settings.Tools, toolName); err != nil {
 		return Agent{}, err
 	}
-	if err := checkNames("mcp", settings.MCP, mcpName); err != nil {
+	if err := checkNames("mcp", settings.MCP.servers, mcpName); err != nil {
 		return Agent{}, err
 	}
-	agent := Agent{Name: name, Harness: settings.Harness, Model: settings.Model, Program: settings.Command, Tools: nonEmpty(settings.Tools), MCP: nonEmpty(settings.MCP), Prompt: strings.TrimSpace(prompt)}
+	for _, server := range slices.Sorted(maps.Keys(settings.MCP.tools)) {
+		if err := checkNames("mcp: "+server, settings.MCP.tools[server], mcpToolName); err != nil {
+			return Agent{}, err
+		}
+	}
+	agent := Agent{Name: name, Harness: settings.Harness, Model: settings.Model, Program: settings.Command, Tools: nonEmpty(settings.Tools), MCP: nonEmpty(settings.MCP.servers), MCPTools: settings.MCP.tools, Prompt: strings.TrimSpace(prompt)}
 	if err := agent.CheckAccess(); err != nil {
 		return Agent{}, err
 	}
@@ -177,7 +286,7 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 // file that holds the agent's MCP servers, or empty when it has none.
 func (a Agent) Command(system, prompt, mcpConfig string) ([]string, string) {
 	found, _ := Find(a.Harness)
-	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, Tools: a.Tools, MCPConfig: mcpConfig})
+	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, Tools: a.Tools, MCPConfig: mcpConfig, AllowedTools: a.AllowedTools()})
 	if a.Program != "" {
 		args[0] = a.Program
 	}
