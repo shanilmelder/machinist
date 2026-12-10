@@ -68,6 +68,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   side panel that shows what it needs, with the rest under More options. **Simulate** paints a
   dry run on the canvas. The settings sit in one panel, closed until needed. **List view**
   keeps the step list. See [The canvas](docs/factory.md#the-canvas)
+- A step's `prompt` is added to the system prompt of the agents it runs, for that step alone,
+  so an agent's own prompt can stay generic and one agent can do a different job in each step.
+  It goes on `agent` and `run` steps, and the step's panel has a **Prompt** box. Needs a
+  runner from this release. See [Step prompts](docs/factory.md#step-prompts)
 - A step's condition is an **If** on the canvas, in front of the step, with a **yes** arrow
   into it and a dashed **no** arrow past it. Drop it from the palette onto an arrow; it is
   saved as the step's `if`, and Simulate marks which way each If went

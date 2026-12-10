@@ -11,9 +11,9 @@ const full = {
   inputs: { env: { description: "Where to", default: "staging" }, target: { description: "What" } },
   on_merge: [{ pipeline: "deploy", vars: { env: "prod" } }, { pipeline: "docs" }],
   steps: [
-    { name: "build", agent: "implement", timeout: "30m", idle_timeout: "5m", harness: "claude", model: "opus" },
+    { name: "build", agent: "implement", timeout: "30m", idle_timeout: "5m", harness: "claude", model: "opus", prompt: "Build only the API.\nLeave the UI." },
     { name: "approve", gate: { message: "Ship it?", timeout: "24h", details: "plan.md" } },
-    { name: "lint", run: "sh \"$MACHINIST_CONTROL/scripts/lint.sh\"" },
+    { name: "lint", run: "sh \"$MACHINIST_CONTROL/scripts/lint.sh\"", prompt: "Fix lint errors only." },
     { name: "release", trigger: { pipeline: "release", vars: { env: "prod" } } },
   ],
 };
@@ -29,7 +29,7 @@ test("an extending pipeline keeps placements, cleared lists and step changes", (
     on_merge: [],
     steps: [
       { name: "lint", after: "build", run: "make lint" },
-      { name: "review", timeout: "1h" },
+      { name: "review", timeout: "1h", prompt: "" },
       { name: "kick", trigger: { vars: {} } },
     ],
   };

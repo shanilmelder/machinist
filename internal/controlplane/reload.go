@@ -641,6 +641,7 @@ func stepsEqual(a, b runner.Step) bool {
 		a.If == b.If &&
 		a.ContinueOnError == b.ContinueOnError &&
 		a.Task == b.Task &&
+		a.Prompt == b.Prompt &&
 		slices.Equal(a.Hide, b.Hide) &&
 		slices.EqualFunc(a.Parallel, b.Parallel, stepsEqual) &&
 		loopsEqual(a.Loop, b.Loop)
