@@ -1,17 +1,17 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Blocks, Check, ChevronRight, CircleAlert, CirclePause, Columns3, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Repeat, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
+import { Blocks, Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Trash2, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { copyText } from "@/lib/clipboard";
 import { cn } from "@/lib/utils";
 import { api, SignedOutError } from "./api.js";
-import { AgentBadge, AgentBadges } from "./agent-badge.jsx";
+import { AgentBadge } from "./agent-badge.jsx";
 import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 import { AgentDialog, ConfirmDialog, FileDialog, McpServerDialog } from "./factory-dialogs.jsx";
 import { bodyVariables, isMcpPath, mcpName, serverSummary } from "./mcp-servers.js";
@@ -175,17 +175,6 @@ function PipelinesSkeleton() {
               <span className="skeleton skeleton-pill" style={{ width: "62px" }} />
             </div>
             <span className="skeleton skeleton-text" style={{ width: descWidth }} />
-          </div>
-          <div className="pipeline preset-pipeline">
-            <div className="skeleton-pipeline-nodes">
-              {[0, 1, 2].map(stepIndex => <Fragment key={stepIndex}>
-                {stepIndex > 0 && <span className="pipeline-edge" />}
-                <div className="skeleton-pipeline-node">
-                  <span className="skeleton skeleton-title" style={{ width: stepIndex === 1 ? "78px" : "64px" }} />
-                  <span className="skeleton skeleton-meta" style={{ width: "56px" }} />
-                </div>
-              </Fragment>)}
-            </div>
           </div>
         </li>)}
       </ul>
@@ -605,14 +594,11 @@ function TokenRow({ token, busy, activeAction = "", confirming, onAskRegenerate,
   </li>;
 }
 
-function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
-  const [selectedIndex, setSelectedIndex] = useState(null);
-  const selectedStep = selectedIndex !== null ? pipeline.steps[selectedIndex] : null;
+function PipelineCard({ pipeline, isDefault, actions = null }) {
   const timeout = durationShort(pipeline.timeout_millis);
   const runsOn = pipeline.runs_on || [];
   const inputs = pipelineInputs(pipeline);
   const onMerge = pipeline.on_merge || [];
-  const toggleStep = index => setSelectedIndex(current => (current === index ? null : index));
 
   return <li className="panel preset-card">
     <div className="preset-card-head">
@@ -635,37 +621,6 @@ function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
       {pipeline.description && <p className="ticket-meta">{pipeline.description}</p>}
       {actions && <div className="preset-card-actions">{actions}</div>}
     </div>
-    <section className="pipeline preset-pipeline" aria-label={`Pipeline for ${pipeline.name}`}>
-      <ol className="preset-step-list" aria-label={`Steps of ${pipeline.name}`}>{pipeline.steps.map((step, index) => {
-        const kind = stepKind(step);
-        const kindText = stepKindLabel(step);
-        const stepTimeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
-        const preview = stepNodePreview(step);
-        const selected = selectedIndex === index;
-        const overridden = (step.agents || []).some(agent => agentOverridden(agent, agentsByName.get(agent.name)));
-        return <li key={`${step.name}-${index}`} data-kind={kind} data-selected={selected || undefined}>
-          {index > 0 && <span className="pipeline-edge" aria-hidden="true" />}
-          <button type="button" className="pipeline-node preset-pipeline-node" aria-expanded={selected} onClick={() => toggleStep(index)} aria-label={`Inspect step ${index + 1}, ${step.name} (${kindText})`}>
-            <span className="preset-step-number" aria-hidden="true">{index + 1}</span>
-            <span className="pipeline-name step-name">{step.name}</span>
-            <span className="pipeline-meta">
-              {kind === "shell" && <Terminal className="size-3 inline-icon" aria-hidden="true" />}
-              {kind === "gate" && <CirclePause className="size-3 inline-icon" aria-hidden="true" />}
-              {kind === "trigger" && <Zap className="size-3 inline-icon" aria-hidden="true" />}
-              {kind === "group" && <Columns3 className="size-3 inline-icon" aria-hidden="true" />}
-              {kind === "loop" && <Repeat className="size-3 inline-icon" aria-hidden="true" />}
-              {kindText}
-              {stepTimeout ? ` · ${stepTimeout}` : ""}
-              {step.if ? " · conditional" : ""}
-              {overridden ? " · overridden" : ""}
-            </span>
-            {step.agents?.length > 0 && kind !== "group" && kind !== "loop"
-              ? <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />
-              : preview && <span className="pipeline-shell-cmd" title={preview}>{preview}</span>}
-          </button>
-        </li>;
-      })}</ol>
-    </section>
     {(inputs.length > 0 || onMerge.length > 0) && <dl className="preset-meta" aria-label={`Metadata for ${pipeline.name}`}>
       {inputs.length > 0 && <div className="preset-meta-row">
         <dt>Inputs</dt>
@@ -696,134 +651,7 @@ function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
         </dd>
       </div>}
     </dl>}
-    {selectedStep && <StepInspector step={selectedStep} index={selectedIndex} agentsByName={agentsByName} onClose={() => setSelectedIndex(null)} />}
   </li>;
-}
-
-function StepInspector({ step, index, agentsByName, onClose }) {
-  const kind = stepKind(step);
-  const timeout = durationShort(step.timeout_millis || step.gate?.timeout_millis);
-  const idleTimeout = durationShort(step.idle_timeout_millis);
-  const scripts = step.scripts || [];
-  const triggerVars = sortedEntries(step.trigger?.vars);
-  const uniqueAgents = [];
-  const seen = new Set();
-  for (const agent of step.agents || []) {
-    const key = `${agent.name}\u0000${agent.harness}\u0000${agent.model || ""}`;
-    if (!seen.has(key)) {
-      seen.add(key);
-      uniqueAgents.push(agent);
-    }
-  }
-  const kindPillClass = kind === "gate" ? "pill pill-warning" : kind === "trigger" ? "pill pill-info" : "pill";
-  return <section className="inspector step-inspector" aria-label={`Details for step ${step.name}`}>
-    <div className="inspector-head">
-      <div className="settings-row-main">
-        <span className="preset-step-number" aria-hidden="true">{index + 1}</span>
-        <strong className="step-name">{step.name}</strong>
-        <span className={kindPillClass}>
-          {kind === "gate" && <CirclePause className="size-3" aria-hidden="true" />}
-          {kind === "trigger" && <Zap className="size-3" aria-hidden="true" />}
-          {stepKindLabel(step)}
-        </span>
-        {timeout && <span className="ticket-meta">Timeout {timeout}</span>}
-        {idleTimeout && <span className="ticket-meta">Idle timeout {idleTimeout}</span>}
-        {step.continue_on_error && <span className="pill">Keeps going if it fails</span>}
-      </div>
-      <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close step details"><X className="size-3.5" aria-hidden="true" />Close</Button>
-    </div>
-    {step.if && <div className="inspector-block">
-      <h3 className="label">Runs only if</h3>
-      <pre className="inspector-code">{step.if}</pre>
-    </div>}
-    {kind === "loop" && <div className="inspector-block">
-      <h3 className="label">Runs in turn until</h3>
-      <pre className="inspector-code">{step.loop.until}</pre>
-      <p className="field-hint">At most {step.loop.max} {step.loop.max === 1 ? "time" : "times"}. Each step gets <code>MACHINIST_ITERATION</code>, from 1.{step.continue_on_error ? " Running out lets the job go on." : " Running out fails the job."}</p>
-    </div>}
-    {(kind === "group" || kind === "loop") && <div className="inspector-block">
-      <h3 className="label">{kind === "loop" ? "Each time round" : "Runs side by side"}</h3>
-      <ul className="inspector-branches">{(kind === "loop" ? step.loop.steps : step.parallel).map(branch => {
-        const branchPreview = stepNodePreview(branch);
-        return <li key={branch.name}>
-          <span className="step-name">{branch.name}</span>
-          <span className="ticket-meta">{stepKindLabel(branch)}</span>
-          {branch.agents?.length > 0
-            ? <AgentBadges agents={branch.agents} step={branch.name} compact />
-            : branchPreview && <code className="inspector-branch-cmd" title={branchPreview}>{branchPreview}</code>}
-          {branch.if && <span className="ticket-meta">only if <code>{branch.if}</code></span>}
-          {branch.task && <span className="ticket-meta">task <code>{branch.task}</code></span>}
-          {branch.continue_on_error && <span className="pill">Keeps going if it fails</span>}
-        </li>;
-      })}</ul>
-      {kind === "group" && <p className="field-hint">A branch that fails stops the others, unless it keeps going. Each branch has its own outputs, and later steps can read them.</p>}
-    </div>}
-    {step.task && <div className="inspector-block">
-      <h3 className="label">Task file</h3>
-      <pre className="inspector-code">$MACHINIST_DIR/{step.task}</pre>
-    </div>}
-    {step.hide?.length > 0 && <div className="inspector-block">
-      <h3 className="label">Hidden while it runs</h3>
-      <pre className="inspector-code">{step.hide.join("\n")}</pre>
-    </div>}
-    {step.gate && <>
-      {step.gate.message && <div className="inspector-block">
-        <h3 className="label">Gate message</h3>
-        <pre className="inspector-prompt">{step.gate.message}</pre>
-      </div>}
-      {step.gate.details && <div className="inspector-block">
-        <h3 className="label">Details file</h3>
-        <span className="inspector-file-label"><FileCode2 className="size-3.5" aria-hidden="true" /><code>{step.gate.details}</code></span>
-      </div>}
-    </>}
-    {step.trigger && <>
-      <div className="inspector-block">
-        <h3 className="label">Target pipeline</h3>
-        <span className="inspector-file-label"><Zap className="size-3.5" aria-hidden="true" /><code>{step.trigger.pipeline || step.trigger.preset}</code></span>
-      </div>
-      {triggerVars.length > 0 && <div className="inspector-block">
-        <h3 className="label">Variables</h3>
-        <dl className="inspector-vars">
-          {triggerVars.map(([name, value]) => <div key={name} className="inspector-var">
-            <dt><code>{name}</code></dt>
-            <dd><code>{value}</code></dd>
-          </div>)}
-        </dl>
-      </div>}
-    </>}
-    {step.run && <div className="inspector-block">
-      <h3 className="label">{kind === "agent" ? "Invocation" : "Command"}</h3>
-      <pre className="inspector-code">{step.run}</pre>
-    </div>}
-    {scripts.map(script => <div key={script.path} className="inspector-block">
-      <h3 className="inspector-file-label"><FileCode2 className="size-3.5" aria-hidden="true" /><code>{script.path}</code></h3>
-      <pre className="inspector-code">{script.content.replace(/\n$/, "")}</pre>
-    </div>)}
-    {uniqueAgents.map((stepAgent, agentIndex) => {
-      const fileAgent = agentsByName.get(stepAgent.name);
-      const overridden = agentOverridden(stepAgent, fileAgent);
-      const frontMatter = agentFrontMatter(fileAgent);
-      return <div key={`${stepAgent.name}-${agentIndex}`} className="inspector-agent">
-        <div className="inspector-agent-head">
-          <span className="inspector-file-label"><code>{stepAgent.name}</code></span>
-          <AgentBadge agent={stepAgent} />
-          {overridden && <span className="pill pill-info">Overridden</span>}
-          {overridden && fileAgent && <span className="ticket-meta">Agent default: {harnessLabel(fileAgent.harness)}{fileAgent.model ? ` · ${fileAgent.model}` : " default"}</span>}
-        </div>
-        {frontMatter && <div className="inspector-block">
-          <h4 className="label">Front matter</h4>
-          <pre className="inspector-code">{`---\n${frontMatter}\n---`}</pre>
-        </div>}
-        <div className="inspector-block">
-          <h4 className="label">Prompt</h4>
-          {fileAgent?.prompt
-            ? <pre className="inspector-prompt">{fileAgent.prompt}</pre>
-            : <p className="ticket-meta">Prompt not available.</p>}
-        </div>
-      </div>;
-    })}
-    {!step.run && !step.gate && !step.trigger && !scripts.length && !uniqueAgents.length && <p className="ticket-meta">No command or script details available.</p>}
-  </section>;
 }
 
 function AgentGroupRow({ group, fileAgentsByName, agentActions = null }) {
@@ -998,8 +826,8 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
       {isAdmin && data && <Button asChild size="sm"><a href={newPipelineHref}><Plus className="size-3.5" aria-hidden="true" />New pipeline</a></Button>}
     </SettingsHead>
     <p className="page-note">{isAdmin
-      ? "Click any step or agent to inspect it. Changes apply to the next job; jobs already running keep the steps they started with."
-      : "Click any step or agent to inspect its script or prompt. An admin can change them."}</p>
+      ? "Click any agent to inspect it, or edit a pipeline to see its steps. Changes apply to the next job; jobs already running keep the steps they started with."
+      : "Click any agent to inspect its prompt. An admin can change them."}</p>
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {actionError && <p className="form-error" role="alert">{actionError}</p>}
     {loading && <PipelinesSkeleton />}
@@ -1007,7 +835,7 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
       <section className="settings-section" aria-labelledby="pipelines-title">
         <h2 id="pipelines-title" className="chart-title">Pipelines</h2>
         {pipelineList.length
-          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} agentsByName={agentsByName} actions={pipelineActions(pipeline)} />)}</ul>
+          ? <ul className="preset-cards">{pipelineList.map(pipeline => <PipelineCard key={pipeline.name} pipeline={pipeline} isDefault={pipeline.name === pipelinesRes.default} actions={pipelineActions(pipeline)} />)}</ul>
           : <p className="empty">No pipelines yet.{isAdmin ? <> <a href={newPipelineHref}>Make one</a>.</> : ""}</p>}
       </section>
       <section className="settings-section" aria-labelledby="agents-title">

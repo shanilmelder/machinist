@@ -134,6 +134,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - On upgrade, make one project for each repository that already has jobs or automations, and
   put its jobs in it. The `projects` table of connected repositories is renamed `repositories`
   (PostgreSQL migration v12)
+- In the pipeline canvas, hide or show the **Add a step** and settings panels with the buttons at
+  either end of the toolbar, to give the canvas more room. Each panel stays as you left it
+- Pipeline cards in Settings → Pipelines and agents no longer show a strip of their steps. Open a
+  pipeline in the editor to see and inspect its steps
 
 ### Fixes
 

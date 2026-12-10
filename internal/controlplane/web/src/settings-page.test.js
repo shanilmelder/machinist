@@ -279,39 +279,21 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.equal(document.querySelector('[aria-labelledby="teams-title"] .list'), null);
   assert.match(document.querySelector('[aria-labelledby="teams-title"] .empty').textContent, /No projects or teams are mapped/);
 
-  // Pipelines and agents: #/settings/presets redirects cleanly to #/settings/pipelines; horizontal pipelines, extends/override badges, click-to-inspect scripts & prompts, grouped agents, and admin actions.
+  // Pipelines and agents: #/settings/presets redirects cleanly to #/settings/pipelines; pipeline cards with extends/override badges but no step strip, grouped agents, and admin actions.
   await go("#/settings/presets");
   await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
   await eventually(() => assert.equal(heading(), "Pipelines and agents"));
   assert.equal(marked(), "Pipelines and agents");
-  await eventually(() => assert.deepEqual([...document.querySelectorAll('[aria-label="Steps of default"] .step-name')].map(name => name.textContent), ["checkout", "implement", "review"]));
+  await eventually(() => assert.equal(document.querySelectorAll(".preset-card").length, 2));
   assert.match(document.querySelector(".page-sub").textContent, /2 pipelines and 5 agents, 1 script or prompt\./);
   assert.match(document.querySelector(".page-note").textContent, /Changes apply to the next job/);
   assert.ok(document.querySelector('.settings-head-actions a[href="#/settings/pipelines/new"]'), "an admin can make a pipeline");
-  assert.equal(document.querySelectorAll(".preset-pipeline").length, 2, "each pipeline renders a horizontal pipeline");
+  assert.equal(document.querySelector(".preset-card .pipeline"), null, "a pipeline card does not preview its steps");
   const neonCard = [...document.querySelectorAll(".preset-card")].find(card => card.textContent.includes("neon"));
   assert.match(neonCard.textContent, /extends default/);
   assert.match(neonCard.textContent, /Antigravity.*gemini-4-neon-high/);
-  assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Shell.*checkout\.sh/);
-  assert.match(neonCard.querySelector('[aria-label="Steps of neon"]').textContent, /Agent.*overridden/);
   // The read model in this fixture carries no definitions, so it offers no edits.
   assert.equal(neonCard.querySelector(".preset-card-actions"), null);
-
-  // Clicking a shell step opens its command and script; clicking again closes it.
-  await act(async () => neonCard.querySelector('button[aria-label*="checkout"]').click());
-  assert.match(neonCard.querySelector(".step-inspector").textContent, /scripts\/checkout\.sh/);
-  assert.match(neonCard.querySelector(".step-inspector").textContent, /git clone repo/);
-  await act(async () => neonCard.querySelector('button[aria-label="Close step details"]').click());
-  assert.equal(neonCard.querySelector(".step-inspector"), null);
-
-  // Clicking an overridden script+agent step shows script, effective model, override indicator, front matter, and prompt.
-  await act(async () => neonCard.querySelector('button[aria-label*="review"]').click());
-  const reviewInspector = neonCard.querySelector(".step-inspector").textContent;
-  assert.match(reviewInspector, /scripts\/review\.sh/);
-  assert.doesNotMatch(reviewInspector, /factory\//);
-  assert.match(reviewInspector, /Overridden/);
-  assert.match(reviewInspector, /harness: claude/);
-  assert.match(reviewInspector, /Review the diff carefully\./);
 
   // Agents list groups reusable roles, collapses duplicate prompts into one row, and collapses preset-specific & unused agents behind toggles.
   const reusableRows = [...document.querySelectorAll('[aria-label="Reusable agents"] .agent-row')];
@@ -1095,33 +1077,6 @@ test("Settings surfaces gate/trigger presets, inputs/on_merge/runs_on, linear.pr
   assert.match(metaText, /channel.*default stable.*Target channel/);
   assert.match(metaText, /notes.*optional/);
   assert.match(metaText, /On merge.*notify.*channel=releases.*env=prod/);
-
-  // Pipeline nodes classify gate and trigger accurately (never as Shell).
-  const gateNode = card.querySelector('li[data-kind="gate"]');
-  assert.ok(gateNode, "gate step has data-kind=gate");
-  assert.match(gateNode.textContent, /approve-prod.*Gate · 24h.*Promote to production\?/);
-  assert.doesNotMatch(gateNode.textContent, /Shell/);
-
-  const triggerNode = card.querySelector('li[data-kind="trigger"]');
-  assert.ok(triggerNode, "trigger step has data-kind=trigger");
-  assert.match(triggerNode.textContent, /deploy-staging.*Trigger.*→ deploy/);
-  assert.doesNotMatch(triggerNode.textContent, /Shell/);
-
-  // Clicking the gate step opens StepInspector with message, timeout, and details file.
-  await act(async () => gateNode.querySelector("button").click());
-  const gateInspector = card.querySelector(".step-inspector").textContent;
-  assert.match(gateInspector, /approve-prod.*Gate.*Timeout 24h/);
-  assert.match(gateInspector, /Gate message.*Promote to production\?/);
-  assert.match(gateInspector, /Details file.*smoke\.md/);
-  assert.doesNotMatch(gateInspector, /No command or script details available/);
-
-  // Clicking the trigger step opens StepInspector with target pipeline and sorted variables.
-  await act(async () => triggerNode.querySelector("button").click());
-  const triggerInspector = card.querySelector(".step-inspector").textContent;
-  assert.match(triggerInspector, /deploy-staging.*Trigger/);
-  assert.match(triggerInspector, /Target pipeline.*deploy/);
-  assert.match(triggerInspector, /Variables.*env.*staging.*region.*us-east/);
-  assert.doesNotMatch(triggerInspector, /No command or script details available/);
 });
 
 async function type(selector, value) {
