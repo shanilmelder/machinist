@@ -102,6 +102,12 @@ if the label was subsequently removed, if the actor is not in `allowed_users`, o
 timeline exceeds 20 pages (2,000 events) so the newest labeling event cannot be read with
 certainty.
 
+The one exception is an issue an approved plan filed. The [`plan-to-issues`](pipelines.md#plan-then-file-issues)
+recipe hands Machinist the issues it filed once a person approved the plan at its gate, and
+Machinist starts each of them when the issues it is blocked by have closed, with no label from
+an allowed user. It takes that list only from a step that runs no agent, in a job whose gate a
+person approved.
+
 ## Choose a pipeline per issue
 
 By default, GitHub Issues jobs run the `github_issues.pipeline` configured in `config.yaml` (or

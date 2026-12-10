@@ -390,7 +390,7 @@ func (p *Poller) Poll(ctx context.Context) error {
 	fmt.Fprintf(p.log(), "machinist: %s: %d assignments, %d jobs started\n", name, len(assignments), started)
 	// A tracker that will not answer about replies must not stop the news
 	// about every job.
-	return errors.Join(p.replies(ctx), p.sync(ctx))
+	return errors.Join(p.replies(ctx), p.sync(ctx), p.plans(ctx))
 }
 
 // repliesCursor keeps how far the tracker's replies have been read, beside

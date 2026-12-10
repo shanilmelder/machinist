@@ -52,17 +52,16 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 
 // newFileIssuesCommand files an approved plan's tasks as GitHub issues.
 func newFileIssuesCommand(options *commandOptions) *cobra.Command {
-	var label string
-	var start bool
 	command := &cobra.Command{
 		Use:   "file-issues",
 		Short: "File the tasks of the approved plan.md as GitHub issues, inside a step",
 		Long: "Read plan.md in the control directory, whose tasks are \"## 1. <title>\" headings each followed by a " +
 			"\"Blocked by: none\" or \"Blocked by: 1, 2\" line, and file each task as an issue in $MACHINIST_REPO, in order. " +
 			"A task whose title an open issue already has keeps that issue. Each issue says which issues block it, linked " +
-			"as GitHub's blocked-by relation where the repository allows. With --start, the tasks nothing blocks get " +
-			"--label, so Machinist starts them when that label's author may start jobs. result.md is a checklist of " +
-			"them all, which Machinist posts on the issue the job came from.",
+			"as GitHub's blocked-by relation where the repository allows. The issues go to $MACHINIST_OUTPUT as the " +
+			"filed_issues output: once a person has approved the job at a gate, Machinist starts each issue when the " +
+			"issues it is blocked by have closed. result.md is a checklist of them all, which Machinist posts on the " +
+			"issue the job came from.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
@@ -73,15 +72,18 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 				Control: control,
 				Repo:    os.Getenv("MACHINIST_REPO"),
 				JobID:   os.Getenv("MACHINIST_JOB_ID"),
-				Label:   label,
-				Start:   start,
+				Output:  os.Getenv("MACHINIST_OUTPUT"),
 				GH:      runGH,
 				Log:     options.stdout,
 			})
 		},
 	}
-	command.Flags().StringVar(&label, "label", "machinist", "the label that has Machinist start a job on an issue")
-	command.Flags().BoolVar(&start, "start", false, "label the tasks nothing blocks, so Machinist starts them")
+	// Machinist starts the issues itself now. Pipelines made from the first
+	// plan-to-issues recipe still pass these, so they are kept, and ignored.
+	command.Flags().String("label", "", "")
+	command.Flags().Bool("start", false, "")
+	_ = command.Flags().MarkHidden("label")
+	_ = command.Flags().MarkHidden("start")
 	return command
 }
 

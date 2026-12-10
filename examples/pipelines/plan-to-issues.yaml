@@ -3,20 +3,12 @@
 # file-issues` files each task as a GitHub issue in the job's repository, with
 # what blocks it. The job changes no code itself.
 #
-# Machinist starts a job on an issue only when a person in
-# github_issues.allowed_users adds its label, so by default the issues wait for
-# you to label them: the unblocked ones first, then each blocked one once what
-# it waits on merges. The issue the job came from gets a checklist of them all.
-description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work.
+# Once the plan is approved and filed, Machinist starts each issue's job when
+# the issues it is blocked by have closed: the unblocked ones at once, the rest
+# as their pull requests merge. This needs Machinist to watch the repository's
+# GitHub issues (github_issues). The issue the job came from gets a checklist.
+description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work in order.
 timeout: 1h
-
-inputs:
-  start:
-    description: yes to add the label to the tasks nothing blocks, which starts them only if the step's GitHub token belongs to someone in github_issues.allowed_users; no to leave labeling to you
-    default: "no"
-  label:
-    description: The label that has Machinist start a job on an issue (github_issues.label)
-    default: machinist
 
 steps:
   - name: checkout
@@ -35,9 +27,4 @@ steps:
 
   - name: file-issues
     timeout: 10m
-    run: |
-      if [ "$MACHINIST_INPUT_START" = yes ]; then
-        machinist file-issues --label "$MACHINIST_INPUT_LABEL" --start
-      else
-        machinist file-issues --label "$MACHINIST_INPUT_LABEL"
-      fi
+    run: machinist file-issues
