@@ -217,8 +217,7 @@ export function specToForm(name = "", spec = {}) {
     model: spec.model || "",
     setRunsOn: Array.isArray(spec.runs_on),
     runsOn: (spec.runs_on || []).join(", "),
-    // setRules is a pipeline that names its rules. One that does not follows
-    // prompts/rules.md, or its base's rules.
+    // setRules is an extending pipeline that replaces its base's rules.
     setRules: Array.isArray(spec.rules),
     rules: [...(spec.rules || [])],
     inputs: Object.entries(spec.inputs || {}).sort(([a], [b]) => a.localeCompare(b)).map(([inputName, input]) => ({
@@ -405,8 +404,7 @@ export function formToSpec(form) {
   if (form.model.trim()) spec.model = form.model.trim();
   const runsOn = labels(form.runsOn);
   if (runsOn.length > 0 || (extending && form.setRunsOn)) spec.runs_on = runsOn;
-  // An empty list is no rules at all, so it is kept even when not extending.
-  if (form.setRules) spec.rules = [...form.rules];
+  if (form.rules.length > 0 || (extending && form.setRules)) spec.rules = [...form.rules];
   if (form.inputs.length > 0) {
     spec.inputs = {};
     for (const input of form.inputs) {

@@ -138,10 +138,10 @@ type Preset struct {
 	// RunsOn names the runner labels a host must advertise to claim jobs of
 	// this preset. Empty matches any runner.
 	RunsOn []string
-	// Rules, when set, are the shared prompts every agent of the preset
-	// follows as its rules, by name, in place of prompts/rules.md. Each
-	// agent and run step carries them.
-	Rules *[]string
+	// Rules are the shared prompts every agent of the preset follows as its
+	// rules, by name, in order. None means no rules. Each agent and run step
+	// carries them.
+	Rules []string
 	// Inputs are the named parameters this preset accepts, injected into steps
 	// as MACHINIST_INPUT_<UPPER(NAME)>.
 	Inputs map[string]Input
@@ -531,26 +531,18 @@ func normalizeRules(names []string) ([]string, error) {
 	return rules, nil
 }
 
-// presetRules is a preset's rules, when it sets them.
-func presetRules(preset rawPreset) *[]string {
-	if !preset.hasRules {
+// presetRules is a preset's rules, or nil for none.
+func presetRules(preset rawPreset) []string {
+	if len(preset.rules) == 0 {
 		return nil
 	}
-	rules := slices.Clone(preset.rules)
-	if rules == nil {
-		rules = []string{}
-	}
-	return &rules
+	return slices.Clone(preset.rules)
 }
 
 // checkRules refuses a pipeline whose rules name a prompt that is not there.
 func (f *Factory) checkRules() error {
 	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
-		rules := f.Presets[name].Rules
-		if rules == nil {
-			continue
-		}
-		for _, rule := range *rules {
+		for _, rule := range f.Presets[name].Rules {
 			if _, ok := f.Files["prompts/"+rule+".md"]; !ok {
 				return fmt.Errorf("pipeline: %s: rules: there is no prompt %s; add prompts/%s.md", name, rule, rule)
 			}

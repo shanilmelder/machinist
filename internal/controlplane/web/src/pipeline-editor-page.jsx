@@ -320,7 +320,7 @@ function settingsSummary(form) {
     form.harness && `harness ${form.harness}`,
     form.model.trim() && `model ${form.model.trim()}`,
     form.runsOn.trim() && `runners ${form.runsOn.trim()}`,
-    form.setRules && (form.rules.length ? `rules ${form.rules.join(", ")}` : "no rules"),
+    form.rules.length ? `rules ${form.rules.join(", ")}` : (form.extends && form.setRules && "no rules"),
     form.inputs.length && `${form.inputs.length} ${form.inputs.length === 1 ? "input" : "inputs"}`,
     form.onMerge.length && `${form.onMerge.length} on merge`,
   ].filter(Boolean);
@@ -328,39 +328,34 @@ function settingsSummary(form) {
 }
 
 // RulesField picks the shared prompts a pipeline's agents follow as their
-// rules, in the order they read them. Left alone, they follow
-// prompts/rules.md, or the rules of the pipeline it extends.
+// rules, in the order they read them. With none, they follow no rules; a
+// pipeline that extends another keeps its base's unless it replaces them.
 function RulesField({ form, prompts, onChange, disabled }) {
-  const inherited = form.extends ? `the rules of ${form.extends}` : "prompts/rules.md";
+  const inheriting = Boolean(form.extends) && !form.setRules;
   const missing = form.rules.filter(rule => !prompts.includes(rule));
+  const names = [...prompts, ...missing];
   return <fieldset className="editor-span editor-rules">
     <legend className="field-label">Rules <span className="field-optional">optional</span></legend>
-    <label className="editor-check">
-      <input type="checkbox" checked={form.setRules} onChange={event => onChange({ setRules: event.target.checked, rules: event.target.checked ? form.rules : [] })} disabled={disabled} />
-      Choose the prompts its agents follow as rules, instead of {inherited}
-    </label>
-    {form.setRules && <>
-      {prompts.length + missing.length > 0
-        ? <ul className="editor-rule-list">{[...prompts, ...missing].map(name => {
-          const order = form.rules.indexOf(name);
-          return <li key={name}>
-            <label className="editor-check">
-              <input type="checkbox" checked={order >= 0} onChange={event => onChange({ rules: withRule(form.rules, name, event.target.checked) })} disabled={disabled} />
-              <span className="mono">prompts/{name}.md</span>
-              {missing.includes(name) && <span className="ticket-meta">not found</span>}
-              {order >= 0 && form.rules.length > 1 && <span className="ticket-meta">{ordinal(order + 1)}</span>}
-            </label>
-          </li>;
-        })}</ul>
-        : <p className="field-hint">There are no prompts yet. Add one under Prompts in Pipelines and agents.</p>}
-      {missing.length > 0 && <p className="field-hint">A prompt that is not found must be added, or unticked, before the pipeline saves.</p>}
-      <p className="field-hint">{form.rules.length
-        ? "Every agent in this pipeline reads these, in this order, before its own prompt."
-        : "Its agents follow no rules: only their own prompts."}</p>
-    </>}
+    {names.length > 0
+      ? <ul className="editor-rule-list">{names.map(name => {
+        const order = form.rules.indexOf(name);
+        return <li key={name}>
+          <label className="editor-check">
+            <input type="checkbox" checked={order >= 0} onChange={event => onChange({ rules: withRule(form.rules, name, event.target.checked) })} disabled={disabled || inheriting} />
+            <span className="mono">prompts/{name}.md</span>
+            {missing.includes(name) && <span className="ticket-meta">not found</span>}
+            {order >= 0 && form.rules.length > 1 && <span className="ticket-meta">{ordinal(order + 1)}</span>}
+          </label>
+        </li>;
+      })}</ul>
+      : <p className="field-hint">There are no prompts yet. Add one under Prompts in Pipelines and agents.</p>}
+    {form.extends && <label className="editor-check"><input type="checkbox" checked={form.setRules} onChange={event => onChange({ setRules: event.target.checked })} disabled={disabled} />Replace the rules of {form.extends}{form.setRules && !form.rules.length ? " with none" : ""}</label>}
+    {missing.length > 0 && <p className="field-hint">A prompt that is not found must be added, or unticked, before the pipeline saves.</p>}
+    {!form.extends && <p className="field-hint">{form.rules.length
+      ? "Every agent in this pipeline reads these, in this order, before its own prompt."
+      : "Tick the prompts every agent in this pipeline reads before its own. With none ticked, its agents follow no rules."}</p>}
   </fieldset>;
 }
-
 function ordinal(n) {
   return ["1st", "2nd", "3rd"][n - 1] || `${n}th`;
 }

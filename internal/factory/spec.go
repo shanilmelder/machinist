@@ -23,7 +23,8 @@ type PipelineSpec struct {
 	Model       string    `json:"model,omitempty" yaml:"model,omitempty"`
 	RunsOn      *[]string `json:"runs_on,omitempty" yaml:"runs_on,omitempty"`
 	// Rules are the shared prompts the pipeline's agents follow as their
-	// rules, by name. Unset, they follow prompts/rules.md.
+	// rules, by name, in order. Unset or empty, they follow none; a pipeline
+	// that extends another keeps its rules unless it sets its own.
 	Rules   *[]string            `json:"rules,omitempty" yaml:"rules,omitempty"`
 	Inputs  map[string]InputSpec `json:"inputs,omitempty" yaml:"inputs,omitempty"`
 	OnMerge *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`

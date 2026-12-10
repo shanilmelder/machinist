@@ -22,7 +22,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 		Short: "Run one of the factory's agents inside a step",
 		Long: "Run the agent in $MACHINIST_DIR/agents/<name>.md on the job's prompt. Its system prompt is where it is working, " +
 			"then its rules, then the agent file's prompt. Its rules are the shared prompts the pipeline's rules name " +
-			"(MACHINIST_RULES), or else prompts/rules.md if there is one. MACHINIST_HARNESS and MACHINIST_MODEL, when set, " +
+			"(MACHINIST_RULES), in order; a pipeline that names none gives it no rules. MACHINIST_HARNESS and MACHINIST_MODEL, when set, " +
 			"override the harness and model from the agent file. Progress prints as readable lines, " +
 			"and the tokens and cost the agent reports are recorded. It exits with the agent's exit code.\n\n" +
 			"With --task-file, the agent works on that file instead of the job's prompt, so a step can hand one agent " +
@@ -122,20 +122,12 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 }
 
 // agentRules are the rules an agent follows, in order: the shared prompts its
-// pipeline names in MACHINIST_RULES, comma-separated and empty for none, or
-// else prompts/rules.md if there is one. A named rule that is missing fails
-// the step rather than run the agent without it.
+// pipeline names in MACHINIST_RULES, comma-separated. A pipeline that names
+// none gives its agents no rules. A named rule that is missing fails the step
+// rather than run the agent without it.
 func agentRules(control string) ([]string, error) {
-	names, set := os.LookupEnv("MACHINIST_RULES")
-	if !set {
-		body, err := os.ReadFile(filepath.Join(control, "prompts", "rules.md"))
-		if err != nil || strings.TrimSpace(string(body)) == "" {
-			return nil, nil
-		}
-		return []string{strings.TrimSpace(string(body))}, nil
-	}
 	var rules []string
-	for _, name := range strings.Split(names, ",") {
+	for _, name := range strings.Split(os.Getenv("MACHINIST_RULES"), ",") {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue

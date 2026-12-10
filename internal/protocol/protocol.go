@@ -50,7 +50,7 @@ const (
 	// agents it runs, as MACHINIST_STEP_PROMPT.
 	FeatureStepPrompt = "step-prompt"
 	// FeatureRules is a runner whose agents follow the shared prompts a
-	// step names as its rules, as MACHINIST_RULES, instead of prompts/rules.md.
+	// step names as its rules, as MACHINIST_RULES, and no others.
 	FeatureRules = "rules"
 )
 

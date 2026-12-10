@@ -15,6 +15,7 @@
 # prompt prompts/<name>.md, edited in Settings -> Pipelines and agents.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work in order.
 timeout: 1h
+rules: [rules]
 
 inputs:
   template:

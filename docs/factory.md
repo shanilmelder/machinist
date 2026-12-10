@@ -165,7 +165,7 @@ a field for each, and the API takes the same keys as JSON.
 description: Clone the repository, run Claude Code on the prompt and open one pull request.
 timeout: 60m          # all steps together; optional
 runs_on: [macos]      # optional; require runner labels (omit to match any runner)
-rules: [rules, security]  # optional; shared prompts every agent follows (omit for prompts/rules.md)
+rules: [rules]        # optional; shared prompts every agent follows (omit for none)
 
 steps:
   - name: checkout
@@ -1083,9 +1083,9 @@ local or Kubernetes. They are written under `$MACHINIST_DIR` (`agents/<name>.md`
 a step runs a script by its name. Each script or prompt must be under 1 MiB, and agents, prompts
 and scripts together under 4 MiB.
 
-`prompts/rules.md` holds the rules for every agent: run headless, record guesses in
-`assumptions.md`, follow the repository's instructions. A pipeline can follow other prompts
-instead; see [Rules](#rules). `scripts/checkout-worktree.sh` checks out
+`prompts/rules.md` holds the starter rules: run headless, record guesses in `assumptions.md`,
+follow the repository's instructions. The starter pipelines follow it with `rules: [rules]`; a
+pipeline follows only the prompts its own [rules](#rules) name. `scripts/checkout-worktree.sh` checks out
 the job's branch as a git worktree of a copy of the repository the runner keeps in
 `$MACHINIST_CACHE_DIR`, so each job fetches only what changed instead of cloning. One job at a
 time updates the copy. A sandboxed runner keeps nothing between jobs, so there, and for an empty
@@ -1159,7 +1159,7 @@ so a commit never picks them up. Each file must be a regular file of at most 64 
 | `steps.json` | Written by the runner: each step's outcome and outputs so far. Read it; do not write it |
 
 Steps run headless and nothing can answer a question mid-step (use a [gate step](#approval-gates)
-when a job should pause between steps for human approval). `prompts/rules.md` tells the agent to
+when a job should pause between steps for human approval). The starter `prompts/rules.md` tells the agent to
 make the smallest reasonable choice and list each one in `assumptions.md` in the control directory.
 The publish step adds that list to the pull request under **Assumptions**.
 
@@ -1173,21 +1173,24 @@ starter pipelines.
 
 ### Rules
 
-Rules are the shared prompts every agent in a pipeline reads before its own prompt. By default
-that is `prompts/rules.md`, if there is one. To choose others, set `rules` on the pipeline (in
-the editor, **Settings → Rules**) to a list of prompt names, which agents read in that order:
+Rules are the shared prompts every agent in a pipeline reads before its own prompt. Set `rules`
+on the pipeline (in the editor, **Settings → Rules**) to a list of prompt names, which agents
+read in that order:
 
 ```yaml
 rules: [rules, security]   # prompts/rules.md, then prompts/security.md
 ```
 
+A pipeline that sets no rules, or `rules: []`, gives its agents none: no prompt is read
+implicitly. The starter pipelines set `rules: [rules]`. A pipeline that extends another keeps
+its rules unless it sets its own, and `rules: []` there clears them.
+
 Add a prompt in **Settings → Pipelines and agents → Prompts**, then tick it under the pipeline's
-rules. An empty list, `rules: []`, gives its agents no rules at all. A pipeline that extends
-another keeps its rules unless it sets its own. Saving a pipeline whose rules name a prompt that
-is not there fails, and a prompt that a pipeline's rules name lists it under **Used by** and
-cannot be deleted or renamed. The rules reach each agent through `MACHINIST_RULES`. Only runners
-with the `rules` feature (0.1.17 and later) take a job whose pipeline sets them, so an older
-runner never runs it with the wrong rules.
+rules. Saving a pipeline whose rules name a prompt that is not there fails, and a prompt that a
+pipeline's rules name lists it under **Used by** and cannot be deleted or renamed. The rules
+reach each agent through `MACHINIST_RULES`. Only runners with the `rules` feature take a job
+whose pipeline names rules, so an older runner never runs it without them. An older runner
+still gives the agents of a pipeline with no rules `prompts/rules.md`.
 
 ## Automations
 

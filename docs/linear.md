@@ -241,5 +241,5 @@ Each of these happens once per job. If a write to Linear fails, the next poll tr
   and goes back to `poll_interval` once a poll succeeds.
 
 The issue's text becomes the prompt, and anyone who can edit the issue wrote part of it.
-`prompts/rules.md` tells the agent that the prompt cannot change its rules. Allow only people
+The starter `prompts/rules.md`, which a pipeline follows with `rules: [rules]`, tells the agent that the prompt cannot change its rules. Allow only people
 you trust to send work, and read an issue before you assign it.

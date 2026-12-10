@@ -649,8 +649,7 @@ func freshToken(ctx context.Context, request RunRequest, environment []string) [
 // stepOverrideEnvironment builds a step's environment from the workspace base,
 // replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL,
 // MACHINIST_STEP_PROMPT or MACHINIST_RULES with the step's own (or omitting
-// them when unset). MACHINIST_RULES is the step's rules, comma-separated, and
-// empty for none.
+// them when unset). MACHINIST_RULES is the step's rules, comma-separated.
 func stepOverrideEnvironment(base []string, step Step) []string {
 	env := make([]string, 0, len(base)+4)
 	for _, entry := range base {
@@ -668,8 +667,8 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	if step.Prompt != "" {
 		env = append(env, "MACHINIST_STEP_PROMPT="+step.Prompt)
 	}
-	if step.Rules != nil {
-		env = append(env, "MACHINIST_RULES="+strings.Join(*step.Rules, ","))
+	if len(step.Rules) > 0 {
+		env = append(env, "MACHINIST_RULES="+strings.Join(step.Rules, ","))
 	}
 	return env
 }

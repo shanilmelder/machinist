@@ -47,13 +47,17 @@ test("an extending pipeline keeps placements, cleared lists and step changes", (
   assert.equal(alone.steps[0].after, undefined);
 });
 
-test("a pipeline's rules are unset, chosen in order, or none", () => {
+test("a pipeline's rules are chosen in order, and an extending one can clear its base's", () => {
   const form = specToForm("p", { description: "D.", steps: [] });
   assert.equal(formToSpec(form).rules, undefined);
-  form.setRules = true;
-  assert.deepEqual(formToSpec(form).rules, []);
+  // An extending pipeline keeps its base's rules, or replaces them, with none too.
+  const child = specToForm("c", { extends: "default", rules: [] });
+  assert.deepEqual(formToSpec(child).rules, []);
+  child.setRules = false;
+  assert.equal(formToSpec(child).rules, undefined);
   form.rules = withRule(withRule(form.rules, "security", true), "rules", true);
   assert.deepEqual(form.rules, ["security", "rules"]);
+  assert.deepEqual(formToSpec(form).rules, ["security", "rules"]);
   assert.deepEqual(withRule(form.rules, "security", false), ["rules"]);
   assert.deepEqual(promptNames([{ path: "prompts/rules.md" }, { path: "scripts/x.sh" }, { path: "prompts/feature.md" }]), ["feature", "rules"]);
 });

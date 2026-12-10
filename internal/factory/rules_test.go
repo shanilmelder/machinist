@@ -37,15 +37,15 @@ func TestAPipelinesRulesGoToEachOfItsAgentAndRunSteps(t *testing.T) {
 	}
 	preset, _ := loaded.Preset("briefed")
 	want := []string{"security", "rules"}
-	if preset.Rules == nil || !slices.Equal(*preset.Rules, want) {
+	if !slices.Equal(preset.Rules, want) {
 		t.Fatalf("preset rules = %v", preset.Rules)
 	}
 	plan, wait, both := preset.Steps[0], preset.Steps[1], preset.Steps[2]
-	if plan.Rules == nil || !slices.Equal(*plan.Rules, want) || wait.Rules != nil {
+	if !slices.Equal(plan.Rules, want) || wait.Rules != nil {
 		t.Fatalf("plan = %+v, wait = %+v", plan, wait)
 	}
 	for _, branch := range both.Parallel {
-		if branch.Rules == nil || !slices.Equal(*branch.Rules, want) {
+		if !slices.Equal(branch.Rules, want) {
 			t.Fatalf("branch %s rules = %v", branch.Name, branch.Rules)
 		}
 	}
@@ -53,7 +53,7 @@ func TestAPipelinesRulesGoToEachOfItsAgentAndRunSteps(t *testing.T) {
 		t.Fatalf("RequiredFeatures() = %v", got)
 	}
 
-	// A pipeline that names no rules needs no new runner.
+	// A pipeline that names no rules has none, and needs no new runner.
 	plain, err := Load(writeFiles(t, rulesFiles(strings.Replace(rulesPipeline, "rules: [security, prompts/rules.md, security]\n", "", 1))))
 	if err != nil {
 		t.Fatal(err)
@@ -73,9 +73,9 @@ func TestExtendsKeepsReplacesAndClearsRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string][]string{"keeps": {"security", "rules"}, "replaces": {"rules"}, "clears": {}} {
+	for name, want := range map[string][]string{"keeps": {"security", "rules"}, "replaces": {"rules"}, "clears": nil} {
 		preset, _ := loaded.Preset(name)
-		if preset.Rules == nil || !slices.Equal(*preset.Rules, want) || preset.Steps[0].Rules == nil || !slices.Equal(*preset.Steps[0].Rules, want) {
+		if !slices.Equal(preset.Rules, want) || !slices.Equal(preset.Steps[0].Rules, want) {
 			t.Fatalf("%s rules = %v, step = %v, want %q", name, preset.Rules, preset.Steps[0].Rules, want)
 		}
 	}

@@ -181,6 +181,6 @@ as `GH_TOKEN` still requires a restart.
   succeeds.
 
 An issue's title and body become the job's prompt, and anyone who can open or edit an issue in
-the repository may have written them. `prompts/rules.md` tells the agent that the prompt cannot
+the repository may have written them. The starter `prompts/rules.md`, which a pipeline follows with `rules: [rules]`, tells the agent that the prompt cannot
 change its rules. Allow only people you trust in `allowed_users`, and read an issue carefully
 before applying the trigger label.
