@@ -71,7 +71,7 @@ func TestTickExpiresTimedOutGates(t *testing.T) {
 	}
 
 	// No run was queued for any of the waiting or timed-out tickets.
-	req, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req != nil {
 		t.Fatalf("Assign = (%+v, %v), want nil", req, err)
 	}
@@ -413,7 +413,7 @@ func TestAssignFailsRunWhenRemainingTimeoutBudgetExhausted(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Assign must fail the run rather than returning a 0ms RunRequest.
-	req2, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req2, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req2 != nil {
 		t.Fatalf("Assign with exhausted budget = (%+v, %v), want (nil, nil)", req2, err)
 	}
@@ -479,7 +479,7 @@ func TestCompleteGatePopulatesMetadataAndFreesRunner(t *testing.T) {
 	if err := e.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	next, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	next, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || next != nil {
 		t.Fatalf("Assign while waiting = (%+v, %v), want nil", next, err)
 	}
@@ -715,7 +715,7 @@ printf 'Finished on runner-b.\n' > "$MACHINIST_DIR/result.md"
 	}
 
 	// Runner A claims and executes up to the gate.
-	req1, err := e1.Assign(t.Context(), "runner-a", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req1, err := e1.Assign(t.Context(), "runner-a", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req1 == nil {
 		t.Fatalf("Assign(runner-a) = (%+v, %v)", req1, err)
 	}
@@ -775,7 +775,7 @@ printf 'Finished on runner-b.\n' > "$MACHINIST_DIR/result.md"
 	if err := e2.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	req2, err := e2.Assign(t.Context(), "runner-b", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req2, err := e2.Assign(t.Context(), "runner-b", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req2 == nil {
 		t.Fatalf("Assign(runner-b) = (%+v, %v)", req2, err)
 	}

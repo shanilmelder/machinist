@@ -13,6 +13,12 @@ type RunEvent struct {
 	Message  string `json:"message,omitempty"`
 	Encoding string `json:"encoding,omitempty"`
 	Data     string `json:"data,omitempty"`
+	// Step names the step that logged the event, when the runner says.
+	Step string `json:"step,omitempty"`
+	// Group names the parallel group of a branch's events.
+	Group string `json:"group,omitempty"`
+	// Iteration is the time round of a loop step's events, from 1.
+	Iteration int `json:"iteration,omitempty"`
 }
 type RunEventBatch struct {
 	Events []json.RawMessage `json:"events"`

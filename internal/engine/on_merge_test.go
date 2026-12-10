@@ -183,7 +183,7 @@ func (e *onMergeTestEnv) startParent(t *testing.T, key, preset string, vars map[
 	if err := e.eng.Tick(ctx); err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
-	req, err := e.eng.Assign(ctx, "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req, err := e.eng.Assign(ctx, "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req == nil || req.TicketID != parent.ID {
 		t.Fatalf("Assign = %+v, err = %v", req, err)
 	}
@@ -276,7 +276,7 @@ func TestOnMergeAutoMergeFiresOnceAndInjectsMergeSHA(t *testing.T) {
 	if err := env.eng.Tick(ctx); err != nil {
 		t.Fatalf("Tick child: %v", err)
 	}
-	childReq, err := env.eng.Assign(ctx, "runner-deploy", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	childReq, err := env.eng.Assign(ctx, "runner-deploy", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || childReq == nil || childReq.TicketID != child.ID {
 		t.Fatalf("Assign child = %+v, err = %v", childReq, err)
 	}
@@ -804,7 +804,7 @@ func TestOnMergeInheritedNonEmptyDefaultRejectsEmptyAndDeliversDefault(t *testin
 			return tk, created, err
 		},
 	})
-	req, err := eng.Assign(ctx, "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false)
+	req, err := eng.Assign(ctx, "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, nil)
 	if err != nil || req == nil {
 		t.Fatalf("Assign = (%+v, %v)", req, err)
 	}

@@ -13,6 +13,7 @@ import (
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -35,7 +36,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeRunError(w, err)
 		return
 	}
-	run, err := s.engine.Assign(r.Context(), tokenName, owner, request.Harnesses, labels, request.Probed)
+	run, err := s.engine.Assign(r.Context(), tokenName, owner, request.Harnesses, labels, request.Probed, request.Features)
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -323,10 +324,8 @@ func (s *Server) currentAgents(presetName, step, harnessName, model string) []pr
 		return nil
 	}
 	preset = preset.WithOverride(harnessName, model)
-	for _, candidate := range preset.Steps {
-		if candidate.Name == step {
-			return loaded.StepAgents(preset.EffectiveStep(candidate))
-		}
+	if candidate, ok := runner.FindStep(preset.Steps, step); ok {
+		return loaded.StepAgents(preset.EffectiveStep(candidate))
 	}
 	return nil
 }

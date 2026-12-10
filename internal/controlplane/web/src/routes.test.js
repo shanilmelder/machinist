@@ -68,10 +68,14 @@ test("a malformed job route opens the projects", () => {
 
 test("an admin edits a pipeline at its own address; others land on the list", () => {
   const settings = item => ({ view: "settings", jobID: "", page: "pipelines", ...(item ? { item } : {}) });
-  assert.deepEqual(routeFromHash("#/settings/pipelines/new", "admin"), settings({ isNew: true, name: "" }));
-  assert.deepEqual(routeFromHash("#/settings/pipelines/edit/ship-it", "admin"), settings({ isNew: false, name: "ship-it" }));
+  assert.deepEqual(routeFromHash("#/settings/pipelines/new", "admin"), settings({ kind: "pipeline", isNew: true, name: "" }));
+  assert.deepEqual(routeFromHash("#/settings/pipelines/edit/ship-it", "admin"), settings({ kind: "pipeline", isNew: false, name: "ship-it" }));
+  // Blocks are edited the same way, under blocks/.
+  assert.deepEqual(routeFromHash("#/settings/pipelines/blocks/new", "admin"), settings({ kind: "block", isNew: true, name: "" }));
+  assert.deepEqual(routeFromHash("#/settings/pipelines/blocks/edit/review", "admin"), settings({ kind: "block", isNew: false, name: "review" }));
+  assert.equal(redirectFor("#/settings/pipelines/blocks/edit/review", "admin"), "");
   // A pipeline may be called "new": it is still reachable.
-  assert.deepEqual(routeFromHash("#/settings/pipelines/edit/new", "admin"), settings({ isNew: false, name: "new" }));
+  assert.deepEqual(routeFromHash("#/settings/pipelines/edit/new", "admin"), settings({ kind: "pipeline", isNew: false, name: "new" }));
   assert.equal(redirectFor("#/settings/pipelines/edit/ship-it", "admin"), "");
   assert.equal(redirectFor("#/settings/pipelines/new", "admin"), "");
   assert.equal(redirectFor("#/settings/pipelines/bogus", "admin"), "#/settings/pipelines");

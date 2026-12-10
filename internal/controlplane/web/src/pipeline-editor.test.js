@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyName, emptyForm, emptyStep, filePath, fileKind, fileName, formProblems, formToSpec, labels, moveItem, sameForm, specToForm } from "./pipeline-editor.js";
+import { copyName, emptyForm, emptyStep, withKind, filePath, fileKind, fileName, formProblems, formToSpec, labels, moveItem, sameForm, specToForm, blockToForm, formToBlock, blockStepNames } from "./pipeline-editor.js";
 
 const full = {
   description: "Build, wait, ship.",
@@ -97,4 +97,207 @@ test("an unchanged form is not dirty", () => {
   assert.ok(sameForm(a, b));
   b.steps[0].model = "sonnet";
   assert.ok(!sameForm(a, b));
+});
+
+test("conditions and continue_on_error survive the form", () => {
+  const spec = {
+    description: "Plan, then build the way the plan chose.",
+    steps: [
+      { name: "plan", agent: "planner" },
+      { name: "spec", agent: "spec-writer", if: "steps.plan.outputs.mode == 'full'" },
+      { name: "test", run: "make test", continue_on_error: true },
+      { name: "approve", gate: { message: "Ship it?" }, if: "steps.test.outcome == 'success'" },
+      { name: "notify", trigger: { pipeline: "notify" }, if: "steps.test.outcome == 'failure'" },
+    ],
+  };
+  assert.deepEqual(formToSpec(specToForm("flow", spec)), spec);
+  // A gate or trigger cannot go on after failing, so switching kind drops it.
+  const form = specToForm("flow", spec);
+  form.steps[2].kind = "gate";
+  assert.deepEqual(formToSpec(form).steps[2], { name: "test", gate: {} });
+});
+
+test("an extending pipeline can clear a base step's condition and switch continue_on_error off", () => {
+  const spec = {
+    extends: "flow",
+    steps: [
+      { name: "spec", if: "" },
+      { name: "test", continue_on_error: false },
+      { name: "lint", after: "test", run: "make lint", if: "steps.test.outcome == 'success'", continue_on_error: true },
+    ],
+  };
+  const form = specToForm("child", spec);
+  assert.equal(form.steps[0].clearCondition, true);
+  assert.equal(form.steps[1].continueOnError, "no");
+  assert.deepEqual(formToSpec(form), spec);
+  // Without extends there is nothing to clear or switch off.
+  form.extends = "";
+  form.description = "Alone.";
+  const alone = formToSpec(form);
+  assert.equal(alone.steps[0].if, undefined);
+  assert.equal(alone.steps[1].continue_on_error, undefined);
+});
+
+test("a condition with double quotes is caught before saving", () => {
+  const form = emptyForm();
+  form.name = "flow";
+  form.description = "Flow.";
+  form.steps[0].name = "plan";
+  form.steps[0].agent = "planner";
+  form.steps[0].condition = `steps.x.outputs.mode == "full"`;
+  assert.ok(formProblems(form).some(problem => problem.includes("single quotes")));
+});
+
+test("a task file and hidden paths survive the form", () => {
+  const spec = {
+    description: "Brief each agent.",
+    steps: [
+      { name: "implement", agent: "implement", task: "briefs/implement.md", hide: [".machinist/notes", "plan.md"] },
+      { name: "test", run: "make test", hide: [".machinist/notes"] },
+    ],
+  };
+  const form = specToForm("briefed", spec);
+  assert.equal(form.steps[0].hide, ".machinist/notes\nplan.md");
+  assert.deepEqual(formToSpec(form), spec);
+  // Commas, a trailing slash and repeats are tidied.
+  form.steps[1].hide = ".machinist/notes/, plan.md\nplan.md";
+  assert.deepEqual(formToSpec(form).steps[1].hide, [".machinist/notes", "plan.md"]);
+  // A shell step has no task, and a gate hides nothing.
+  form.steps[0].kind = "gate";
+  assert.deepEqual(formToSpec(form).steps[0], { name: "implement", gate: {} });
+});
+
+test("an extending pipeline can clear a base step's task and hidden paths", () => {
+  const spec = { extends: "briefed", steps: [{ name: "implement", task: "", hide: [] }] };
+  const form = specToForm("child", spec);
+  assert.equal(form.steps[0].clearTask, true);
+  assert.equal(form.steps[0].clearHide, true);
+  assert.deepEqual(formToSpec(form), spec);
+});
+
+test("a task or hidden path outside the workspace is caught before saving", () => {
+  const form = emptyForm();
+  form.name = "briefed";
+  form.description = "Briefed.";
+  form.steps[0].name = "implement";
+  form.steps[0].agent = "implement";
+  form.steps[0].task = "../secrets.md";
+  form.steps[0].hide = "notes\n/etc";
+  const problems = formProblems(form);
+  assert.ok(problems.some(problem => problem.includes(`task file "../secrets.md"`)), problems);
+  assert.ok(problems.some(problem => problem.includes(`hide "/etc"`)), problems);
+  assert.ok(!problems.some(problem => problem.includes(`hide "notes"`)), problems);
+});
+
+test("a parallel group and its branches survive the form", () => {
+  const spec = {
+    description: "Review three ways at once.",
+    steps: [
+      { name: "plan", agent: "planner" },
+      {
+        name: "review",
+        if: "steps.plan.outcome == 'success'",
+        hide: [".machinist/notes"],
+        parallel: [
+          { name: "blind", agent: "reviewer", task: "briefs/blind.md", timeout: "20m" },
+          { name: "edge", agent: "edge-reviewer", continue_on_error: true },
+          { name: "lint", run: "make lint", if: "inputs.depth == 'full'" },
+        ],
+      },
+    ],
+  };
+  const form = specToForm("review", spec);
+  assert.equal(form.steps[1].kind, "group");
+  assert.equal(form.steps[1].branches.length, 3);
+  assert.deepEqual(formToSpec(form), spec);
+  assert.deepEqual(formProblems(form), []);
+});
+
+test("a step that becomes a group starts with two branches, and keeps them", () => {
+  const step = withKind(emptyStep("agent"), "group");
+  assert.equal(step.branches.length, 2);
+  assert.ok(step.branches.every(branch => branch.kind === "agent"));
+  const again = withKind({ ...withKind(step, "shell") }, "group");
+  assert.equal(again.branches, step.branches);
+  assert.equal(emptyStep("group").branches.length, 2);
+});
+
+test("a group's branches are checked before saving", () => {
+  const form = specToForm("review", {
+    description: "Review.",
+    steps: [
+      { name: "plan", agent: "planner" },
+      { name: "review", parallel: [{ name: "plan", agent: "reviewer" }, { name: "", run: "" }] },
+      { name: "solo", parallel: [{ name: "only", run: "true" }] },
+    ],
+  });
+  form.steps[1].branches[1].kind = "shell";
+  const problems = formProblems(form);
+  assert.ok(problems.includes(`Step "plan" is listed twice.`), problems);
+  assert.ok(problems.includes("review: branch 2 needs a name."), problems);
+  assert.ok(problems.some(problem => problem.includes("write the command to run")), problems);
+  assert.ok(problems.includes("solo: a group has 2 to 8 branches."), problems);
+});
+
+test("a loop, its steps and a budget survive the form", () => {
+  const spec = {
+    description: "Fix until accepted.",
+    budget: { cost: 5, tokens: 2000000 },
+    steps: [
+      { name: "plan", agent: "planner" },
+      {
+        name: "polish",
+        if: "steps.plan.outcome == 'success'",
+        continue_on_error: true,
+        loop: {
+          max: 3,
+          until: "steps.rereview.outputs.verdict == 'accepted'",
+          steps: [
+            { name: "fix", agent: "implement", task: "briefs/fix.md", hide: [".notes"] },
+            { name: "rereview", agent: "verifier", timeout: "10m" },
+          ],
+        },
+      },
+    ],
+  };
+  const form = specToForm("polish", spec);
+  assert.equal(form.steps[1].kind, "loop");
+  assert.equal(form.steps[1].loopMax, "3");
+  assert.equal(form.budgetCost, "5");
+  assert.deepEqual(formToSpec(form), spec);
+  assert.deepEqual(formProblems(form), []);
+  assert.equal(withKind(emptyStep("shell"), "loop").branches.length, 1);
+});
+
+test("a loop and a budget are checked before saving", () => {
+  const form = specToForm("polish", {
+    description: "Polish.",
+    steps: [{ name: "polish", loop: { max: 12, until: "", steps: [] } }],
+  });
+  form.budgetCost = "five";
+  form.budgetTokens = "1.5";
+  const problems = formProblems(form);
+  assert.ok(problems.includes("polish: a loop runs 1 to 10 times."), problems);
+  assert.ok(problems.some(problem => problem.startsWith("polish: say when the loop is done")), problems);
+  assert.ok(problems.includes("polish: a loop has 1 to 16 steps."), problems);
+  assert.ok(problems.includes(`Budget "five" is not an amount of dollars, such as 5 or 2.50.`), problems);
+  assert.ok(problems.includes(`Budget "1.5" is not a whole number of tokens.`), problems);
+});
+
+test("a Block step and a block's form survive the round trip", () => {
+  const spec = { description: "Uses a block.", steps: [{ name: "build", agent: "implement" }, { name: "check", if: "steps.build.outcome == 'success'", uses: "review" }] };
+  const form = specToForm("ship", spec);
+  assert.equal(form.steps[1].kind, "block");
+  assert.deepEqual(formToSpec(form), spec);
+  form.steps[1].uses = "";
+  assert.ok(formProblems(form).includes("check: pick a block."));
+
+  const block = { description: "Review twice.", steps: [{ name: "look", agent: "implement" }, { name: "fix", loop: { max: 2, until: "steps.look.outcome == 'success'", steps: [{ name: "again", run: "fix.sh" }] } }] };
+  const blockForm = blockToForm("review", block);
+  assert.deepEqual(formToBlock(blockForm), block);
+  assert.deepEqual(formProblems(blockForm, "block"), []);
+  blockForm.description = "";
+  blockForm.steps.push({ ...emptyStep("block"), name: "inner", uses: "other" });
+  assert.deepEqual(formProblems(blockForm, "block"), ["Add a description: one sentence on what the block's steps do.", "inner: a block cannot use another block."]);
+  assert.deepEqual(blockStepNames("check", { spec: block }), ["check-look", "check-fix"]);
 });

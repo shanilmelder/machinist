@@ -38,6 +38,10 @@ type storedFactory struct {
 
 type factoryKey struct{ kind, name string }
 
+func emptySource() factory.Source {
+	return factory.Source{Pipelines: map[string]factory.PipelineSpec{}, Agents: map[string]factory.AgentSpec{}, Files: map[string]string{}, Blocks: map[string]factory.BlockSpec{}}
+}
+
 func readStoredFactory(ctx context.Context, store *tickets.Store) (storedFactory, error) {
 	held, err := store.Factory(ctx)
 	if err != nil {
@@ -47,7 +51,7 @@ func readStoredFactory(ctx context.Context, store *tickets.Store) (storedFactory
 		revision:        held.Revision,
 		imported:        held.Imported,
 		defaultPipeline: held.DefaultPipeline,
-		source:          factory.Source{Pipelines: map[string]factory.PipelineSpec{}, Agents: map[string]factory.AgentSpec{}, Files: map[string]string{}},
+		source:          emptySource(),
 		items:           map[factoryKey]tickets.FactoryItem{},
 	}
 	for _, item := range held.Items {
@@ -67,6 +71,12 @@ func readStoredFactory(ctx context.Context, store *tickets.Store) (storedFactory
 			stored.source.Agents[item.Name] = spec
 		case tickets.FactoryFile:
 			stored.source.Files[item.Name] = item.Body
+		case tickets.FactoryBlock:
+			var spec factory.BlockSpec
+			if err := json.Unmarshal([]byte(item.Body), &spec); err != nil {
+				return storedFactory{}, fmt.Errorf("block %s: %w", item.Name, err)
+			}
+			stored.source.Blocks[item.Name] = spec
 		}
 	}
 	return stored, nil
@@ -141,7 +151,7 @@ func importFactory(ctx context.Context, store *tickets.Store, machinistConfig co
 			return fmt.Errorf("import automation %s: %w", automation.Name, err)
 		}
 	}
-	draft := newFactoryDraft(storedFactory{revision: revision, source: factory.Source{Pipelines: map[string]factory.PipelineSpec{}, Agents: map[string]factory.AgentSpec{}, Files: map[string]string{}}, items: map[factoryKey]tickets.FactoryItem{}}, importActor)
+	draft := newFactoryDraft(storedFactory{revision: revision, source: emptySource(), items: map[factoryKey]tickets.FactoryItem{}}, importActor)
 	for name, spec := range source.Pipelines {
 		if err := draft.putPipeline(name, spec); err != nil {
 			return err
@@ -154,6 +164,11 @@ func importFactory(ctx context.Context, store *tickets.Store, machinistConfig co
 	}
 	for path, body := range source.Files {
 		draft.putFile(path, body)
+	}
+	for name, spec := range source.Blocks {
+		if err := draft.putBlock(name, spec); err != nil {
+			return err
+		}
 	}
 	draft.setDefault(machinistConfig.Server.EffectiveDefaultPipeline())
 	write := draft.finish()
@@ -187,6 +202,7 @@ func newFactoryDraft(stored storedFactory, actor string) *factoryDraft {
 			Pipelines:   maps.Clone(stored.source.Pipelines),
 			Agents:      maps.Clone(stored.source.Agents),
 			Files:       maps.Clone(stored.source.Files),
+			Blocks:      maps.Clone(stored.source.Blocks),
 			Automations: stored.source.Automations,
 		},
 		defaultPipeline: stored.defaultPipeline,
@@ -226,6 +242,89 @@ func (d *factoryDraft) putAgent(name string, spec factory.AgentSpec) error {
 	}
 	d.source.Agents[name] = spec
 	d.put(factoryKey{tickets.FactoryAgent, name}, string(body))
+	return nil
+}
+
+func (d *factoryDraft) putBlock(name string, spec factory.BlockSpec) error {
+	body, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	if d.source.Blocks == nil {
+		d.source.Blocks = map[string]factory.BlockSpec{}
+	}
+	d.source.Blocks[name] = spec
+	d.put(factoryKey{tickets.FactoryBlock, name}, string(body))
+	return nil
+}
+
+func (d *factoryDraft) deleteBlock(name string) {
+	delete(d.source.Blocks, name)
+	d.remove(factoryKey{tickets.FactoryBlock, name})
+}
+
+// renameBlock renames a block, and the steps that use it.
+func (d *factoryDraft) renameBlock(old, renamed string) error {
+	spec := d.source.Blocks[old]
+	d.deleteBlock(old)
+	if err := d.putBlock(renamed, spec); err != nil {
+		return err
+	}
+	return d.changeSteps(func(step *factory.StepSpec) bool {
+		if step.Uses != old {
+			return false
+		}
+		step.Uses = renamed
+		return true
+	})
+}
+
+// changeSteps calls change on every step of every pipeline and block,
+// branches and loop steps too, and saves each one it changed.
+func (d *factoryDraft) changeSteps(change func(*factory.StepSpec) bool) error {
+	var walk func(steps []factory.StepSpec) ([]factory.StepSpec, bool)
+	walk = func(steps []factory.StepSpec) ([]factory.StepSpec, bool) {
+		copied := slices.Clone(steps)
+		changed := false
+		for i := range copied {
+			if change(&copied[i]) {
+				changed = true
+			}
+			if copied[i].Parallel != nil {
+				if branches, ok := walk(*copied[i].Parallel); ok {
+					copied[i].Parallel = &branches
+					changed = true
+				}
+			}
+			if copied[i].Loop != nil {
+				if inner, ok := walk(copied[i].Loop.Steps); ok {
+					loop := *copied[i].Loop
+					loop.Steps = inner
+					copied[i].Loop = &loop
+					changed = true
+				}
+			}
+		}
+		return copied, changed
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.source.Pipelines)) {
+		pipeline := d.source.Pipelines[name]
+		if steps, changed := walk(pipeline.Steps); changed {
+			pipeline.Steps = steps
+			if err := d.putPipeline(name, pipeline); err != nil {
+				return err
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(d.source.Blocks)) {
+		block := d.source.Blocks[name]
+		if steps, changed := walk(block.Steps); changed {
+			block.Steps = steps
+			if err := d.putBlock(name, block); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -294,7 +393,7 @@ func (d *factoryDraft) deletePipeline(name string) {
 	d.remove(factoryKey{tickets.FactoryPipeline, name})
 }
 
-// renameAgent renames an agent, and the steps that run it.
+// renameAgent renames an agent, and the steps that run it, wherever they are.
 func (d *factoryDraft) renameAgent(old, renamed string) error {
 	spec := d.source.Agents[old]
 	delete(d.source.Agents, old)
@@ -302,24 +401,13 @@ func (d *factoryDraft) renameAgent(old, renamed string) error {
 	if err := d.putAgent(renamed, spec); err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(d.source.Pipelines)) {
-		pipeline := d.source.Pipelines[name]
-		steps := slices.Clone(pipeline.Steps)
-		changed := false
-		for i := range steps {
-			if steps[i].Agent == old {
-				steps[i].Agent = renamed
-				changed = true
-			}
+	return d.changeSteps(func(step *factory.StepSpec) bool {
+		if step.Agent != old {
+			return false
 		}
-		if changed {
-			pipeline.Steps = steps
-			if err := d.putPipeline(name, pipeline); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		step.Agent = renamed
+		return true
+	})
 }
 
 func (d *factoryDraft) deleteAgent(name string) {
@@ -508,7 +596,44 @@ func pipelineUses(name string, source factory.Source, defaultPipeline string, au
 			uses = append(uses, "pipeline "+other+" starts it on merge")
 		}
 	}
+	for _, block := range slices.Sorted(maps.Keys(source.Blocks)) {
+		if slices.ContainsFunc(source.Blocks[block].Steps, func(step factory.StepSpec) bool { return step.Trigger != nil && step.Trigger.Pipeline == name }) {
+			uses = append(uses, "block "+block+" starts it")
+		}
+	}
 	return uses
+}
+
+// blockUses lists the pipelines that use a block, as pipeline → step.
+func blockUses(name string, source factory.Source) []string {
+	var uses []string
+	for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
+		for _, step := range source.Pipelines[pipeline].Steps {
+			if step.Uses == name {
+				uses = append(uses, pipeline+" → "+step.Name)
+			}
+		}
+	}
+	return uses
+}
+
+// everyStep lists each pipeline's and block's steps, branches and loop steps
+// included, with where each is: "pipeline → step", or "block X → step".
+func everyStep(source factory.Source, visit func(where string, step factory.StepSpec)) {
+	for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
+		for _, top := range source.Pipelines[pipeline].Steps {
+			for _, step := range top.Commands() {
+				visit(pipeline+" → "+step.Name, step)
+			}
+		}
+	}
+	for _, block := range slices.Sorted(maps.Keys(source.Blocks)) {
+		for _, top := range source.Blocks[block].Steps {
+			for _, step := range top.Commands() {
+				visit("block "+block+" → "+step.Name, step)
+			}
+		}
+	}
 }
 
 // configPipelineUses lists the sections of config.yaml that name a pipeline.
@@ -527,16 +652,14 @@ func configPipelineUses(name string, machinistConfig config.Config) []string {
 // that name it.
 func agentUses(name string, source factory.Source) (steps, mentions []string) {
 	command := agentCommand(name)
-	for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
-		for _, step := range source.Pipelines[pipeline].Steps {
-			if step.Agent == name {
-				steps = append(steps, pipeline+" → "+step.Name)
-			}
-			if command.MatchString(step.Run) {
-				mentions = append(mentions, pipeline+" → "+step.Name)
-			}
+	everyStep(source, func(where string, step factory.StepSpec) {
+		if step.Agent == name {
+			steps = append(steps, where)
 		}
-	}
+		if command.MatchString(step.Run) {
+			mentions = append(mentions, where)
+		}
+	})
 	for _, path := range slices.Sorted(maps.Keys(source.Files)) {
 		if command.MatchString(source.Files[path]) {
 			mentions = append(mentions, path)
@@ -558,13 +681,11 @@ func fileMention(path string) *regexp.Regexp {
 func fileUses(path string, source factory.Source) []string {
 	mention := fileMention(path)
 	var uses []string
-	for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
-		for _, step := range source.Pipelines[pipeline].Steps {
-			if mention.MatchString(step.Run) {
-				uses = append(uses, pipeline+" → "+step.Name)
-			}
+	everyStep(source, func(where string, step factory.StepSpec) {
+		if mention.MatchString(step.Run) {
+			uses = append(uses, where)
 		}
-	}
+	})
 	for _, other := range slices.Sorted(maps.Keys(source.Files)) {
 		if other != path && mention.MatchString(source.Files[other]) {
 			uses = append(uses, other)

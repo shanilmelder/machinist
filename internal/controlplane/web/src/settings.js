@@ -152,9 +152,12 @@ export function githubLine(settings) {
   return `${how} ${count} ${count === 1 ? "repository needs" : "repositories need"} a look.`;
 }
 
-// stepKind classifies a pipeline step as a gate, a downstream trigger, a direct
-// agent step, a shell script that invokes agents, or a pure shell step.
+// stepKind classifies a pipeline step as a group of parallel branches, a
+// gate, a downstream trigger, a direct agent step, a shell script that invokes
+// agents, or a pure shell step.
 export function stepKind(step) {
+  if (step?.loop) return "loop";
+  if (step?.parallel?.length) return "group";
   if (step?.gate) return "gate";
   if (step?.trigger) return "trigger";
   const agents = step?.agents || [];
@@ -169,6 +172,8 @@ export function stepKind(step) {
 
 export function stepKindLabel(step) {
   const kind = stepKind(step);
+  if (kind === "group") return `Parallel · ${step.parallel.length} branches`;
+  if (kind === "loop") return `Loop · up to ${step.loop.max} ${step.loop.max === 1 ? "time" : "times"}`;
   if (kind === "gate") return "Gate";
   if (kind === "trigger") return "Trigger";
   if (kind === "agent") return "Agent";
@@ -187,6 +192,8 @@ export function stepShellPreview(step) {
 // non-agent steps (gate message, trigger target pipeline, or shell command).
 export function stepNodePreview(step) {
   const kind = stepKind(step);
+  if (kind === "group") return step.parallel.map(branch => branch.name).join(" · ");
+  if (kind === "loop") return step.loop.steps.map(inner => inner.name).join(" → ");
   if (kind === "gate") return (step?.gate?.message || "").trim().split("\n")[0]?.trim() || "";
   if (kind === "trigger") {
     const target = step?.trigger?.pipeline || step?.trigger?.preset;
@@ -194,6 +201,15 @@ export function stepNodePreview(step) {
   }
   if (kind === "shell") return stepShellPreview(step);
   return "";
+}
+
+// budgetText says what a pipeline's runs may spend, as "$5.00 · 2M tokens".
+export function budgetText(budget) {
+  if (!budget) return "";
+  const parts = [];
+  if (budget.cost > 0) parts.push(`$${budget.cost.toFixed(2)}`);
+  if (budget.tokens > 0) parts.push(`${budget.tokens >= 1e6 ? `${+(budget.tokens / 1e6).toFixed(1)}M` : budget.tokens >= 1e3 ? `${+(budget.tokens / 1e3).toFixed(1)}k` : budget.tokens} tokens`);
+  return parts.join(" · ");
 }
 
 // sortedEntries returns [key, value] pairs of an object in alphabetical key order.

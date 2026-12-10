@@ -22,7 +22,24 @@ type PipelineSpec struct {
 	RunsOn      *[]string            `json:"runs_on,omitempty" yaml:"runs_on,omitempty"`
 	Inputs      map[string]InputSpec `json:"inputs,omitempty" yaml:"inputs,omitempty"`
 	OnMerge     *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
-	Steps       []StepSpec           `json:"steps,omitempty" yaml:"steps,omitempty"`
+	// Budget is what one run may spend on agents.
+	Budget *BudgetSpec `json:"budget,omitempty" yaml:"budget,omitempty"`
+	Steps  []StepSpec  `json:"steps,omitempty" yaml:"steps,omitempty"`
+}
+
+// BudgetSpec is what one run may spend: tokens, dollars, or both. A pipeline
+// that extends another changes only the fields it sets.
+type BudgetSpec struct {
+	Tokens *int64   `json:"tokens,omitempty" yaml:"tokens,omitempty"`
+	Cost   *float64 `json:"cost,omitempty" yaml:"cost,omitempty"`
+}
+
+// LoopSpec is a loop: steps that run in turn until Until holds, at most Max
+// times.
+type LoopSpec struct {
+	Max   int        `json:"max" yaml:"max"`
+	Until string     `json:"until" yaml:"until"`
+	Steps []StepSpec `json:"steps" yaml:"steps"`
 }
 
 // InputSpec is one named input a pipeline takes. With no default, it is
@@ -60,6 +77,35 @@ type StepSpec struct {
 	IdleTimeout string      `json:"idle_timeout,omitempty" yaml:"idle_timeout,omitempty"`
 	Harness     string      `json:"harness,omitempty" yaml:"harness,omitempty"`
 	Model       string      `json:"model,omitempty" yaml:"model,omitempty"`
+	// If is the condition the step runs on. Set but empty, it clears the
+	// base step's condition.
+	If *string `json:"if,omitempty" yaml:"if,omitempty"`
+	// ContinueOnError lets the run go on after an agent or run step fails.
+	ContinueOnError *bool `json:"continue_on_error,omitempty" yaml:"continue_on_error,omitempty"`
+	// Task is the file in $MACHINIST_DIR an agent step works on instead of
+	// the job's prompt. Set but empty, it clears the base step's.
+	Task *string `json:"task,omitempty" yaml:"task,omitempty"`
+	// Hide lists workspace paths taken out of the working tree while the
+	// step runs. Set but empty, it clears the base step's.
+	Hide *[]string `json:"hide,omitempty" yaml:"hide,omitempty"`
+	// Parallel makes the step a group whose branches run side by side.
+	Parallel *[]StepSpec `json:"parallel,omitempty" yaml:"parallel,omitempty"`
+	// Loop makes the step a loop.
+	Loop *LoopSpec `json:"loop,omitempty" yaml:"loop,omitempty"`
+	// Uses puts a block's steps in the pipeline in this step's place.
+	Uses string `json:"uses,omitempty" yaml:"uses,omitempty"`
+}
+
+// Commands lists the step and, for a group or a loop, the steps it holds.
+func (s StepSpec) Commands() []StepSpec {
+	all := []StepSpec{s}
+	if s.Parallel != nil {
+		all = append(all, *s.Parallel...)
+	}
+	if s.Loop != nil {
+		all = append(all, s.Loop.Steps...)
+	}
+	return all
 }
 
 // GateSpec stops the job until a person approves it. Its fields are pointers

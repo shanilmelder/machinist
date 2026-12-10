@@ -32,6 +32,14 @@ async function mount(context, role) {
   dom.window.confirm = () => true;
 
   const state = {
+    dryRuns: [],
+    blocks: {
+      review: { version: 2, used_by: ["ship → check"], spec: { description: "Review the change.", steps: [{ name: "look", agent: "implement" }, { name: "judge", run: "judge.sh" }] } },
+    },
+    recipes: [
+      { name: "spec-and-build", description: "Draft a spec and wait for approval.", spec: { description: "Draft a spec and wait for approval.", extends: "default", steps: [{ name: "spec", agent: "spec", before: "implement" }] }, agents: { spec: { harness: "claude", prompt: "Write a spec." } }, adds: ["spec"], needs: [] },
+      { name: "ship-and-deploy", description: "Deploy once merged.", spec: { description: "Deploy once merged.", extends: "default", on_merge: [{ pipeline: "staged-deploy" }] }, adds: [], needs: ["pipeline staged-deploy"] },
+    ],
     default: "default",
     pipelines: {
       default: { version: 1, spec: { description: "Implement and open a pull request.", steps: [{ name: "checkout", run: "checkout.sh" }, { name: "implement", agent: "implement" }] } },
@@ -56,6 +64,28 @@ async function mount(context, role) {
   globalThis.fetch = async (url, options = {}) => {
     const method = options.method || "GET";
     const body = options.body ? JSON.parse(options.body) : undefined;
+    // A preview's dry runs change nothing, so they are kept apart.
+    if (url === "/api/v1/pipelines/dry-run") {
+      state.dryRuns.push(body);
+      const steps = body.spec.steps.map(step => ({ name: step.name, kind: step.gate ? "gate" : "step", result: body.scenario[step.name]?.outcome === "failure" ? "fails" : "runs" }));
+      const failed = steps.find(step => step.result === "fails");
+      return reply(200, {
+        steps,
+        end: failed ? "failed" : "succeeded",
+        at: failed?.name || "",
+        pipeline: body.spec.steps.map(step => ({ ...step, agents: step.agent ? [{ name: step.agent }] : [] })),
+        inputs: {},
+        needs: { harnesses: ["claude"], labels: [], features: [], online: 1, missing_harnesses: [], missing_labels: [] },
+      });
+    }
+    if (url.endsWith("/versions") && method === "GET") {
+      const name = decodeURIComponent(url.split("/")[4]);
+      const current = state.pipelines[name].version;
+      return reply(200, { versions: Array.from({ length: current }, (_, index) => ({ version: current - index, updated_by: "alice", updated_at: "2026-12-10T10:00:00Z" })) });
+    }
+    if (/\/versions\/\d+$/.test(url)) {
+      return reply(200, { version: 1, updated_by: "alice", spec: { description: "The first ship.", steps: [{ name: "build", agent: "implement" }] } });
+    }
     if (method !== "GET") requests.push({ method, url, body });
     if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: [], token_signin_enabled: true });
     if (url === "/api/v1/me") return reply(200, { auth_method: "token", role, version: "v1.0.0", token_name: "alice" });
@@ -98,6 +128,19 @@ async function mount(context, role) {
       return reply(201, { name: body.name });
     }
     if (url === "/api/v1/factory-files" && method === "GET") return reply(200, { files: state.files });
+    if (url === "/api/v1/recipes") return reply(200, { recipes: state.recipes });
+    if (url === "/api/v1/blocks" && method === "GET") return reply(200, { blocks: Object.entries(state.blocks).map(([name, stored]) => ({ name, ...stored })) });
+    if (url === "/api/v1/blocks" && method === "POST") {
+      state.blocks[body.name] = { spec: body.spec, version: 1, used_by: [] };
+      return reply(201, { name: body.name });
+    }
+    if (url.startsWith("/api/v1/blocks/") && method === "PUT") {
+      const name = decodeURIComponent(url.slice("/api/v1/blocks/".length));
+      const stored = state.blocks[name];
+      delete state.blocks[name];
+      state.blocks[body.name] = { ...stored, spec: body.spec, version: stored.version + 1 };
+      return reply(200, { name: body.name });
+    }
     return reply(404, { error: `no route ${method} ${url}` });
   };
 
@@ -259,4 +302,84 @@ test("a member reads pipelines but cannot open the editor", { timeout: 30000 }, 
   assert.equal(document.querySelector('[aria-labelledby="files-title"]'), null);
   assert.equal(button("New agent"), null);
   assert.equal(requests.length, 0);
+});
+
+test("the editor previews a dry run, and restores an older version", { timeout: 30000 }, async context => {
+  const { state } = await mount(context, "admin");
+  await go("#/settings/pipelines/edit/ship");
+  await eventually(() => assert.equal(heading(), "Edit ship"));
+
+  // The preview draws the pipeline and how a job would end.
+  await eventually(() => assert.equal(document.querySelectorAll(".preview-node").length, 4));
+  assert.equal(document.querySelector(".preview-end").textContent, "The job succeeds.");
+  assert.match(document.querySelector(".preview-needs").textContent, /A runner online now can take it/);
+
+  // Picking a step and saying it fails asks again with that scenario.
+  await click(button("build: Runs"));
+  await click(button("Fails", document.querySelector(".preview-inspector")));
+  await eventually(() => assert.equal(document.querySelector(".preview-end").textContent, "The job fails at build."));
+  assert.deepEqual(state.dryRuns.at(-1).scenario, { build: { outcome: "failure" } });
+  assert.equal(state.dryRuns.at(-1).name, "ship");
+
+  // History lists each version; restoring one puts it in the form unsaved.
+  await eventually(() => assert.equal(document.querySelectorAll(".history-row").length, 3));
+  assert.ok(document.querySelector(".history-row .pill").textContent.includes("Current"));
+  await click(button("Restore version 1"));
+  await eventually(() => assert.deepEqual(stepNames(), ["build"]));
+  assert.match(document.querySelector(".editor-foot").textContent, /Unsaved changes/);
+  assert.equal(document.querySelector("#pipeline-name").value, "ship");
+});
+
+test("a new pipeline starts from a recipe, which adds the agents it comes with", { timeout: 30000 }, async context => {
+  const { state, requests } = await mount(context, "admin");
+  await go("#/settings/pipelines/new");
+  await eventually(() => assert.equal(document.querySelectorAll(".recipe-card").length, 2));
+  assert.match(document.querySelectorAll(".recipe-card")[0].textContent, /Adds the spec agent/);
+  assert.match(document.querySelectorAll(".recipe-card")[1].textContent, /Needs pipeline staged-deploy/);
+
+  await click(document.querySelectorAll(".recipe-card")[0]);
+  await eventually(() => assert.equal(document.querySelector("#pipeline-name").value, "spec-and-build"));
+  assert.deepEqual(requests.find(request => request.url === "/api/v1/agents"), { method: "POST", url: "/api/v1/agents", body: { name: "spec", harness: "claude", prompt: "Write a spec." } });
+  assert.equal(document.querySelector("#pipeline-extends").value, "default");
+  assert.deepEqual(stepNames(), ["spec"]);
+  assert.equal(document.querySelectorAll(".recipe-card")[0].getAttribute("aria-pressed"), "true");
+  assert.doesNotMatch(document.querySelectorAll(".recipe-card")[0].textContent, /Adds the spec agent/);
+
+  await click(button("Create pipeline"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  assert.deepEqual(state.pipelines["spec-and-build"].spec.steps, [{ name: "spec", before: "implement", agent: "spec" }]);
+});
+
+test("blocks are listed, made and used from a pipeline's Block step", { timeout: 30000 }, async context => {
+  const { state } = await mount(context, "admin");
+  await go("#/settings/pipelines");
+  await eventually(() => assert.ok(button("Edit block review")));
+  assert.match(document.querySelector('[aria-label="Blocks"]').textContent, /look → judge/);
+  assert.match(document.querySelector('[aria-label="Blocks"]').textContent, /Used by ship → check/);
+
+  // A new block is a description and steps; it cannot use another block.
+  await go("#/settings/pipelines/blocks/new");
+  await eventually(() => assert.equal(heading(), "New block"));
+  assert.equal(button("Use a block"), null);
+  await setValue(document.querySelector("#block-name"), "lint");
+  await setValue(document.querySelector("#block-description"), "Run the linters.");
+  const items = () => [...document.querySelectorAll(".step-editor")];
+  await click(button("Shell", items()[0]));
+  await setValue(items()[0].querySelector(".step-editor-name"), "lint");
+  await setValue(items()[0].querySelector('textarea[id$="-run"]'), "make lint");
+  await click(button("Create block"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  assert.deepEqual(state.blocks.lint.spec, { description: "Run the linters.", steps: [{ name: "lint", run: "make lint" }] });
+
+  // A pipeline's Block step picks a block and says what its steps are called.
+  await go("#/settings/pipelines/edit/ship");
+  await eventually(() => assert.equal(heading(), "Edit ship"));
+  await click(button("Use a block"));
+  const added = items().at(-1);
+  await setValue(added.querySelector(".step-editor-name"), "check");
+  await setValue(added.querySelector('select[id$="-uses"]'), "review");
+  assert.match(added.textContent, /check-look, check-judge/);
+  await click(button("Save pipeline"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  assert.deepEqual(state.pipelines.ship.spec.steps.at(-1), { name: "check", uses: "review" });
 });

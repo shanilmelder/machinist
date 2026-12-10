@@ -408,3 +408,31 @@ func saveFolder(t *testing.T, server *Server, directory string) error {
 		return replaceWithSource(draft, source)
 	})
 }
+
+func TestAPipelinesVersionsCanBeListedAndRead(t *testing.T) {
+	f := newFactoryFixture(t)
+	spec := factory.PipelineSpec{Description: "First.", Steps: []factory.StepSpec{{Name: "build", Run: "true"}}}
+	f.mustCall(t, http.MethodPost, "/api/v1/pipelines", map[string]any{"name": "kept", "spec": spec}, http.StatusCreated)
+	spec.Description = "Second."
+	f.mustCall(t, http.MethodPut, "/api/v1/pipelines/kept", map[string]any{"spec": spec, "version": 1}, http.StatusOK)
+
+	var listed struct {
+		Versions []pipelineVersionView `json:"versions"`
+	}
+	if err := json.Unmarshal(f.mustCall(t, http.MethodGet, "/api/v1/pipelines/kept/versions", nil, http.StatusOK), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed.Versions) != 2 || listed.Versions[0].Version != 2 || listed.Versions[0].Spec != nil || listed.Versions[0].UpdatedAt == nil {
+		t.Fatalf("versions = %+v", listed.Versions)
+	}
+	var first pipelineVersionView
+	if err := json.Unmarshal(f.mustCall(t, http.MethodGet, "/api/v1/pipelines/kept/versions/1", nil, http.StatusOK), &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Spec == nil || first.Spec.Description != "First." {
+		t.Fatalf("version 1 = %+v", first)
+	}
+	f.mustCall(t, http.MethodGet, "/api/v1/pipelines/kept/versions/7", nil, http.StatusNotFound)
+	f.mustCall(t, http.MethodGet, "/api/v1/pipelines/kept/versions/x", nil, http.StatusBadRequest)
+	f.mustCall(t, http.MethodGet, "/api/v1/pipelines/nope/versions", nil, http.StatusNotFound)
+}

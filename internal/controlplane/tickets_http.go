@@ -1202,6 +1202,7 @@ type presetView struct {
 	TimeoutMillis int64                    `json:"timeout_millis,omitempty"`
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
+	Budget        *runner.Budget           `json:"budget,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 	// Definition is the pipeline as it is edited, when it is in the database.
 	Definition *pipelineDefinition `json:"definition,omitempty"`
@@ -1217,19 +1218,49 @@ type presetStepView struct {
 	Scripts           []factory.StepScript `json:"scripts,omitempty"`
 	TimeoutMillis     int64                `json:"timeout_millis,omitempty"`
 	IdleTimeoutMillis int64                `json:"idle_timeout_millis,omitempty"`
+	If                string               `json:"if,omitempty"`
+	ContinueOnError   bool                 `json:"continue_on_error,omitempty"`
+	Task              string               `json:"task,omitempty"`
+	Hide              []string             `json:"hide,omitempty"`
 	Agents            []protocol.Agent     `json:"agents"`
+	// Parallel is a group's branches.
+	Parallel []presetStepView `json:"parallel,omitempty"`
+	// Loop is a loop's limit, condition and steps.
+	Loop *loopView `json:"loop,omitempty"`
+}
+
+type loopView struct {
+	Max   int              `json:"max"`
+	Until string           `json:"until"`
+	Steps []presetStepView `json:"steps"`
 }
 
 // stepView is one step and the agents it runs, with their harness and model.
+// A group's branches follow it, each naming the group.
 type stepView struct {
-	Name   string           `json:"name"`
+	Name  string `json:"name"`
+	Group string `json:"group,omitempty"`
+	// Kind is set on a step that holds others: protocol.StageKindGroup or
+	// protocol.StageKindLoop.
+	Kind   string           `json:"kind,omitempty"`
 	Agents []protocol.Agent `json:"agents"`
 }
 
 func stepViews(loaded *factory.Factory, preset factory.Preset) []stepView {
 	steps := make([]stepView, 0, len(preset.Steps))
 	for _, step := range preset.Steps {
-		steps = append(steps, stepView{Name: step.Name, Agents: loaded.StepAgents(preset.EffectiveStep(step))})
+		effective := preset.EffectiveStep(step)
+		view := stepView{Name: step.Name, Agents: loaded.StepAgents(effective)}
+		switch {
+		case effective.Loop != nil:
+			view.Kind = protocol.StageKindLoop
+		case len(effective.Parallel) > 0:
+			view.Kind = protocol.StageKindGroup
+		}
+		steps = append(steps, view)
+		for _, branch := range effective.Body() {
+			steps = append(steps, stepView{Name: branch.Name, Group: step.Name, Agents: loaded.StepAgents(branch)})
+		}
 	}
 	return steps
 }
@@ -1237,27 +1268,45 @@ func stepViews(loaded *factory.Factory, preset factory.Preset) []stepView {
 func presetStepViews(loaded *factory.Factory, preset factory.Preset) []presetStepView {
 	steps := make([]presetStepView, 0, len(preset.Steps))
 	for _, step := range preset.Steps {
-		effective := preset.EffectiveStep(step)
-		var trigger *triggerView
-		if effective.Trigger != nil {
-			trigger = &triggerView{
-				Pipeline: effective.Trigger.Preset,
-				Preset:   effective.Trigger.Preset,
-				Vars:     maps.Clone(effective.Trigger.Vars),
-			}
-		}
-		steps = append(steps, presetStepView{
-			Name:              step.Name,
-			Run:               strings.TrimRight(step.Run, "\n"),
-			Gate:              effective.Gate,
-			Trigger:           trigger,
-			Scripts:           loaded.StepScripts(effective),
-			TimeoutMillis:     step.TimeoutMillis,
-			IdleTimeoutMillis: step.IdleTimeoutMillis,
-			Agents:            loaded.StepAgents(effective),
-		})
+		steps = append(steps, presetStepViewOf(loaded, preset.EffectiveStep(step)))
 	}
 	return steps
+}
+
+// presetStepViewOf is one step, already effective, and a group's branches.
+func presetStepViewOf(loaded *factory.Factory, step runner.Step) presetStepView {
+	var trigger *triggerView
+	if step.Trigger != nil {
+		trigger = &triggerView{
+			Pipeline: step.Trigger.Preset,
+			Preset:   step.Trigger.Preset,
+			Vars:     maps.Clone(step.Trigger.Vars),
+		}
+	}
+	view := presetStepView{
+		Name:              step.Name,
+		Run:               strings.TrimRight(step.Run, "\n"),
+		Gate:              step.Gate,
+		Trigger:           trigger,
+		Scripts:           loaded.StepScripts(step),
+		TimeoutMillis:     step.TimeoutMillis,
+		IdleTimeoutMillis: step.IdleTimeoutMillis,
+		If:                step.If,
+		ContinueOnError:   step.ContinueOnError,
+		Task:              step.Task,
+		Hide:              slices.Clone(step.Hide),
+		Agents:            loaded.StepAgents(step),
+	}
+	for _, branch := range step.Parallel {
+		view.Parallel = append(view.Parallel, presetStepViewOf(loaded, branch))
+	}
+	if step.Loop != nil {
+		view.Loop = &loopView{Max: step.Loop.Max, Until: step.Loop.Until, Steps: []presetStepView{}}
+		for _, inner := range step.Loop.Steps {
+			view.Loop.Steps = append(view.Loop.Steps, presetStepViewOf(loaded, inner))
+		}
+	}
+	return view
 }
 
 func presetViews(loaded *factory.Factory) []presetView {
@@ -1296,6 +1345,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			TimeoutMillis: preset.Timeout.Milliseconds(),
 			Inputs:        inputs,
 			OnMerge:       onMerge,
+			Budget:        preset.Budget,
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

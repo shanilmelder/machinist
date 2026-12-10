@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, CirclePause, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
+import { Blocks, Check, ChevronRight, CircleAlert, CirclePause, Columns3, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plus, RefreshCw, Repeat, ShieldCheck, ShieldOff, Star, Terminal, Trash2, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -11,11 +11,12 @@ import { agentSummary, harnessLabel } from "./agents.js";
 import { relativeTime } from "./display.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineInputs } from "./new-job.js";
-import { agentFrontMatter, agentOverridden, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, stepKind, stepKindLabel, stepNodePreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 import { AgentDialog, ConfirmDialog, FileDialog } from "./factory-dialogs.jsx";
 import { PipelineEditor } from "./pipeline-editor-page.jsx";
-import { copyName, fileKind, newPipelineHref, pipelineEditHref } from "./pipeline-editor.js";
+import { BlockEditor } from "./block-editor-page.jsx";
+import { copyName, fileKind, newPipelineHref, pipelineEditHref, blockEditHref, newBlockHref } from "./pipeline-editor.js";
 
 // resourceCache keeps the last loaded response per API key so switching
 // Settings tabs renders immediately while revalidating in the background.
@@ -624,6 +625,7 @@ function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
           {pipeline.model && <span className="agent-badge-model">{pipeline.model}</span>}
         </span>}
         {timeout && <span className="pill">{timeout}</span>}
+        {pipeline.budget && <span className="pill" title="What one run may spend on agents">Budget {budgetText(pipeline.budget)}</span>}
         {runsOn.length > 0 && <span className="preset-runs-on" aria-label={`Runs on ${runsOn.join(", ")}`}>
           <span className="ticket-meta">Runs on</span>
           {runsOn.map(label => <span key={label} className="runner-label">{label}</span>)}
@@ -649,11 +651,14 @@ function PipelineCard({ pipeline, isDefault, agentsByName, actions = null }) {
               {kind === "shell" && <Terminal className="size-3 inline-icon" aria-hidden="true" />}
               {kind === "gate" && <CirclePause className="size-3 inline-icon" aria-hidden="true" />}
               {kind === "trigger" && <Zap className="size-3 inline-icon" aria-hidden="true" />}
+              {kind === "group" && <Columns3 className="size-3 inline-icon" aria-hidden="true" />}
+              {kind === "loop" && <Repeat className="size-3 inline-icon" aria-hidden="true" />}
               {kindText}
               {stepTimeout ? ` · ${stepTimeout}` : ""}
+              {step.if ? " · conditional" : ""}
               {overridden ? " · overridden" : ""}
             </span>
-            {step.agents?.length > 0
+            {step.agents?.length > 0 && kind !== "group" && kind !== "loop"
               ? <AgentBadges agents={step.agents} step={step.name} compact className="pipeline-agents" />
               : preview && <span className="pipeline-shell-cmd" title={preview}>{preview}</span>}
           </button>
@@ -722,9 +727,44 @@ function StepInspector({ step, index, agentsByName, onClose }) {
         </span>
         {timeout && <span className="ticket-meta">Timeout {timeout}</span>}
         {idleTimeout && <span className="ticket-meta">Idle timeout {idleTimeout}</span>}
+        {step.continue_on_error && <span className="pill">Keeps going if it fails</span>}
       </div>
       <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close step details"><X className="size-3.5" aria-hidden="true" />Close</Button>
     </div>
+    {step.if && <div className="inspector-block">
+      <h3 className="label">Runs only if</h3>
+      <pre className="inspector-code">{step.if}</pre>
+    </div>}
+    {kind === "loop" && <div className="inspector-block">
+      <h3 className="label">Runs in turn until</h3>
+      <pre className="inspector-code">{step.loop.until}</pre>
+      <p className="field-hint">At most {step.loop.max} {step.loop.max === 1 ? "time" : "times"}. Each step gets <code>MACHINIST_ITERATION</code>, from 1.{step.continue_on_error ? " Running out lets the job go on." : " Running out fails the job."}</p>
+    </div>}
+    {(kind === "group" || kind === "loop") && <div className="inspector-block">
+      <h3 className="label">{kind === "loop" ? "Each time round" : "Runs side by side"}</h3>
+      <ul className="inspector-branches">{(kind === "loop" ? step.loop.steps : step.parallel).map(branch => {
+        const branchPreview = stepNodePreview(branch);
+        return <li key={branch.name}>
+          <span className="step-name">{branch.name}</span>
+          <span className="ticket-meta">{stepKindLabel(branch)}</span>
+          {branch.agents?.length > 0
+            ? <AgentBadges agents={branch.agents} step={branch.name} compact />
+            : branchPreview && <code className="inspector-branch-cmd" title={branchPreview}>{branchPreview}</code>}
+          {branch.if && <span className="ticket-meta">only if <code>{branch.if}</code></span>}
+          {branch.task && <span className="ticket-meta">task <code>{branch.task}</code></span>}
+          {branch.continue_on_error && <span className="pill">Keeps going if it fails</span>}
+        </li>;
+      })}</ul>
+      {kind === "group" && <p className="field-hint">A branch that fails stops the others, unless it keeps going. Each branch has its own outputs, and later steps can read them.</p>}
+    </div>}
+    {step.task && <div className="inspector-block">
+      <h3 className="label">Task file</h3>
+      <pre className="inspector-code">$MACHINIST_DIR/{step.task}</pre>
+    </div>}
+    {step.hide?.length > 0 && <div className="inspector-block">
+      <h3 className="label">Hidden while it runs</h3>
+      <pre className="inspector-code">{step.hide.join("\n")}</pre>
+    </div>}
     {step.gate && <>
       {step.gate.message && <div className="inspector-block">
         <h3 className="label">Gate message</h3>
@@ -876,9 +916,9 @@ function AgentGroupRow({ group, fileAgentsByName, agentActions = null }) {
 // PipelinesPage shows the pipelines, agents, scripts and prompts jobs run.
 // Admins make, change and delete them here; everyone else reads them.
 export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
-  const paths = isAdmin ? ["/api/v1/pipelines", "/api/v1/agents", "/api/v1/factory-files"] : ["/api/v1/pipelines", "/api/v1/agents"];
+  const paths = isAdmin ? ["/api/v1/pipelines", "/api/v1/agents", "/api/v1/factory-files", "/api/v1/blocks"] : ["/api/v1/pipelines", "/api/v1/agents"];
   const { data, error, refreshing, retrying, retry, reload } = useResource(paths, onSignedOut);
-  const [pipelinesRes, agents, filesRes] = data || [];
+  const [pipelinesRes, agents, filesRes, blocksRes] = data || [];
   const [showPipelineSpecific, setShowPipelineSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
   const [dialog, setDialog] = useState(null);
@@ -892,10 +932,12 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
     wasEditing.current = editing;
   }, [editing, reload]);
 
+  if (editing && item.kind === "block") return <BlockEditor key={item.isNew ? "new-block" : `block:${item.name}`} item={item} onSignedOut={onSignedOut} />;
   if (editing) return <PipelineEditor key={item.isNew ? "new" : `edit:${item.name}`} item={item} onSignedOut={onSignedOut} />;
 
   const pipelineList = pipelinesRes?.pipelines || pipelinesRes?.presets || [];
   const files = filesRes?.files || [];
+  const blocks = blocksRes?.blocks || [];
   const agentsByName = new Map((agents?.agents || []).map(agent => [agent.name, agent]));
   const grouped = groupAgents(agents?.agents || []);
   const pipelineSpecificCount = grouped.pipelineGroups.reduce((sum, entry) => sum + entry.groups.length, 0);
@@ -1013,6 +1055,31 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
           </>
           : <p className="empty">No agents yet.{isAdmin ? " Make one, then pick it in a pipeline's agent step." : ""}</p>}
       </section>
+      {isAdmin && <section className="settings-section" aria-labelledby="blocks-title">
+        <div className="section-head">
+          <div>
+            <h2 id="blocks-title" className="chart-title">Blocks</h2>
+            <p className="ticket-meta">Steps to use in many pipelines, with a Block step. Change a block once, and every pipeline that uses it changes.</p>
+          </div>
+          <Button asChild variant="outline" size="sm"><a href={newBlockHref}><Plus className="size-3.5" aria-hidden="true" />New block</a></Button>
+        </div>
+        {blocks.length
+          ? <ul className="list" aria-label="Blocks">{blocks.map(block => {
+            const usedBy = block.used_by || [];
+            return <li key={block.name} className="factory-file-row">
+              <Blocks className="size-4 factory-file-icon" aria-hidden="true" />
+              <span className="factory-file-main">
+                <span><code>{block.name}</code> <span className="ticket-meta">{block.spec.steps.map(step => step.name).join(" → ")}</span></span>
+                <span className="ticket-meta">{block.spec.description} {usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}.` : "Not used by any pipeline."}</span>
+              </span>
+              <span className="inline-actions">
+                <Button asChild variant="outline" size="sm"><a href={blockEditHref(block.name)} aria-label={`Edit block ${block.name}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</a></Button>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-block", target: block })} aria-label={`Delete block ${block.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
+              </span>
+            </li>;
+          })}</ul>
+          : <p className="empty">No blocks yet. Make one when several pipelines share the same steps, such as a review and fix loop.</p>}
+      </section>}
       {isAdmin && <section className="settings-section" aria-labelledby="files-title">
         <div className="section-head">
           <div>
@@ -1054,6 +1121,11 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
       {(dialog.target.uses?.length || dialog.target.mentions?.length)
         ? <p className="page-warning">Steps still run it: {[...(dialog.target.uses || []).map(use => `${use.pipeline || use.preset} → ${use.step}`), ...(dialog.target.mentions || [])].join(", ")}. Change those first; deleting it now will be refused.</p>
         : <p>No step runs it, so nothing else changes.</p>}
+    </ConfirmDialog>}
+    {dialog?.type === "delete-block" && <ConfirmDialog id="delete-block-title" title={`Delete block ${dialog.target.name}?`} confirmLabel="Delete block" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/blocks/${encodeURIComponent(dialog.target.name)}`, { method: "DELETE" }); reload(); }}>
+      {dialog.target.used_by?.length
+        ? <p className="page-warning">Pipelines still use it: {dialog.target.used_by.join(", ")}. Change those first; deleting it now will be refused.</p>
+        : <p>No pipeline uses it, so nothing else changes.</p>}
     </ConfirmDialog>}
     {dialog?.type === "delete-file" && <ConfirmDialog id="delete-file-title" title={`Delete ${dialog.target.path}?`} confirmLabel="Delete" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/factory-files/${dialog.target.path.split("/").map(encodeURIComponent).join("/")}`, { method: "DELETE" }); reload(); }}>
       {dialog.target.used_by?.length

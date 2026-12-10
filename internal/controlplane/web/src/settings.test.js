@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentFrontMatter, agentOverridden, checkLink, dayLabel, durationShort, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
+import { agentFrontMatter, budgetText, agentOverridden, checkLink, dayLabel, durationShort, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, stepKind, stepKindLabel, stepNodePreview, stepShellPreview, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
   assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "repositories", "github", "linear", "tokens", "team", "pipelines", "account"]);
@@ -153,4 +153,21 @@ test("groupAgents separates reusable roles, collapses identical prompts, groups 
   assert.equal(disjoint.hasShared, false);
   assert.deepEqual(disjoint.primary, []);
   assert.deepEqual(disjoint.pipelineGroups.map(entry => entry.pipeline), ["coding", "spec"]);
+});
+
+test("a group is its own kind of step, previewed by its branches", () => {
+  const group = { name: "review", parallel: [{ name: "blind", agents: [{ name: "reviewer" }] }, { name: "lint", run: "make lint" }], agents: [{ name: "reviewer" }] };
+  assert.equal(stepKind(group), "group");
+  assert.equal(stepKindLabel(group), "Parallel · 2 branches");
+  assert.equal(stepNodePreview(group), "blind · lint");
+});
+
+test("a loop is its own kind of step, and a budget reads briefly", () => {
+  const loop = { name: "polish", loop: { max: 3, until: "x", steps: [{ name: "fix" }, { name: "rereview" }] } };
+  assert.equal(stepKind(loop), "loop");
+  assert.equal(stepKindLabel(loop), "Loop · up to 3 times");
+  assert.equal(stepNodePreview(loop), "fix → rereview");
+  assert.equal(budgetText({ cost: 5, tokens: 2000000 }), "$5.00 · 2M tokens");
+  assert.equal(budgetText({ tokens: 1500 }), "1.5k tokens");
+  assert.equal(budgetText(null), "");
 });

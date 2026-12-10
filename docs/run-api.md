@@ -136,11 +136,19 @@ users and scoped tokens get `403`. Request bodies are JSON.
 | `POST /api/v1/pipelines` | Creates a pipeline from `{"name", "spec"}`. Returns `201` and `{"name"}` |
 | `PUT /api/v1/pipelines/{name}` | Saves a pipeline from `{"name", "version", "spec"}`. A different `name` renames it. Returns `200` and `{"name"}` |
 | `DELETE /api/v1/pipelines/{name}` | Deletes a pipeline. Returns `204` |
+| `GET /api/v1/pipelines/{name}/versions` | Lists the pipeline's kept versions, newest first: `{"versions": [{version, updated_by, updated_at}]}` |
+| `GET /api/v1/pipelines/{name}/versions/{version}` | Reads one kept version: `{version, updated_by, updated_at, spec}` |
+| `POST /api/v1/pipelines/dry-run` | Walks a pipeline without saving or running it, from `{"name", "spec", "inputs", "scenario"}`. `name` is the saved pipeline the spec stands in for, if any. `scenario` maps a step name, or `name#2` for one time round of a loop's step, to `{outcome, outputs, stop}`; any other step succeeds. Returns `{steps, end, at, detail, pipeline, inputs, needs}`, or `400` with why the pipeline or inputs are not valid |
 | `PUT /api/v1/settings/default-pipeline` | Makes `{"name"}` the default pipeline |
 | `GET /api/v1/agents` | Lists the agents, each with `mentions` (scripts and commands that run it by name), `version`, `updated_by` and `updated_at` |
 | `POST /api/v1/agents` | Creates an agent from `{"name", "harness", "model", "command", "prompt"}` |
 | `PUT /api/v1/agents/{name}` | Saves an agent from the same fields plus `version`. A different `name` renames it |
 | `DELETE /api/v1/agents/{name}` | Deletes an agent |
+| `GET /api/v1/blocks` | Lists blocks: `{"blocks": [{name, spec, used_by, version, updated_by, updated_at}]}`. `spec` is `{description, steps}` |
+| `POST /api/v1/blocks` | Creates a block from `{"name", "spec"}`. Returns `201` and `{"name"}` |
+| `PUT /api/v1/blocks/{name}` | Saves a block from `{"name", "version", "spec"}`. A different `name` renames it, and the pipelines that use it |
+| `DELETE /api/v1/blocks/{name}` | Deletes a block no pipeline uses. Returns `204` |
+| `GET /api/v1/recipes` | Lists the pipeline recipes Machinist comes with: `{"recipes": [{name, description, spec, agents, adds, needs}]}`. `adds` names the agents a recipe brings that the factory lacks; `needs` names what it refers to that neither has |
 | `GET /api/v1/factory-files` | Lists scripts and prompts: `{"files": [{path, body, used_by, version, updated_by, updated_at}]}` |
 | `POST /api/v1/factory-files` | Creates a script or prompt from `{"path", "body"}` |
 | `PUT /api/v1/factory-files/{path}` | Saves one from `{"path", "version", "body"}`. A different `path` renames it |

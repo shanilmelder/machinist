@@ -637,7 +637,20 @@ func stepsEqual(a, b runner.Step) bool {
 		a.TimeoutMillis == b.TimeoutMillis &&
 		a.IdleTimeoutMillis == b.IdleTimeoutMillis &&
 		a.Harness == b.Harness &&
-		a.Model == b.Model
+		a.Model == b.Model &&
+		a.If == b.If &&
+		a.ContinueOnError == b.ContinueOnError &&
+		a.Task == b.Task &&
+		slices.Equal(a.Hide, b.Hide) &&
+		slices.EqualFunc(a.Parallel, b.Parallel, stepsEqual) &&
+		loopsEqual(a.Loop, b.Loop)
+}
+
+func loopsEqual(a, b *runner.Loop) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Max == b.Max && a.Until == b.Until && slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
 }
 
 func presetsEqual(a, b factory.Preset) bool {
@@ -650,7 +663,15 @@ func presetsEqual(a, b factory.Preset) bool {
 		slices.Equal(a.RunsOn, b.RunsOn) &&
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
 		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
-		slices.EqualFunc(a.Steps, b.Steps, stepsEqual)
+		slices.EqualFunc(a.Steps, b.Steps, stepsEqual) &&
+		budgetsEqual(a.Budget, b.Budget)
+}
+
+func budgetsEqual(a, b *runner.Budget) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func automationsEqual(a, b factory.Automation) bool {

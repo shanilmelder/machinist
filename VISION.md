@@ -37,10 +37,15 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
   in the web app.
 - **Ship no example jobs.** Machinist installs one pipeline, `default`, and no saved jobs.
   Each team writes the jobs it uses.
-- **A pipeline is a straight list of steps.** Steps run in order in one workspace, and the first
-  that fails ends the run. There are no loops, branches or parallel steps inside a pipeline; a
-  `gate` step can pause between steps for human approval, and a `trigger` step or `on_merge`
-  rule can start a downstream pipeline as a linked child job.
+- **A pipeline is a list of steps that can choose its path.** Steps run in order in one
+  workspace on one runner, and the runner decides what runs next: a step can set outputs, run
+  only `if` a condition on earlier steps holds, keep going after a failure, or stop the run
+  early. A parallel group runs several steps at once in the same workspace, and a loop runs
+  steps again until a condition holds, a set number of times at most, within the run's budget.
+  A `gate` step pauses between steps for human approval, and a `trigger` step or `on_merge`
+  rule starts a downstream pipeline as a linked child job
+  ([design](docs/designs/pipeline-control-flow.md)). Blocks share steps between pipelines,
+  and the editor previews a pipeline as a graph and a dry run. Runs never span runners.
 - **Jobs ship themselves.** The default pipeline has a second agent review the change, opens
   a pull request, waits for its checks and merges it when the review is clean. A team that
   wants a person to merge sets `auto_merge: false`. How it ships is a prompt in the factory that a team edits. Branch
@@ -50,7 +55,8 @@ file in your repository. It runs Codex on your VM every weekday at 9, and anyone
 ## What is not in scope
 
 - An agent. Adapters run agents that already exist.
-- A visual workflow editor or a general workflow engine.
+- A general workflow engine, or runs that span runners. The pipeline editor stays a form, with a
+  read-only picture of the pipeline.
 - A tracker or code host.
 
 ## Where it is

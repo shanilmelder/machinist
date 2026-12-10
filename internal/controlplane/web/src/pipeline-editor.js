@@ -6,14 +6,29 @@ export const namePattern = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 export const inputNamePattern = /^[a-z][a-z0-9_]*$/;
 export const durationPattern = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
 
-// A step does one of four things. In a pipeline that extends another, a step
-// may also only change the base step of the same name.
+// A step does one of seven things. In a pipeline that extends another, a
+// step may also only change the base step of the same name. A group's
+// branches and a loop's steps are agent or shell steps, and a block's steps
+// cannot use another block.
 export const stepKinds = [
   ["agent", "Agent"],
   ["shell", "Shell"],
+  ["group", "Parallel"],
+  ["loop", "Loop"],
   ["gate", "Gate"],
   ["trigger", "Trigger"],
+  ["block", "Block"],
 ];
+export const blockStepKinds = stepKinds.filter(([kind]) => kind !== "block");
+export const branchKinds = stepKinds.filter(([kind]) => kind === "agent" || kind === "shell");
+
+// The limits on a group's branches.
+export const minBranches = 2;
+export const maxBranches = 8;
+
+// The limits on a loop.
+export const maxLoopTimes = 10;
+export const maxLoopSteps = 16;
 export const changeKind = ["change", "Change base step"];
 
 let lastKey = 0;
@@ -54,7 +69,39 @@ export function emptyStep(kind = "agent") {
     idleTimeout: "",
     harness: "",
     model: "",
+    // condition is the step's if. In a pipeline that extends another, an
+    // empty condition with clearCondition clears the base step's.
+    condition: "",
+    clearCondition: false,
+    // continueOnError is "yes", "no", or "" to leave it as it is: off for a
+    // new step, the base step's for one that changes it.
+    continueOnError: "",
+    // task is the file in $MACHINIST_DIR an agent works on instead of the
+    // job's prompt; hide is the paths kept out of the working tree, one per
+    // line. In a pipeline that extends another, clearTask and clearHide clear
+    // the base step's.
+    task: "",
+    clearTask: false,
+    hide: "",
+    clearHide: false,
+    // branches are a group's steps, which run side by side, or a loop's,
+    // which run in turn.
+    branches: kind === "group" ? [emptyStep("agent"), emptyStep("agent")] : kind === "loop" ? [emptyStep("agent")] : [],
+    // loopMax and loopUntil are how many times a loop may run, and the
+    // condition that ends it.
+    loopMax: "3",
+    loopUntil: "",
+    // uses names the block whose steps take this step's place.
+    uses: "",
   };
+}
+
+// withKind changes a step's kind. A step that becomes a group starts with two
+// empty branches, and one that becomes a loop with one step.
+export function withKind(step, kind) {
+  if (kind === "group" && step.branches.length === 0) return { ...step, kind, branches: [emptyStep("agent"), emptyStep("agent")] };
+  if (kind === "loop" && step.branches.length === 0) return { ...step, kind, branches: [emptyStep("agent")] };
+  return { ...step, kind };
 }
 
 export function emptyVar() {
@@ -70,6 +117,9 @@ export function emptyTarget() {
 }
 
 function stepKindOf(step) {
+  if (step.uses) return "block";
+  if (step.loop) return "loop";
+  if (step.parallel) return "group";
   if (step.gate) return "gate";
   if (step.trigger) return "trigger";
   if (step.agent) return "agent";
@@ -94,7 +144,50 @@ function stepToRow(step) {
   row.idleTimeout = step.idle_timeout || "";
   row.harness = step.harness || "";
   row.model = step.model || "";
+  row.condition = step.if || "";
+  row.clearCondition = step.if === "";
+  row.continueOnError = step.continue_on_error === true ? "yes" : step.continue_on_error === false ? "no" : "";
+  row.task = step.task || "";
+  row.clearTask = step.task === "";
+  row.hide = (step.hide || []).join("\n");
+  row.clearHide = Array.isArray(step.hide) && step.hide.length === 0;
+  row.uses = step.uses || "";
+  row.branches = (step.loop?.steps || step.parallel || []).map(stepToRow);
+  if (step.loop) {
+    row.loopMax = step.loop.max ? String(step.loop.max) : "";
+    row.loopUntil = step.loop.until || "";
+  }
   return row;
+}
+
+// The kinds of step that can hide paths while they run: a group hides them
+// from all its branches at once.
+export function canHide(kind) {
+  return kind === "agent" || kind === "shell" || kind === "change" || kind === "group";
+}
+
+// The kinds of step that can go on after failing: those that run a command,
+// and a loop that runs out of tries.
+export function canContinueOnError(kind) {
+  return kind === "agent" || kind === "shell" || kind === "change" || kind === "loop";
+}
+
+// The kinds of step that can be given a task file: an agent, or a change to
+// a base step that may be one.
+export function canHaveTask(kind) {
+  return kind === "agent" || kind === "change";
+}
+
+// hidePaths splits the hide field into paths, one per line or comma.
+export function hidePaths(text) {
+  return [...new Set(text.split(/[\n,]/).map(path => path.trim().replace(/\/+$/, "")).filter(Boolean))];
+}
+
+const stepPathPattern = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
+
+// validStepPath mirrors the server's check on task and hide paths.
+export function validStepPath(path) {
+  return path.length <= 256 && stepPathPattern.test(path) && !path.split("/").some(segment => segment === "." || segment === "..");
 }
 
 // specToForm unpacks a stored pipeline for editing.
@@ -115,6 +208,8 @@ export function specToForm(name = "", spec = {}) {
       required: input.default === undefined || input.default === null,
       default: input.default ?? "",
     })),
+    budgetCost: spec.budget?.cost != null ? String(spec.budget.cost) : "",
+    budgetTokens: spec.budget?.tokens != null ? String(spec.budget.tokens) : "",
     setOnMerge: Array.isArray(spec.on_merge),
     onMerge: (spec.on_merge || []).map(target => ({ key: key(), pipeline: target.pipeline || "", vars: varsToRows(target.vars) })),
     steps: (spec.steps || []).map(stepToRow),
@@ -162,6 +257,16 @@ function rowToStep(row, extending) {
       step.gate = gate;
       break;
     }
+    case "group":
+      // A branch is whole, even in a pipeline that extends another.
+      step.parallel = row.branches.map(branch => rowToStep(branch, false));
+      break;
+    case "loop":
+      step.loop = { max: Number(row.loopMax.trim()) || 0, until: row.loopUntil.trim(), steps: row.branches.map(inner => rowToStep(inner, false)) };
+      break;
+    case "block":
+      step.uses = row.uses;
+      break;
     case "trigger": {
       const trigger = {};
       if (row.triggerPipeline) trigger.pipeline = row.triggerPipeline;
@@ -175,6 +280,23 @@ function rowToStep(row, extending) {
       // Changes the base step of the same name: only what is set here.
       timeouts();
       harnessAndModel();
+  }
+  const condition = row.condition.trim();
+  if (condition) step.if = condition;
+  else if (extending && row.clearCondition) step.if = "";
+  if (canContinueOnError(row.kind)) {
+    if (row.continueOnError === "yes") step.continue_on_error = true;
+    else if (extending && row.continueOnError === "no") step.continue_on_error = false;
+  }
+  if (canHide(row.kind)) {
+    const hide = hidePaths(row.hide);
+    if (hide.length > 0) step.hide = hide;
+    else if (extending && row.clearHide) step.hide = [];
+  }
+  if (canHaveTask(row.kind)) {
+    const task = row.task.trim();
+    if (task) step.task = task;
+    else if (extending && row.clearTask) step.task = "";
   }
   return step;
 }
@@ -206,6 +328,10 @@ export function formToSpec(form) {
     return Object.keys(vars).length > 0 ? { pipeline: target.pipeline, vars } : { pipeline: target.pipeline };
   });
   if (onMerge.length > 0 || (extending && form.setOnMerge)) spec.on_merge = onMerge;
+  const budget = {};
+  if (form.budgetCost.trim()) budget.cost = Number(form.budgetCost.trim());
+  if (form.budgetTokens.trim()) budget.tokens = Number(form.budgetTokens.trim());
+  if (Object.keys(budget).length > 0) spec.budget = budget;
   if (form.steps.length > 0) spec.steps = form.steps.map(row => rowToStep(row, extending));
   return spec;
 }
@@ -220,15 +346,19 @@ export function moveItem(list, from, to) {
 }
 
 // formProblems lists what will keep the form from saving, before the server
-// is asked. The server checks everything again and has the last word.
-export function formProblems(form) {
+// is asked. The server checks everything again and has the last word. what
+// is "pipeline", or "block" for a block's form.
+export function formProblems(form, what = "pipeline") {
   const problems = [];
   const name = form.name.trim();
-  if (!name) problems.push("Give the pipeline a name.");
-  else if (!namePattern.test(name)) problems.push("A pipeline's name is letters, digits, dashes and underscores, starting with a letter or digit.");
-  if (!form.extends && !form.description.trim()) problems.push("Add a description: one sentence on what a job on this pipeline does.");
+  if (!name) problems.push(`Give the ${what} a name.`);
+  else if (!namePattern.test(name)) problems.push(`A ${what}'s name is letters, digits, dashes and underscores, starting with a letter or digit.`);
+  if (what === "block" && !form.description.trim()) problems.push("Add a description: one sentence on what the block's steps do.");
+  if (what === "pipeline" && !form.extends && !form.description.trim()) problems.push("Add a description: one sentence on what a job on this pipeline does.");
   if (!form.extends && form.steps.length === 0) problems.push("Add at least one step.");
   if (form.timeout.trim() && !durationPattern.test(form.timeout.trim())) problems.push(`Timeout "${form.timeout.trim()}" is not a duration such as 45m or 1h30m.`);
+  if (form.budgetCost.trim() && !/^\d+(\.\d+)?$/.test(form.budgetCost.trim())) problems.push(`Budget "${form.budgetCost.trim()}" is not an amount of dollars, such as 5 or 2.50.`);
+  if (form.budgetTokens.trim() && !/^\d+$/.test(form.budgetTokens.trim())) problems.push(`Budget "${form.budgetTokens.trim()}" is not a whole number of tokens.`);
   const inputNames = new Set();
   for (const input of form.inputs) {
     const inputName = input.name.trim();
@@ -239,20 +369,45 @@ export function formProblems(form) {
     inputNames.add(inputName);
   }
   const stepNames = new Set();
-  form.steps.forEach((step, index) => {
+  // check reads one step; group names the group or loop it is in, and loop
+  // says it is a loop's step, which may hide paths where a branch may not.
+  const check = (step, index, group = "", loop = false) => {
     const stepName = step.name.trim();
-    const label = stepName || `Step ${index + 1}`;
-    if (!stepName) problems.push(`Step ${index + 1} needs a name.`);
+    const label = stepName || (group ? `${group}: ${loop ? "step" : "branch"} ${index + 1}` : `Step ${index + 1}`);
+    if (!stepName) problems.push(group ? `${label} needs a name.` : `Step ${index + 1} needs a name.`);
     else if (!namePattern.test(stepName)) problems.push(`Step "${stepName}": a name is letters, digits, dashes and underscores.`);
     else if (stepNames.has(stepName)) problems.push(`Step "${stepName}" is listed twice.`);
     stepNames.add(stepName);
     if (step.kind === "agent" && !step.agent) problems.push(`${label}: pick an agent.`);
+    if (step.kind === "block" && !step.uses) problems.push(`${label}: pick a block.`);
+    if (step.kind === "block" && what === "block") problems.push(`${label}: a block cannot use another block.`);
     if (step.kind === "shell" && !step.run.trim()) problems.push(`${label}: write the command to run.`);
     if (step.kind === "trigger" && !step.triggerPipeline && !form.extends) problems.push(`${label}: pick the pipeline to start.`);
     for (const [field, value] of [["timeout", step.timeout], ["idle timeout", step.idleTimeout], ["gate timeout", step.gateTimeout]]) {
       if (value.trim() && !durationPattern.test(value.trim())) problems.push(`${label}: ${field} "${value.trim()}" is not a duration such as 30m.`);
     }
-  });
+    if (step.condition.includes('"')) problems.push(`${label}: write strings in a condition with single quotes, as in 'full'.`);
+    const task = step.task.trim();
+    if (canHaveTask(step.kind) && task && !validStepPath(task)) problems.push(`${label}: the task file "${task}" must be a path inside $MACHINIST_DIR, such as briefs/implement.md.`);
+    if (canHide(step.kind) && (!group || loop)) {
+      const hide = hidePaths(step.hide);
+      for (const path of hide.filter(path => !validStepPath(path))) problems.push(`${label}: hide "${path}" must be a path in the repository, such as .machinist/notes.`);
+      if (hide.length > 16) problems.push(`${label}: hide at most 16 paths.`);
+    }
+    if (step.kind === "group") {
+      if (step.branches.length < minBranches || step.branches.length > maxBranches) problems.push(`${label}: a group has ${minBranches} to ${maxBranches} branches.`);
+      step.branches.forEach((branch, at) => check(branch, at, label));
+    }
+    if (step.kind === "loop") {
+      const times = Number(step.loopMax.trim());
+      if (!/^\d+$/.test(step.loopMax.trim()) || times < 1 || times > maxLoopTimes) problems.push(`${label}: a loop runs 1 to ${maxLoopTimes} times.`);
+      if (!step.loopUntil.trim()) problems.push(`${label}: say when the loop is done, as in steps.review.outputs.verdict == 'accepted'.`);
+      else if (step.loopUntil.includes('"')) problems.push(`${label}: write strings in a condition with single quotes, as in 'full'.`);
+      if (step.branches.length < 1 || step.branches.length > maxLoopSteps) problems.push(`${label}: a loop has 1 to ${maxLoopSteps} steps.`);
+      step.branches.forEach((inner, at) => check(inner, at, label, true));
+    }
+  };
+  form.steps.forEach((step, index) => check(step, index));
   return problems;
 }
 
@@ -281,21 +436,49 @@ export const newPipelineHref = "#/settings/pipelines/new";
 // pipelineItemHref is the address of what a route's item opens.
 export function pipelineItemHref(item) {
   if (!item) return "#/settings/pipelines";
+  if (item.kind === "block") return item.isNew ? newBlockHref : blockEditHref(item.name);
   return item.isNew ? newPipelineHref : pipelineEditHref(item.name);
 }
 
 // pipelineItem reads what the rest of a #/settings/pipelines/... address
-// opens, or null.
+// opens, or null: a pipeline, or with blocks/ in front, a block.
 export function pipelineItem(rest) {
-  if (rest === "new") return { isNew: true, name: "" };
-  if (rest.startsWith("edit/") && rest.length > 5) {
+  const block = rest.startsWith("blocks/");
+  const what = block ? rest.slice("blocks/".length) : rest;
+  const kind = block ? "block" : "pipeline";
+  if (what === "new") return { kind, isNew: true, name: "" };
+  if (what.startsWith("edit/") && what.length > 5) {
     try {
-      return { isNew: false, name: decodeURIComponent(rest.slice(5)) };
+      return { kind, isNew: false, name: decodeURIComponent(what.slice(5)) };
     } catch {
       return null;
     }
   }
   return null;
+}
+
+export const newBlockHref = "#/settings/pipelines/blocks/new";
+
+export function blockEditHref(name) {
+  return `#/settings/pipelines/blocks/edit/${encodeURIComponent(name)}`;
+}
+
+// blockToForm unpacks a stored block for the editor, which edits it as a
+// pipeline of steps alone.
+export function blockToForm(name = "", spec = {}) {
+  return specToForm(name, { description: spec.description, steps: spec.steps });
+}
+
+// formToBlock packs a block's form into the spec the API stores.
+export function formToBlock(form) {
+  const spec = formToSpec({ ...form, extends: "" });
+  return { description: spec.description || "", steps: spec.steps || [] };
+}
+
+// blockStepNames are the names a block's steps take where a step named
+// using uses it.
+export function blockStepNames(using, block) {
+  return (block?.spec?.steps || []).map(step => `${using || "step"}-${step.name}`);
 }
 
 // filePath is the path a script or prompt is stored at.

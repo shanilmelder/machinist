@@ -10,11 +10,13 @@ field at once. `go test ./examples/...` checks that each one loads.
 
 ## Adding a recipe
 
-As an admin, open **Settings → Pipelines and agents** and click **New pipeline** (or
-**Duplicate** a pipeline that is close). Enter the recipe's fields in the pipeline editor:
-its description, the base pipeline it extends, then its inputs, on merge pipelines and steps.
-Add any agent or script the recipe needs first, with **New agent** or **New script**. Click
-**Save pipeline**. The pipeline is ready for the next job; no restart or reload is needed.
+As an admin, open **Settings → Pipelines and agents**, click **New pipeline**, and pick the
+recipe under **Start from a recipe**. The editor opens with the recipe filled in, and adds the
+agents the recipe comes with that your factory does not have yet, such as `spec`. Look it over
+in the editor's **Preview**, rename it if you like, and click **Create pipeline**. The pipeline
+is ready for the next job; no restart or reload is needed.
+
+You can also **Duplicate** a pipeline that is close, or start from **Blank**.
 
 To add one from a script, send it to `POST /api/v1/pipelines` as JSON with the same keys. See
 [Run API](run-api.md#pipelines-agents-scripts-and-prompts). The API takes the full forms only:
@@ -33,6 +35,7 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 | [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) | Staged rollouts with isolated deploy credentials | `runs_on: [deploy]`, `inputs`, `MACHINIST_MERGE_SHA`, gate | Your `deploy.sh` and `smoke-test.sh` scripts |
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs`, gate, trigger step | The [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) pipeline |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run` override (`MACHINIST_AUTO_MERGE=false`) | Nothing |
+| [`review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml) | Changes that should pass a fresh review before a pull request opens | `extends: default`, `loop`, step outputs, `if`, gate, `budget` | Nothing |
 
 ## Cross-model review
 
@@ -126,3 +129,19 @@ Extends `default` and changes the base `merge` step's command to
 Use this recipe for sensitive repositories, new team rollouts, or when you want observe mode
 per job instead of turning off `github.auto_merge` globally. If you do not want merge-gate
 evaluation or comments at all, define a pipeline whose steps end at `publish`.
+
+## Review until accepted
+
+**File:** [`examples/pipelines/review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml)
+
+Extends `default` with a [loop](factory.md#loops) after `implement`. Each time round, the
+`revise` agent fixes what the last review found (skipped the first time, when there is no
+review yet), and a fresh `review` writes its verdict as the step's `verdict` output. The loop
+ends once the verdict is anything but `revision_needed`, at most three times; if the reviewer
+still wants changes after the third, the job fails before a pull request opens. A reviewer
+that answers `human_decision_needed` pauses the job at the `decide` gate. A `budget` of $15
+caps what the agents spend.
+
+It uses the `review` and `revise` agents every factory starts with, so it needs nothing else.
+Open it in the editor's **Preview** and set `review`'s `verdict` output for each time round to
+see which way a job goes.

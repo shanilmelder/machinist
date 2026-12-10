@@ -607,9 +607,9 @@ func TestPostgresMigrationV14NamesBranchesByKind(t *testing.T) {
 }
 
 func TestPostgresMigrationV15GivesRunnersAndJobsOwners(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[14]
 	if last.version != 15 {
-		t.Fatalf("latest postgres migration = v%d, want v15", last.version)
+		t.Fatalf("postgres migration [14] = v%d, want v15", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -623,6 +623,42 @@ func TestPostgresMigrationV15GivesRunnersAndJobsOwners(t *testing.T) {
 		}
 	}
 }
+
+func TestPostgresMigrationV16KeepsStepOutputsAndDetail(t *testing.T) {
+	last := postgresMigrations[15]
+	if last.version != 16 {
+		t.Fatalf("postgres migration [15] = v%d, want v16", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS outputs TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS detail TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS stage_group TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE run_stages ADD COLUMN IF NOT EXISTS iteration INTEGER NOT NULL DEFAULT 0`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v16 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV17KeepsFactoryVersions(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 17 {
+		t.Fatalf("latest postgres migration = v%d, want v17", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS factory_item_versions (`,
+		`PRIMARY KEY (kind, name, version))`,
+		`SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v17 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
 func TestConcurrentAddInputDuplicateSourceKey(t *testing.T) {
 	store := openStore(t)
 	ctx := t.Context()

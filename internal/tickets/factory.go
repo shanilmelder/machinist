@@ -2,6 +2,7 @@ package tickets
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strconv"
 	"time"
@@ -14,6 +15,8 @@ const (
 	// FactoryFile is a script or shared prompt, named by its path, such as
 	// scripts/checkout.sh or prompts/merge-policy.md.
 	FactoryFile = "file"
+	// FactoryBlock is steps that pipelines use by name.
+	FactoryBlock = "block"
 )
 
 // ErrFactoryChanged is returned when the factory changed after the revision a
@@ -122,11 +125,19 @@ func (s *Store) WriteFactory(ctx context.Context, write FactoryWrite) (int64, er
 			if _, err := q.ExecContext(ctx, `DELETE FROM factory_items WHERE kind=? AND name=?`, item.Kind, item.Name); err != nil {
 				return err
 			}
+			// A deleted item's versions go with it, so one made again under
+			// its name starts its own.
+			if _, err := q.ExecContext(ctx, `DELETE FROM factory_item_versions WHERE kind=? AND name=?`, item.Kind, item.Name); err != nil {
+				return err
+			}
 		}
 		for _, item := range write.Put {
 			if _, err := q.ExecContext(ctx, `INSERT INTO factory_items(kind,name,body,version,updated_by,created_at,updated_at) VALUES(?,?,?,1,?,?,?)
 ON CONFLICT(kind,name) DO UPDATE SET body=excluded.body,version=factory_items.version+1,updated_by=excluded.updated_by,updated_at=excluded.updated_at`,
 				item.Kind, item.Name, item.Body, write.Actor, now, now); err != nil {
+				return err
+			}
+			if err := keepVersion(ctx, q, item.Kind, item.Name); err != nil {
 				return err
 			}
 		}
@@ -151,6 +162,64 @@ ON CONFLICT(kind,name) DO UPDATE SET body=excluded.body,version=factory_items.ve
 		return 0, err
 	}
 	return next, nil
+}
+
+// KeptVersions is how many versions of each pipeline, agent, script or
+// prompt the store keeps.
+const KeptVersions = 50
+
+// keepVersion copies an item as it now is into its versions, and lets go of
+// the oldest past KeptVersions.
+func keepVersion(ctx context.Context, q querier, kind, name string) error {
+	if _, err := q.ExecContext(ctx, `INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at)
+SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE kind=? AND name=?
+ON CONFLICT(kind,name,version) DO UPDATE SET body=excluded.body,updated_by=excluded.updated_by,updated_at=excluded.updated_at`, kind, name); err != nil {
+		return err
+	}
+	_, err := q.ExecContext(ctx, `DELETE FROM factory_item_versions WHERE kind=? AND name=? AND version <= (SELECT version FROM factory_items WHERE kind=? AND name=?) - ?`,
+		kind, name, kind, name, KeptVersions)
+	return err
+}
+
+// FactoryVersions lists the kept versions of one item, newest first, without
+// their bodies.
+func (s *Store) FactoryVersions(ctx context.Context, kind, name string) ([]FactoryItem, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT version,updated_by,updated_at FROM factory_item_versions WHERE kind=? AND name=? ORDER BY version DESC`, kind, name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := []FactoryItem{}
+	for rows.Next() {
+		item := FactoryItem{Kind: kind, Name: name}
+		var updated string
+		if err := rows.Scan(&item.Version, &item.UpdatedBy, &updated); err != nil {
+			return nil, err
+		}
+		if at, err := time.Parse(time.RFC3339Nano, updated); err == nil {
+			item.UpdatedAt = at
+		}
+		versions = append(versions, item)
+	}
+	return versions, rows.Err()
+}
+
+// FactoryVersion reads one kept version of an item, body and all.
+func (s *Store) FactoryVersion(ctx context.Context, kind, name string, version int64) (FactoryItem, error) {
+	item := FactoryItem{Kind: kind, Name: name, Version: version}
+	var updated string
+	err := s.q().QueryRowContext(ctx, `SELECT body,updated_by,updated_at FROM factory_item_versions WHERE kind=? AND name=? AND version=?`, kind, name, version).
+		Scan(&item.Body, &item.UpdatedBy, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return FactoryItem{}, ErrNotFound
+	}
+	if err != nil {
+		return FactoryItem{}, err
+	}
+	if at, err := time.Parse(time.RFC3339Nano, updated); err == nil {
+		item.UpdatedAt = at
+	}
+	return item, nil
 }
 
 func factoryState(ctx context.Context, q querier) (map[string]string, error) {

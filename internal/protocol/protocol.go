@@ -26,7 +26,27 @@ type PollRequest struct {
 	Probed bool   `json:"probed,omitempty"`
 	Kind   string `json:"kind,omitempty"`
 	Slots  int    `json:"slots,omitempty"`
+	// Features lists what this runner's steps support beyond the first
+	// protocol, such as FeatureControlFlow. A runner from before lists none.
+	Features []string `json:"features,omitempty"`
 }
+
+// Runner features a pipeline may need.
+const (
+	// FeatureControlFlow is a runner that honours a step's if and
+	// continue_on_error, and gives steps MACHINIST_OUTPUT and MACHINIST_STOP.
+	FeatureControlFlow = "control-flow"
+	// FeatureTaskAndHide is a runner whose machinist agent takes --task-file,
+	// and that hides a step's hide paths while it runs.
+	FeatureTaskAndHide = "task-and-hide"
+	// FeatureParallel is a runner that runs a group's branches side by side.
+	FeatureParallel = "parallel"
+	// FeatureLoops is a runner that runs loops and keeps a run's budget.
+	FeatureLoops = "loops"
+)
+
+// Features is everything this version of the runner supports.
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops}
 
 type HeartbeatResponse struct {
 	Cancel bool `json:"cancel"`
@@ -77,7 +97,12 @@ var CheckpointControlFiles = []string{
 	"first-review.json",
 	"assumptions.md",
 	"merge-gate.json",
+	StepsFile,
 }
+
+// StepsFile is the control file where the runner keeps each step's outcome
+// and outputs, so steps can read them and a resumed run still has them.
+const StepsFile = "steps.json"
 
 // Checkpoint is the workspace state saved when a step after checkout fails or
 // pauses at a gate, bounded to MaxPatchBytes in total payload size.
@@ -150,10 +175,18 @@ type GitHubToken struct {
 // StageSkipped is the state of a stage that never ran, because an earlier
 // stage ended the run or was skipped when resuming from a checkpoint.
 // StageWaiting is the state of a gate stage that paused the run for approval.
+//
+// A skipped stage's outcome says why it was skipped: resumed (before the step
+// a run resumed from), condition_false (its if was false) or stopped (an
+// earlier step wrote MACHINIST_STOP). A failed or timed-out stage whose
+// outcome is continued had continue_on_error, so the run went on.
 const (
-	StageSkipped        = "skipped"
-	StageWaiting        = "waiting"
-	StageOutcomeResumed = "resumed"
+	StageSkipped               = "skipped"
+	StageWaiting               = "waiting"
+	StageOutcomeResumed        = "resumed"
+	StageOutcomeConditionFalse = "condition_false"
+	StageOutcomeStopped        = "stopped"
+	StageOutcomeContinued      = "continued"
 )
 
 // StageResult is what one stage of a run produced. State is a runner state or
@@ -172,7 +205,24 @@ type StageResult struct {
 	Error          string `json:"error,omitempty"`
 	// Agents are the factory agents the step ran, in order.
 	Agents []Agent `json:"agents,omitempty"`
+	// Outputs are what the step wrote to $MACHINIST_OUTPUT.
+	Outputs map[string]string `json:"outputs,omitempty"`
+	// Detail explains the outcome in a line, such as the condition that was
+	// false or the step that stopped the run.
+	Detail string `json:"detail,omitempty"`
+	// Group names the parallel group a branch ran in. A group's own stage
+	// has kind StageKindGroup and comes before its branches.
+	Group string `json:"group,omitempty"`
+	// Iteration is the time round a loop's step ran, from 1.
+	Iteration int `json:"iteration,omitempty"`
 }
+
+// The kinds of stage that hold others: a group of parallel branches, and a
+// loop, whose steps' stages follow it, once for each time round.
+const (
+	StageKindGroup = "group"
+	StageKindLoop  = "loop"
+)
 
 // Agent names one of the factory's agents and what runs it. Model is empty
 // when the agent uses its harness's default.

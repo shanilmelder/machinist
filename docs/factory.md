@@ -24,7 +24,10 @@ prompts. Only admins can change them.
 
 - **Pipelines:** **New pipeline**, **Edit**, **Duplicate**, **Make default** and **Delete**.
   Delete asks you to confirm. You cannot delete the default pipeline; make another one the
-  default first.
+  default first. **New pipeline** can start from a recipe: see
+  [Pipeline recipes](pipelines.md#adding-a-recipe).
+- **Blocks:** **New block**, **Edit** and **Delete**: steps to use in many pipelines. See
+  [Blocks](#blocks). A block in use cannot be deleted.
 - **Agents:** **New agent**, **Edit** and **Delete**. An agent has a name, a harness (`agy`,
   `claude`, `codex` or `pi`), an optional model, a prompt, and optionally the program to run for
   the harness (`command`), if it is not the one on `PATH`. The page shows which steps use it.
@@ -37,11 +40,14 @@ New and Edit on a pipeline open the pipeline editor, a page of its own
   model for every agent in it, and runner labels.
 - **Inputs:** a name and description for each, and either **Required** or a default value.
 - **On merge:** pipelines to start when the job's pull request merges, with input values.
-- **Steps**, in order. Each step is an **Agent**, a **Shell** command, a **Gate** or a
-  **Trigger**. In a pipeline that extends another, a step can also change a base step. Drag a
-  step by its handle to reorder it, or use the move up and move down buttons. Each step can set
-  a timeout, an idle timeout, a harness and a model. A new step in an extending pipeline goes
-  before or after a base step.
+- **Steps**, in order. Each step is an **Agent**, a **Shell** command, a **Parallel** group, a
+  **Loop**, a **Gate** or a **Trigger**. In a pipeline that extends another, a step can also
+  change a base step. Drag a step by its handle to reorder it, or use the move up and move down
+  buttons. Each step can set a timeout, an idle timeout, a harness and a model. A new step in an
+  extending pipeline goes before or after a base step.
+- **Preview:** the pipeline as a job would run it, drawn as a graph, with what it extends
+  filled in. See [Previewing a pipeline](#previewing-a-pipeline).
+- **History:** each saved version of the pipeline. See [Versions](#versions).
 
 The editor lists problems before you save. The control plane checks the whole pipeline again
 and refuses one a job could not run, with the reason. If you leave with unsaved changes, it
@@ -50,6 +56,33 @@ asks first.
 A saved change takes effect at once, for the next job. Jobs already queued or running keep the
 steps they started with. Control planes that share a PostgreSQL database pick up each other's
 changes within about 5 seconds. No restart or `machinist reload` is needed.
+
+### Previewing a pipeline
+
+The editor's **Preview** draws the pipeline as you edit it: each step in order, a group's
+branches side by side, a loop's steps in their box with its `until`, and each step's `if` above
+it. It also walks the pipeline as a dry run, without saving it or running anything. Every step
+succeeds and writes no outputs unless you say otherwise:
+
+- **Select a step** to see why it runs, is skipped or is not reached. Choose whether it
+  **Succeeds**, **Fails** or **Stops the run**, and the outputs it writes, one `key=value` a
+  line. The editor lists the outputs the pipeline's conditions read. A gate is **Approved** or
+  **Denied**.
+- **A loop's step** can do something different on one time round: pick **Only round 2** to say
+  that the reviewer accepts the second time, for example. The step shows how many times it ran.
+- **Inputs** are the job's inputs; empty ones take their defaults.
+- **Everything succeeds** clears what you chose.
+
+Under the graph, the preview says how the job ends, and whether a runner online now has the
+harnesses and labels it needs. Conditions, groups and loops follow the same rules as a real
+run. Timeouts, budgets and hidden paths are not checked.
+
+### Versions
+
+Each save of a pipeline is kept, up to the last 50. The editor's **History** lists them, newest
+first, with who saved each and when. **Restore** puts an older version in the editor without
+saving it: look it over, then save to make it the current version, or cancel. A renamed
+pipeline starts a new history, and a deleted one takes its history with it.
 
 ### Renaming and deleting
 
@@ -107,9 +140,11 @@ for human approval, and `trigger` starts a downstream pipeline as a linked child
 
 Each command step runs with `sh -e` in one workspace on one runner. The workspace starts empty,
 so cloning the repository is a step like any other. Steps run in order. The first command
-that fails ends its step and the job, and the steps after it are skipped. There are no
-branches, loops or parallel steps. To review and then fix, write the review step and then
-the fix step.
+that fails ends its step and the job, and the steps after it are skipped, unless the step has
+`continue_on_error`. A step with `if` runs only when its condition holds, and a step can end
+the run early. See [Conditions, outputs and early stops](#conditions-outputs-and-early-stops).
+A [parallel group](#parallel-groups) runs several steps at once, and a [loop](#loops) runs
+steps again until a condition holds. A [budget](#budgets) caps what a run spends on agents.
 
 Each step is a new process. Steps hand work on through files in the workspace.
 
@@ -123,6 +158,281 @@ finishes, such as Claude Code, shows none.
 
 Pipeline and step names are letters, digits, hyphens and underscores. Step names are unique in a
 pipeline.
+
+### Conditions, outputs and early stops
+
+A step can choose what runs after it. It writes **outputs**, later steps run only **if** a
+condition on them holds, and a step can **stop** the run early:
+
+```yaml
+steps:
+  - name: plan
+    agent: planner            # writes "mode=small" to $MACHINIST_OUTPUT
+
+  - name: spec
+    if: steps.plan.outputs.mode == 'full'
+    agent: spec-writer
+
+  - name: test
+    continue_on_error: true   # a failure is recorded, and the run goes on
+    run: go test ./...
+
+  - name: fix
+    if: steps.test.outcome == 'failure'
+    agent: implement
+```
+
+**Outputs.** Every `run` and `agent` step gets `MACHINIST_OUTPUT`, the path of an empty file.
+Append `name=value` lines to it, one per output:
+
+```sh
+echo "mode=small" >> "$MACHINIST_OUTPUT"
+```
+
+Names are lower case letters, digits and underscores, starting with a letter. A value is one
+line, at most 1 KiB. A step sets at most 32 outputs, and the last value for a name wins. A
+malformed file fails the step. Outputs are kept even when the step fails, and the job page
+shows them under the step.
+
+**Conditions.** `if` is a condition. When it is false, the step is skipped and the job page
+says why. It works on every kind of step: a gate whose condition is false does not pause, and
+a trigger whose condition is false starts nothing. A condition reads:
+
+| Value | Is |
+| --- | --- |
+| `steps.<step>.outputs.<name>` | An output of an earlier step, or empty |
+| `steps.<step>.outcome` | `success`, `failure` or `skipped`, or empty for a step that has not run |
+| `inputs.<name>` | One of the pipeline's inputs |
+| `'text'`, `true`, `false` | A string. Write a quote inside one as `''` |
+
+Compare values with `==` and `!=`, combine with `&&` and `||`, negate with `!`, and group with
+parentheses. A value on its own is true unless it is empty or `false`. Comparisons are exact
+and case-sensitive. When a pipeline is saved, every condition is checked: each `steps.<step>`
+must be an earlier step and each `inputs.<name>` an input the pipeline declares.
+
+**Going on after a failure.** `continue_on_error: true` on a `run` or `agent` step records its
+failure or timeout, with outcome `failure`, and goes on to the next step. A cancelled run still
+stops. The job page shows the step as a warning rather than a failure.
+
+**Stopping early.** Every `run` and `agent` step also gets `MACHINIST_STOP`. A step that
+succeeds after writing a reason to it ends the run there, successfully. The steps after it are
+skipped, and the job's result is `result.md` if a step wrote one, or the reason:
+
+```sh
+echo "The request needs a product decision; the questions are in the result." > "$MACHINIST_STOP"
+```
+
+**Reading state from a script.** The runner keeps each step's outcome and outputs in
+`$MACHINIST_DIR/steps.json`, as `{"steps": {"plan": {"outcome": "success", "outputs":
+{"mode": "small"}}}}`. A checkpoint saves it, so a job that resumes after a gate or from a
+failed step still sees what the earlier steps wrote.
+
+In a pipeline that `extends` another, a step that changes a base step can set `if` or
+`continue_on_error`, and `if: ""` clears the base step's condition.
+
+A pipeline that uses `if` or `continue_on_error` runs only on runners from this release on,
+which say so when they poll. An older runner would ignore both and run every step.
+
+### Task files and hidden paths
+
+An agent step can work on a brief an earlier step wrote, instead of the whole job, and a step
+can run with some files out of sight:
+
+```yaml
+steps:
+  - name: plan
+    agent: planner              # writes $MACHINIST_DIR/briefs/implement.md
+  - name: implement
+    agent: implement
+    task: briefs/implement.md   # the agent's whole task
+    hide: [.machinist/notes]    # gone from the working tree while it runs
+```
+
+**`task`** on an `agent` step names a file in `$MACHINIST_DIR`. The agent works on it instead
+of the job's prompt: the step runs `machinist agent <name> --task-file "$MACHINIST_DIR/<task>"`.
+A missing or empty file fails the step, so an agent never runs on nothing.
+
+**`hide`** on a `run` or `agent` step lists paths in the repository, at most 16. They are taken
+out of the working tree with a sparse checkout just before the step and put back just after,
+whether it passed or not. Their deletion is never staged, so the step's `git add -A` cannot
+delete them. The step fails before it starts when the workspace is not a git checkout, already
+uses a sparse checkout, or has changes to a hidden path that are not committed. If the paths
+cannot be put back, the run ends there, even with `continue_on_error`. Hiding keeps files out
+of an agent's sight; it is not a sandbox, and a step can still read them from git history.
+
+Both are relative paths of letters, digits, `.`, `_` and `-`, separated by `/`, with no `..`.
+In a pipeline that `extends` another, `task: ""` and `hide: []` clear the base step's, and
+changing a base agent step into a `run` step drops its task.
+
+A pipeline that uses `task` or `hide` runs only on runners from this release on.
+
+### Parallel groups
+
+A step with `parallel` is a **group**: 2 to 8 **branches** that run at the same time, in the
+same workspace, on the same runner. Use one for work that reads, such as several reviews of one
+change:
+
+```yaml
+steps:
+  - name: review
+    hide: [.machinist/notes]      # hidden from every branch while they run
+    parallel:
+      - name: blind
+        agent: reviewer
+        task: briefs/blind.md
+      - name: edge
+        agent: edge-reviewer
+        continue_on_error: true
+      - name: lint
+        if: inputs.depth == 'full'
+        run: make lint
+
+  - name: triage
+    if: steps.review.outcome == 'success' || steps.edge.outcome == 'failure'
+    agent: triage
+```
+
+A group has a `name` and may have `if` and `hide`, nothing else. A branch is an `agent` or `run`
+step, with any of `task`, `if`, `continue_on_error`, `timeout`, `idle_timeout`, `harness` and
+`model`. A branch cannot be a gate or a trigger, hide paths, or hold a group. Its name must
+differ from every other step's and branch's in the pipeline.
+
+- **Conditions.** A group's `if` skips it and all its branches. A branch's `if` is read when
+  the group starts, so it can read the steps before the group but not the other branches.
+- **Failures.** A branch that fails without `continue_on_error` stops the others, which show
+  as cancelled and say why, and the job fails at the group. Retrying it runs every branch
+  again. Otherwise the group waits for every branch.
+- **Outputs, stops and usage.** Each branch has its own `MACHINIST_OUTPUT` and `MACHINIST_STOP`,
+  and its own output, tokens and cost on the job page. A branch that succeeds after writing
+  `MACHINIST_STOP` ends the run once the group finishes.
+- **After the group.** A later step reads each branch as a step, as in
+  `steps.edge.outputs.verdict`, and the group by its outcome: `failure` if any branch failed,
+  even one that went on; `skipped` if every branch was; `success` otherwise.
+
+Branches share the working tree, so they should not change the same files, and only one should
+write `result.md`. Put work that writes in steps that run in turn.
+
+In a pipeline that `extends` another, a group replaces the base step of its name whole, with its
+own branches, condition and hidden paths. A step with a group's name and only `if` or `hide`
+changes those. Changing one branch of a base group is not supported. The editor's **Parallel**
+kind edits a group and its branches.
+
+A pipeline with a group runs only on runners from this release on.
+
+### Loops
+
+A step with `loop` runs its steps in turn, then reads `until`, and goes round again while it is
+false, at most `max` times. Use one where a fix and a review repeat until the review passes:
+
+```yaml
+steps:
+  - name: polish
+    continue_on_error: true                    # running out does not fail the job
+    loop:
+      max: 3                                   # 1 to 10, required
+      until: steps.rereview.outputs.verdict == 'accepted'
+      steps:
+        - name: fix
+          if: steps.polish.outputs.iteration == '1' || steps.rereview.outputs.verdict != 'accepted'
+          agent: implement
+          task: briefs/fix.md
+        - name: rereview
+          agent: verifier
+
+  - name: publish
+    if: steps.polish.outcome == 'success'
+    agent: publish
+```
+
+A loop has a `name`, its `loop`, and may have `if` and `continue_on_error`. Its steps are
+`agent` or `run` steps with any of their fields, `hide` included; they cannot be gates,
+triggers, groups or loops, and their names are unique in the pipeline. The steps run at least
+once: put `if` on the loop to skip it.
+
+- **Ending.** `until` is read after each time round. Once it holds, the loop succeeds. A loop
+  that runs `max` times without it holding fails, and so does the job, unless the loop has
+  `continue_on_error`; then the job goes on with the loop's outcome `failure`.
+- **Failures and stops.** A step that fails without `continue_on_error` ends the loop and the
+  job. A step that writes `MACHINIST_STOP` and succeeds ends both, successfully.
+- **Conditions.** A loop step's `if`, and `until`, read the steps before the loop and any of
+  the loop's steps, itself included, as they last ran: the second time round, `fix` reads what
+  `rereview` wrote the first time. `steps.<loop>.outputs.iteration` is the time round, from 1,
+  and each loop step also gets it as `MACHINIST_ITERATION`.
+- **On the job page**, the loop shows as one box with how many times it has gone round, and its
+  steps are listed once for each time, numbered `#1`, `#2` and so on, each with its own output.
+  A job that fails in a loop fails at the loop, and **Retry** runs it again from the first time.
+
+In a pipeline that `extends` another, a loop replaces the base step of its name whole. A step
+with a loop's name and only `if` or `continue_on_error` changes those.
+
+### Budgets
+
+`budget` caps what one run spends on agents, in dollars, tokens, or both:
+
+```yaml
+budget:
+  cost: 5.00
+  tokens: 2000000
+```
+
+The runner adds up what each step's agents report. Before each step, each time round a loop and
+before a group, a run that has reached its budget fails, saying what it spent. A step that has
+started is never cut short, so a run can end a little over. An agent whose harness reports no
+cost counts only its tokens. A retry starts with the whole budget again. A pipeline that
+`extends` another keeps its budget, and can change either amount.
+
+A pipeline with a loop or a budget runs only on runners from this release on.
+
+### Blocks
+
+A block is steps kept apart, for many pipelines to use. A step with `uses` puts a block's steps
+in the pipeline in its place:
+
+```yaml
+# Block review-loop (Settings → Pipelines and agents → Blocks)
+description: Review the change, then revise and review again until the reviewer is satisfied.
+steps:
+  - name: polish
+    loop:
+      max: 3
+      until: steps.review.outputs.verdict != 'revision_needed'
+      steps:
+        - name: revise
+          if: steps.polish.outputs.iteration != '1'
+          agent: revise
+        - name: review
+          run: review-verdict.sh
+
+# A pipeline that uses it
+steps:
+  - name: implement
+    agent: implement
+  - name: check
+    uses: review-loop
+  - name: publish
+    if: steps.check-review.outputs.verdict == 'accepted'
+    run: publish.sh
+```
+
+- **Names.** Where a pipeline uses a block, each of the block's steps is named
+  `<step>-<block step>`: here `check-polish`, `check-revise` and `check-review`. The block's own
+  conditions are rewritten to match, so one block can be used twice in a pipeline. Later steps
+  read the block's steps by those names. The job page, the preview and the API show them so.
+- **What a block holds.** Any steps a pipeline can have, groups, loops, gates and triggers
+  included, but not a step that uses another block, and no `before` or `after`. A block has a
+  description and at least one step, and at most 32 counting branches and loop steps.
+- **Conditions.** A block's conditions read only its own steps and the job's inputs, so it means
+  the same in every pipeline and is checked on its own when it is saved. A pipeline that uses a
+  block reading `inputs.<name>` must declare that input.
+- **The using step** has a `name`, `uses`, and may have `if`, which holds for each of the
+  block's steps, and in a pipeline that extends another, `before` or `after`, which places all
+  of them. It cannot have `agent`, `run` or any other field.
+- **Changing a block** changes every pipeline that uses it, for their next job. A change that
+  would break one of them is refused, with why. Renaming a block changes the pipelines that use
+  it; deleting one is refused while any does.
+
+Blocks run on any runner that runs what they hold: a block is laid out into its steps before a
+job starts.
 
 ### Extending pipelines and overriding harness or model
 
@@ -662,6 +972,9 @@ that is not Claude Code's stream passes through unchanged.
 | `MACHINIST_HARNESS` | Effective harness override for the step, when set by the pipeline or step; read by `machinist agent` |
 | `MACHINIST_MODEL` | Effective model override for the step, when set by the pipeline or step; read by `machinist agent` |
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
+| `MACHINIST_OUTPUT` | A file the step appends `name=value` outputs to. See [Conditions, outputs and early stops](#conditions-outputs-and-early-stops) |
+| `MACHINIST_STOP` | A file the step writes a reason to, to end the run early and successfully |
+| `MACHINIST_ITERATION` | In a [loop](#loops)'s steps only: the time round, from 1 |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
 
@@ -679,6 +992,7 @@ so a commit never picks them up. Each file must be a regular file of at most 64 
 | File | Effect |
 | --- | --- |
 | `result.md` | When every step passes, its text is the job's result. Without it the result is "Every step passed." |
+| `steps.json` | Written by the runner: each step's outcome and outputs so far. Read it; do not write it |
 
 Steps run headless and nothing can answer a question mid-step (use a [gate step](#approval-gates)
 when a job should pause between steps for human approval). `prompts/rules.md` tells the agent to
@@ -727,8 +1041,8 @@ appears as a normal job on its project's page.
 ## Moving from a factory folder
 
 Earlier versions kept the factory as files: a `factory/` folder beside `config.yaml` with
-`pipelines/*.yaml` (or `presets/`), `agents/*.md`, `scripts/`, `prompts/`, `automations/*.md`
-and `manifest.yaml`.
+`pipelines/*.yaml` (or `presets/`), `agents/*.md`, `blocks/*.yaml`, `scripts/`, `prompts/`,
+`automations/*.md` and `manifest.yaml`.
 
 The first time a new control plane starts on a database that has never imported a factory, it
 imports one, once:

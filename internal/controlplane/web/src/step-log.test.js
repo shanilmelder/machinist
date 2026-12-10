@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, outputLimit, pipeline, pollEvents, runSpend, spend, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, outputLimit, pipeline, pollEvents, runSpend, spend, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
 
 const output = (text, stream = "stdout") => ({ type: "process.output", stream, encoding: "base64", data: Buffer.from(text).toString("base64") });
 const started = name => ({ type: "step.started", message: `name=${name}`, time: "2026-11-17T21:24:57Z" });
@@ -449,4 +449,95 @@ test("stitchExecution only marks approved waiting runs as queued/pending while t
   assert.equal(cancelledAfterApproval.status, "cancelled");
   assert.equal(cancelledAfterApproval.list[1].state, "approved");
   assert.equal(cancelledAfterApproval.list[2].state, "skipped");
+});
+
+test("a stage carries its outputs and why it was skipped or went on", () => {
+  const stages = [
+    { name: "plan", state: "succeeded", outputs: { mode: "small" } },
+    { name: "spec", state: "skipped", outcome: "condition_false", detail: "Skipped: steps.plan.outputs.mode == 'full' was false." },
+    { name: "test", state: "failed", outcome: "continued", detail: "Failed, and continue_on_error let the run go on.", error: "exit 2" },
+  ];
+  const [plan, spec, check] = steps([started("plan"), started("test")], stages, "succeeded");
+  assert.deepEqual(plan.outputs, { mode: "small" });
+  assert.equal(plan.detail, "");
+  assert.equal(spec.outcome, "condition_false");
+  assert.match(spec.detail, /was false/);
+  assert.equal(spec.outputs, null);
+  assert.equal(check.outcome, "continued");
+  assert.equal(check.error, "exit 2");
+});
+
+test("a group's branches keep their own output, though they print at once", () => {
+  const branch = (name, text) => ({ ...output(text), step: name, group: "review" });
+  const events = [
+    started("plan"), output("planned\n"),
+    { ...started("review"), step: "review" },
+    { ...started("blind"), step: "blind", group: "review" },
+    { ...started("edge"), step: "edge", group: "review" },
+    branch("blind", "blind one\n"), branch("edge", "edge one\n"), branch("blind", "blind two\n"),
+  ];
+  const stages = [
+    { name: "plan", kind: "step", state: "succeeded" },
+    { name: "review", kind: "group", state: "succeeded" },
+    { name: "blind", kind: "step", state: "succeeded", group: "review" },
+    { name: "edge", kind: "step", state: "succeeded", group: "review" },
+  ];
+  const [plan, review, blind, edge] = steps(events, stages, "succeeded");
+  assert.equal(plan.output, "planned\n");
+  assert.equal(review.kind, "group");
+  assert.equal(blind.output, "blind one\nblind two\n");
+  assert.equal(edge.output, "edge one\n");
+  assert.equal(blind.group, "review");
+});
+
+test("while a group runs, each branch runs until it says it ended", () => {
+  const events = [
+    started("plan"),
+    { ...started("review"), step: "review" },
+    { ...started("blind"), step: "blind", group: "review" },
+    { ...started("edge"), step: "edge", group: "review" },
+    { type: "run.completed", step: "blind", group: "review", message: "state=succeeded exit_code=0 message=" },
+  ];
+  const result = steps(events, [], "running");
+  assert.deepEqual(result.map(step => [step.name, step.state, step.group]), [
+    ["plan", "succeeded", ""],
+    ["review", "running", ""],
+    ["blind", "succeeded", "review"],
+    ["edge", "running", "review"],
+  ]);
+  assert.ok(!("ended" in result[2]));
+});
+
+test("a loop's steps show once for each time round, with their own output", () => {
+  const round = (name, iteration) => ({ ...started(name), step: name, group: "polish", iteration });
+  const said = (name, iteration, text) => ({ ...output(text), step: name, group: "polish", iteration });
+  const events = [
+    { ...started("polish"), step: "polish" },
+    round("fix", 1), said("fix", 1, "first fix\n"),
+    round("rereview", 1), said("rereview", 1, "revise\n"),
+    round("fix", 2), said("fix", 2, "second fix\n"),
+  ];
+  const stages = [
+    { name: "polish", kind: "loop", state: "succeeded" },
+    { name: "fix", kind: "step", state: "succeeded", group: "polish", iteration: 1 },
+    { name: "rereview", kind: "step", state: "succeeded", group: "polish", iteration: 1, outputs: { verdict: "revise" } },
+    { name: "fix", kind: "step", state: "succeeded", group: "polish", iteration: 2 },
+  ];
+  const result = steps(events, stages, "succeeded");
+  assert.deepEqual(result.map(step => [stepKey(step), step.output]), [
+    ["polish", ""], ["fix#1", "first fix\n"], ["rereview#1", "revise\n"], ["fix#2", "second fix\n"],
+  ]);
+  // The pipeline shows each loop step as it last ran.
+  const nodes = pipeline([{ name: "polish", kind: "loop", agents: [] }, { name: "fix", group: "polish", agents: [] }, { name: "rereview", group: "polish", agents: [] }], result, "succeeded");
+  assert.deepEqual(nodes.map(node => [node.name, node.kind, node.iteration || 0]), [["polish", "loop", 0], ["fix", "step", 2], ["rereview", "step", 1]]);
+});
+
+test("while a loop runs, a finished round's steps have ended", () => {
+  const events = [
+    { ...started("polish"), step: "polish" },
+    { ...started("fix"), step: "fix", group: "polish", iteration: 1 },
+    { type: "run.completed", step: "fix", group: "polish", iteration: 1, message: "state=succeeded exit_code=0 message=" },
+    { ...started("fix"), step: "fix", group: "polish", iteration: 2 },
+  ];
+  assert.deepEqual(steps(events, [], "running").map(step => [stepKey(step), step.state]), [["polish", "running"], ["fix#1", "succeeded"], ["fix#2", "running"]]);
 });

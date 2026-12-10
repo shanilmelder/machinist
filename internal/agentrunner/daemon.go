@@ -143,6 +143,7 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			Probed:    d.installed != nil,
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,
+			Features:  protocol.Features,
 		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {

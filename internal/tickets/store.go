@@ -245,7 +245,16 @@ CREATE TABLE IF NOT EXISTS factory_items (
 CREATE TABLE IF NOT EXISTS factory_state (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL);
-INSERT INTO factory_state(key,value) VALUES('revision','0') ON CONFLICT(key) DO NOTHING;`
+INSERT INTO factory_state(key,value) VALUES('revision','0') ON CONFLICT(key) DO NOTHING;
+CREATE TABLE IF NOT EXISTS factory_item_versions (
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  body TEXT NOT NULL,
+  updated_by TEXT NOT NULL DEFAULT '',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (kind, name, version));
+INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at) SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING;`
 
 type Store struct {
 	db      *sql.DB
@@ -726,6 +735,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "run_stages", "outputs TEXT NOT NULL DEFAULT ''", "detail TEXT NOT NULL DEFAULT ''", "stage_group TEXT NOT NULL DEFAULT ''", "iteration INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -1059,7 +1072,7 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents FROM run_stages
+	stages, err := s.q().QueryContext(ctx, `SELECT run,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,outputs,detail,stage_group,iteration FROM run_stages
 	  WHERE run IN (SELECT id FROM runs WHERE ticket_id=?) ORDER BY run,position`, ticketID)
 	if err != nil {
 		return nil, err
@@ -1072,14 +1085,19 @@ func (s *Store) Runs(ctx context.Context, ticketID string) ([]Run, error) {
 		var tokens sql.NullInt64
 		var cost sql.NullFloat64
 		var costUnknown int
-		var agents string
-		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents); err != nil {
+		var agents, outputs string
+		if err := stages.Scan(&run, &stage.Name, &stage.Kind, &stage.State, &stage.Outcome, &tokens, &cost, &costUnknown, &stage.DurationMillis, &stage.Error, &agents, &outputs, &stage.Detail, &stage.Group, &stage.Iteration); err != nil {
 			return nil, err
 		}
 		stage.CostUnknown = costUnknown != 0
 		if agents != "" {
 			// A stage's agents are a display aid, so an unreadable list shows none.
 			_ = json.Unmarshal([]byte(agents), &stage.Agents)
+		}
+		if outputs != "" {
+			// Outputs are shown, not used, once the run is over, so an
+			// unreadable set shows none.
+			_ = json.Unmarshal([]byte(outputs), &stage.Outputs)
 		}
 		if tokens.Valid {
 			stage.Tokens = &tokens.Int64
@@ -2571,8 +2589,16 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				}
 				agents = string(body)
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents); err != nil {
+			outputs := ""
+			if len(stage.Outputs) > 0 {
+				body, err := json.Marshal(stage.Outputs)
+				if err != nil {
+					return err
+				}
+				outputs = string(body)
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO run_stages(run,position,name,kind,state,outcome,tokens,cost,cost_unknown,duration_millis,error,agents,outputs,detail,stage_group,iteration) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				run.ID, position, stage.Name, stage.Kind, stage.State, stage.Outcome, stage.Tokens, stage.Cost, boolToInt(stage.CostUnknown), stage.DurationMillis, stage.Error, agents, outputs, stage.Detail, stage.Group, stage.Iteration); err != nil {
 				return err
 			}
 		}

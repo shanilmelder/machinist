@@ -414,7 +414,7 @@ func TestWebhookNotifiesOnEngineFailurePaths(t *testing.T) {
 		if err := e.Tick(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if run, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{"steps"}, nil, false); err != nil || run != nil {
+		if run, err := e.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{"steps"}, nil, false, nil); err != nil || run != nil {
 			t.Fatalf("run = %v, err = %v", run, err)
 		}
 		notifier.Wait()

@@ -39,6 +39,42 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- Pipelines can choose their path. A step writes outputs to `$MACHINIST_OUTPUT`, a later step
+  runs only `if` a condition on earlier outputs, outcomes and inputs holds, `continue_on_error`
+  lets a run go on after a failing step, and `$MACHINIST_STOP` ends a run early. Conditions are
+  checked when a pipeline is saved, the editor has **Run only if** and **Keep going if it
+  fails**, and the job page shows each step's outputs and why it was skipped. Runners now say
+  which features they support, and a pipeline that uses these goes only to a runner that has
+  them. See [Conditions, outputs and early stops](docs/factory.md#conditions-outputs-and-early-stops)
+- An agent step can work on a brief instead of the whole job (`task: briefs/implement.md`),
+  and any step can run with repository paths hidden from its working tree (`hide:`). The
+  editor has **Task file** and **Hide while it runs**. See
+  [Task files and hidden paths](docs/factory.md#task-files-and-hidden-paths)
+- Steps can run side by side. A step with `parallel` is a group of 2 to 8 agent or shell
+  branches that run at once in the same workspace; a branch that fails stops the others unless
+  it has `continue_on_error`. Each branch keeps its own output, outputs, tokens and cost, and the
+  job page and Settings draw a group as one box. The editor has a **Parallel** step kind. See
+  [Parallel groups](docs/factory.md#parallel-groups)
+- Steps can repeat. A step with `loop` runs its steps in turn until `until` holds, at most
+  `max` times, so a fix and a review can repeat until the review passes. Running out fails the
+  job unless the loop has `continue_on_error`. The job page numbers each time round, and the
+  editor has a **Loop** step kind. See [Loops](docs/factory.md#loops)
+- The pipeline editor previews the pipeline as a graph, with groups, loops and conditions, and
+  walks it as a dry run: pick what each step does, and see which steps run, which are skipped,
+  and how the job ends. Nothing is saved or run. See
+  [Previewing a pipeline](docs/factory.md#previewing-a-pipeline)
+- Blocks: steps kept apart for many pipelines to use. A step with `uses: <block>` puts the
+  block's steps in its place, named after the step. Edit blocks under **Blocks** in Pipelines
+  and agents, and add one to a pipeline with the editor's **Block** step. See
+  [Blocks](docs/factory.md#blocks)
+- **New pipeline** offers the recipe gallery: pick a recipe to fill in the editor, with the
+  agents it comes with. A new `review-until-accepted` recipe reviews and revises in a loop. See
+  [Pipeline recipes](docs/pipelines.md)
+- Renaming an agent now also renames it in a group's branches and a loop's steps
+- Each save of a pipeline is kept. The editor's **History** lists the versions and restores
+  one. See [Versions](docs/factory.md#versions)
+- A pipeline can set a `budget` in dollars or tokens. A run that reaches it stops before its
+  next step. See [Budgets](docs/factory.md#budgets)
 - A job is a feature or a bug fix: a Type field on the New job form, `kind` in the run API and
   MCP `run_job`, and a `bug` label on a Linear or GitHub issue. The job page shows its branch
 - The default pipeline checks out with `scripts/checkout-worktree.sh`: a git worktree of a copy

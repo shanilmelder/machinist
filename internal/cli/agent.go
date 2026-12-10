@@ -41,7 +41,7 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 				return err
 			}
 			argv, stdin := agent.Command(system, prompt)
-			usagePath := filepath.Join(control, harness.UsageFile)
+			usagePath := harness.UsagePath(control)
 			slot := harness.RecordAgent(usagePath, protocol.Agent{Name: agent.Name, Harness: agent.Harness, Model: agent.Model})
 			code, err := harness.Run(command.Context(), agent.Format(), argv, strings.NewReader(stdin), options.stdout, options.stderr, usagePath, slot)
 			if err != nil {

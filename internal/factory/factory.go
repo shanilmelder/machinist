@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/flow"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -140,6 +142,8 @@ type Preset struct {
 	// request merges.
 	OnMerge []TriggerSpec
 	Steps   []runner.Step
+	// Budget, when set, is what one run may spend on agents.
+	Budget *runner.Budget
 
 	// inheritedNonEmpty records optional inputs on this preset that are
 	// inherited (directly or across a chained trigger/on_merge graph) to
@@ -272,11 +276,49 @@ func cloneTrigger(trigger *runner.Trigger) *runner.Trigger {
 func (p Preset) EffectiveStep(step runner.Step) runner.Step {
 	step.Gate = cloneGate(step.Gate)
 	step.Trigger = cloneTrigger(step.Trigger)
+	step.Hide = slices.Clone(step.Hide)
 	if step.Gate != nil || step.Trigger != nil {
+		return step
+	}
+	if step.Parallel != nil {
+		branches := make([]runner.Step, len(step.Parallel))
+		for index, branch := range step.Parallel {
+			branches[index] = p.EffectiveStep(branch)
+		}
+		step.Parallel = branches
+		return step
+	}
+	if step.Loop != nil {
+		loop := *step.Loop
+		loop.Steps = make([]runner.Step, len(step.Loop.Steps))
+		for index, inner := range step.Loop.Steps {
+			loop.Steps[index] = p.EffectiveStep(inner)
+		}
+		step.Loop = &loop
 		return step
 	}
 	step.Harness, step.Model = harness.MergeOverride(p.Harness, p.Model, step.Harness, step.Model)
 	return step
+}
+
+// RequiredFeatures lists the runner features the pipeline's steps need, such
+// as protocol.FeatureControlFlow. A runner without one of them would run the
+// pipeline wrongly, so it is never given it.
+func (p Preset) RequiredFeatures() []string {
+	var features []string
+	for _, step := range p.Steps {
+		for _, feature := range step.RequiredFeatures() {
+			if !slices.Contains(features, feature) {
+				features = append(features, feature)
+			}
+		}
+	}
+	// The runners that run loops keep budgets.
+	if p.Budget != nil && !slices.Contains(features, protocol.FeatureLoops) {
+		features = append(features, protocol.FeatureLoops)
+	}
+	slices.Sort(features)
+	return features
 }
 
 // WithOverride returns a copy of p with run-level harness and model overrides
@@ -291,13 +333,23 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	// preset model onto a step whose model was cleared by a harness switch.
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
+	overridden.Budget = cloneBudget(p.Budget)
 	if len(p.inheritedNonEmpty) > 0 {
 		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
 	}
 	overridden.Steps = make([]runner.Step, len(p.Steps))
 	for index, step := range p.Steps {
 		effective := p.EffectiveStep(step)
-		if effective.Gate == nil && effective.Trigger == nil {
+		switch {
+		case effective.Parallel != nil:
+			for b, branch := range effective.Parallel {
+				effective.Parallel[b].Harness, effective.Parallel[b].Model = harness.MergeOverride(branch.Harness, branch.Model, harnessName, model)
+			}
+		case effective.Loop != nil:
+			for b, inner := range effective.Loop.Steps {
+				effective.Loop.Steps[b].Harness, effective.Loop.Steps[b].Model = harness.MergeOverride(inner.Harness, inner.Model, harnessName, model)
+			}
+		case effective.Gate == nil && effective.Trigger == nil:
 			effective.Harness, effective.Model = harness.MergeOverride(effective.Harness, effective.Model, harnessName, model)
 		}
 		overridden.Steps[index] = effective
@@ -345,6 +397,8 @@ type Source struct {
 	// Files are the scripts/* and prompts/*.md, by path.
 	Files       map[string]string
 	Automations []Automation
+	// Blocks are steps pipelines use by name. See BlockSpec.
+	Blocks map[string]BlockSpec
 }
 
 // Build checks a source and makes the factory jobs run on.
@@ -383,7 +437,11 @@ func Build(source Source) (*Factory, error) {
 		if !validName.MatchString(name) {
 			return nil, fmt.Errorf("pipeline: invalid name %q", name)
 		}
-		body, err := source.Pipelines[name].YAML()
+		spec, err := expandBlocks(source.Pipelines[name], source.Blocks)
+		if err != nil {
+			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
+		}
+		body, err := spec.YAML()
 		if err != nil {
 			return nil, fmt.Errorf("pipeline: %s: %w", name, err)
 		}
@@ -399,6 +457,11 @@ func Build(source Source) (*Factory, error) {
 	presets, err := resolvePresets(rawPresets)
 	if err != nil {
 		return nil, fmt.Errorf("pipeline: %w", err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(source.Blocks)) {
+		if err := checkBlock(name, source.Blocks[name], factory.Agents, rawPresets); err != nil {
+			return nil, fmt.Errorf("block: %w", err)
+		}
 	}
 	factory.Presets = presets
 	factory.Automations = slices.Clone(source.Automations)
@@ -431,10 +494,10 @@ func ReadDir(directory string) (Source, error) {
 }
 
 // ReadFS reads a factory laid out as files: pipelines/*.yaml (or the older
-// presets/), agents/*.md, scripts/*, prompts/*.md and automations/*.md. Only
+// presets/), agents/*.md, blocks/*.yaml, scripts/*, prompts/*.md and automations/*.md. Only
 // regular files are read, so a link cannot carry another file into runs.
 func ReadFS(fsys fs.FS) (Source, error) {
-	source := Source{Pipelines: map[string]PipelineSpec{}, Agents: map[string]AgentSpec{}, Files: map[string]string{}}
+	source := Source{Pipelines: map[string]PipelineSpec{}, Agents: map[string]AgentSpec{}, Files: map[string]string{}, Blocks: map[string]BlockSpec{}}
 	if err := eachFile(fsys, "agents", ".md", func(name, body string) error {
 		agent, err := harness.ParseAgent(name, body)
 		if err != nil {
@@ -469,6 +532,16 @@ func ReadFS(fsys fs.FS) (Source, error) {
 		}); err != nil {
 			return Source{}, fmt.Errorf("pipeline: %w", err)
 		}
+	}
+	if err := eachFile(fsys, "blocks", ".yaml", func(name, body string) error {
+		spec, err := ParseBlockSpec(name, body)
+		if err != nil {
+			return err
+		}
+		source.Blocks[name] = spec
+		return nil
+	}); err != nil {
+		return Source{}, fmt.Errorf("block: %w", err)
 	}
 	for _, kind := range []struct{ directory, suffix string }{{"prompts", ".md"}, {"scripts", ""}} {
 		entries, err := regularFiles(fsys, kind.directory)
@@ -620,6 +693,9 @@ type rawPreset struct {
 	onMerge     []TriggerSpec
 	hasOnMerge  bool
 	steps       []rawStep
+	// budgetTokens and budgetCost are the budget's fields, each when set.
+	budgetTokens *int64
+	budgetCost   *float64
 }
 
 type rawGate struct {
@@ -886,6 +962,114 @@ type rawStep struct {
 	idleTimeoutMillis int64
 	harness           string
 	model             string
+	// condition is the step's if, when hasCondition. In a pipeline that
+	// extends another, an empty one that is set clears the base step's.
+	condition    string
+	hasCondition bool
+	// continueOnError, when set, says whether the run goes on after the step
+	// fails.
+	continueOnError *bool
+	// agent names the agent an agent step runs; empty for any other step.
+	agent string
+	// task is the file in the control directory the agent works on instead
+	// of the job's prompt, when hasTask. Set but empty, it clears the base
+	// step's.
+	task    string
+	hasTask bool
+	// hide lists the workspace paths taken out of the working tree while the
+	// step runs, when hasHide. Set but empty, it clears the base step's.
+	hide    []string
+	hasHide bool
+	// parallel is a group's branches; a group has no command of its own.
+	parallel []rawStep
+	// loop is a loop's steps and when it ends.
+	loop *rawLoop
+}
+
+// cloneRawStep copies a step deeply enough that changing the copy leaves the
+// original alone.
+func cloneRawStep(step rawStep) rawStep {
+	if step.gate != nil {
+		copiedGate := *step.gate
+		step.gate = &copiedGate
+	}
+	step.trigger = cloneRawTrigger(step.trigger)
+	step.hide = slices.Clone(step.hide)
+	if step.parallel != nil {
+		branches := make([]rawStep, len(step.parallel))
+		for index, branch := range step.parallel {
+			branches[index] = cloneRawStep(branch)
+		}
+		step.parallel = branches
+	}
+	if step.loop != nil {
+		loop := *step.loop
+		loop.steps = make([]rawStep, len(step.loop.steps))
+		for index, inner := range step.loop.steps {
+			loop.steps[index] = cloneRawStep(inner)
+		}
+		step.loop = &loop
+	}
+	return step
+}
+
+// cloneBudget copies a budget.
+func cloneBudget(budget *runner.Budget) *runner.Budget {
+	if budget == nil {
+		return nil
+	}
+	copied := *budget
+	return &copied
+}
+
+// resolvedBudget is a pipeline's budget from its fields, or nil when it has
+// none.
+func resolvedBudget(tokens *int64, cost *float64) *runner.Budget {
+	budget := runner.Budget{}
+	if tokens != nil {
+		budget.Tokens = *tokens
+	}
+	if cost != nil {
+		budget.Cost = *cost
+	}
+	if budget.Tokens == 0 && budget.Cost == 0 {
+		return nil
+	}
+	return &budget
+}
+
+// cloneHide copies hidden paths, leaving none as nil.
+func cloneHide(hide []string) []string {
+	if len(hide) == 0 {
+		return nil
+	}
+	return slices.Clone(hide)
+}
+
+// Limits on a step's task and hide paths.
+const (
+	maxStepPathBytes = 256
+	maxHiddenPaths   = 16
+)
+
+var stepPathSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+// validStepPath checks a task file or hidden path: relative, made of plain
+// segments, never leaving its directory. The runner quotes nothing, so the
+// characters are kept to what needs no quoting.
+func validStepPath(field, path string) error {
+	if path == "" {
+		return fmt.Errorf("%s: a path is empty", field)
+	}
+	if len(path) > maxStepPathBytes {
+		return fmt.Errorf("%s: %q is longer than %d bytes", field, path, maxStepPathBytes)
+	}
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." || !stepPathSegment.MatchString(segment) {
+			return fmt.Errorf("%s: %q must be a relative path of letters, digits, '.', '_' and '-', separated by '/', with no '..'", field, path)
+		}
+	}
+	return nil
 }
 
 // ValidateHarnessOverride checks that value is empty or a supported harness name.
@@ -903,30 +1087,22 @@ func validateHarnessOverride(value string) error { return ValidateHarnessOverrid
 
 func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset, error) {
 	var settings struct {
-		Description string    `yaml:"description"`
-		Extends     string    `yaml:"extends"`
-		Timeout     string    `yaml:"timeout"`
-		Harness     string    `yaml:"harness"`
-		Model       string    `yaml:"model"`
-		RunsOn      *[]string `yaml:"runs_on"`
-		Inputs      map[string]struct {
+		Description string `yaml:"description"`
+		Extends     string `yaml:"extends"`
+		Timeout     string `yaml:"timeout"`
+		Budget      *struct {
+			Tokens *int64   `yaml:"tokens"`
+			Cost   *float64 `yaml:"cost"`
+		} `yaml:"budget"`
+		Harness string    `yaml:"harness"`
+		Model   string    `yaml:"model"`
+		RunsOn  *[]string `yaml:"runs_on"`
+		Inputs  map[string]struct {
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
 		} `yaml:"inputs"`
-		OnMerge yaml.Node `yaml:"on_merge"`
-		Steps   []struct {
-			Name        string         `yaml:"name"`
-			Before      string         `yaml:"before"`
-			After       string         `yaml:"after"`
-			Run         string         `yaml:"run"`
-			Agent       string         `yaml:"agent"`
-			Gate        rawGateYAML    `yaml:"gate"`
-			Trigger     rawTriggerYAML `yaml:"trigger"`
-			Timeout     string         `yaml:"timeout"`
-			IdleTimeout string         `yaml:"idle_timeout"`
-			Harness     string         `yaml:"harness"`
-			Model       string         `yaml:"model"`
-		} `yaml:"steps"`
+		OnMerge yaml.Node  `yaml:"on_merge"`
+		Steps   []stepYAML `yaml:"steps"`
 	}
 	if err := config.DecodeStrict(name, []byte(body), &settings); err != nil {
 		return rawPreset{}, err
@@ -987,117 +1163,388 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
 	}
+	if settings.Budget != nil {
+		budget := settings.Budget
+		if budget.Tokens == nil && budget.Cost == nil {
+			return rawPreset{}, errors.New("budget: give it tokens, cost, or both")
+		}
+		if budget.Tokens != nil && *budget.Tokens < 0 {
+			return rawPreset{}, errors.New("budget: tokens cannot be negative")
+		}
+		if budget.Cost != nil && (*budget.Cost < 0 || math.IsNaN(*budget.Cost) || math.IsInf(*budget.Cost, 0)) {
+			return rawPreset{}, errors.New("budget: cost must be a number of dollars, zero or more")
+		}
+		preset.budgetTokens, preset.budgetCost = budget.Tokens, budget.Cost
+	}
 	if preset.extends == "" && len(settings.Steps) == 0 {
 		return rawPreset{}, errors.New("a pipeline needs at least one step")
 	}
 	names := map[string]bool{}
 	for index, step := range settings.Steps {
-		if !validName.MatchString(step.Name) {
-			return rawPreset{}, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
-		}
-		if names[step.Name] {
-			return rawPreset{}, fmt.Errorf("step %s is listed twice", step.Name)
-		}
-		names[step.Name] = true
-		if err := validateHarnessOverride(step.Harness); err != nil {
-			return rawPreset{}, fmt.Errorf("step %s: %w", step.Name, err)
-		}
-		if step.Before != "" && step.After != "" {
-			return rawPreset{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
-		}
-		if (step.Before != "" || step.After != "") && preset.extends == "" {
-			return rawPreset{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
-		}
-		run := step.Run
-		hasCommand := false
-		var gate *rawGate
-		var trigger *rawTrigger
-		if step.Gate.set && step.Trigger.set {
-			return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
-		}
-		if step.Gate.set {
-			if step.Agent != "" || step.Run != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
-			}
-			if step.Timeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: put timeout inside gate:, not at step level", step.Name)
-			}
-			if step.IdleTimeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
-			}
-			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
-				return rawPreset{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
-			}
-			gateTimeout, err := parseDuration("step "+step.Name+": gate.timeout", step.Gate.timeout)
-			if err != nil {
-				return rawPreset{}, err
-			}
-			gate = &rawGate{
-				message:       step.Gate.message,
-				hasMessage:    step.Gate.hasMessage,
-				timeoutMillis: gateTimeout.Milliseconds(),
-				hasTimeout:    step.Gate.hasTimeout,
-				details:       step.Gate.details,
-				hasDetails:    step.Gate.hasDetails,
-			}
-		} else if step.Trigger.set {
-			if step.Agent != "" || step.Run != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger cannot be combined with agent, run, or gate", step.Name)
-			}
-			if step.Timeout != "" || step.IdleTimeout != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
-			}
-			if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
-				return rawPreset{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
-			}
-			trigger = &rawTrigger{
-				preset:    strings.TrimSpace(step.Trigger.preset),
-				hasPreset: step.Trigger.hasPreset,
-				vars:      maps.Clone(step.Trigger.vars),
-				hasVars:   step.Trigger.hasVars,
-			}
-		} else {
-			switch {
-			case step.Agent != "" && strings.TrimSpace(step.Run) != "":
-				return rawPreset{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
-			case step.Agent != "":
-				if _, ok := agents[step.Agent]; !ok {
-					return rawPreset{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
-				}
-				run = "machinist agent " + step.Agent
-				hasCommand = true
-			case strings.TrimSpace(step.Run) != "":
-				hasCommand = true
-			case preset.extends == "" || step.Run != "":
-				return rawPreset{}, fmt.Errorf("step %s: give it agent or run", step.Name)
-			}
-		}
-		stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
+		parsed, err := parseStep(step, index, preset.extends != "", topLevel, agents, names)
 		if err != nil {
 			return rawPreset{}, err
 		}
-		idleTimeout, err := parseDuration("step "+step.Name+": idle_timeout", step.IdleTimeout)
-		if err != nil {
-			return rawPreset{}, err
-		}
-		preset.steps = append(preset.steps, rawStep{
-			name:              step.Name,
-			before:            step.Before,
-			after:             step.After,
-			run:               run,
-			hasCommand:        hasCommand,
-			gate:              gate,
-			trigger:           trigger,
-			timeoutMillis:     stepTimeout.Milliseconds(),
-			idleTimeoutMillis: idleTimeout.Milliseconds(),
-			harness:           step.Harness,
-			model:             strings.TrimSpace(step.Model),
-		})
+		preset.steps = append(preset.steps, parsed)
 	}
 	if preset.extends == "" && preset.description == "" {
 		return rawPreset{}, errors.New("add a description: one sentence on what a job on this pipeline does")
 	}
 	return preset, nil
+}
+
+// stepYAML is a step as a pipeline file writes it.
+type stepYAML struct {
+	Name        string         `yaml:"name"`
+	Before      string         `yaml:"before"`
+	After       string         `yaml:"after"`
+	Run         string         `yaml:"run"`
+	Agent       string         `yaml:"agent"`
+	Gate        rawGateYAML    `yaml:"gate"`
+	Trigger     rawTriggerYAML `yaml:"trigger"`
+	Timeout     string         `yaml:"timeout"`
+	IdleTimeout string         `yaml:"idle_timeout"`
+	Harness     string         `yaml:"harness"`
+	Model       string         `yaml:"model"`
+	If          *string        `yaml:"if"`
+	// ContinueOnError lets the run go on after the step fails.
+	ContinueOnError *bool `yaml:"continue_on_error"`
+	// Task is the file an agent step works on instead of the prompt.
+	Task *string `yaml:"task"`
+	// Hide lists paths taken out of the working tree while the step runs.
+	Hide *[]string `yaml:"hide"`
+	// Parallel makes the step a group of branches that run side by side.
+	Parallel *[]stepYAML `yaml:"parallel"`
+	// Loop makes the step a loop whose steps run until a condition holds.
+	Loop *loopYAML `yaml:"loop"`
+}
+
+type loopYAML struct {
+	Max   int        `yaml:"max"`
+	Until string     `yaml:"until"`
+	Steps []stepYAML `yaml:"steps"`
+}
+
+// Where a step is: at the top of a pipeline, a group's branch, or one of a
+// loop's steps.
+type stepPlace int
+
+const (
+	topLevel stepPlace = iota
+	inGroup
+	inLoop
+)
+
+// rawLoop is a loop as a pipeline file wrote it.
+type rawLoop struct {
+	max   int
+	until string
+	steps []rawStep
+}
+
+// Limits on a loop.
+const (
+	maxLoopTimes = 10
+	maxLoopSteps = 16
+)
+
+// Limits on a parallel group.
+const (
+	minBranches = 2
+	maxBranches = 8
+)
+
+// parseStep reads one step, or a group and its branches. extends says the
+// pipeline extends another, so a step may change a base step of its name;
+// branch says the step is a group's branch. names holds every step name seen
+// so far, branches included, and gains this one's.
+func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents map[string]harness.Agent, names map[string]bool) (rawStep, error) {
+	if place != topLevel {
+		what := "a branch"
+		if place == inLoop {
+			what = "a loop's step"
+		}
+		switch {
+		case step.Gate.set || step.Trigger.set:
+			return rawStep{}, fmt.Errorf("step %s: %s is an agent or run step, not a gate or trigger", step.Name, what)
+		case step.Parallel != nil || step.Loop != nil:
+			return rawStep{}, fmt.Errorf("step %s: %s cannot hold a group or a loop", step.Name, what)
+		case place == inGroup && step.Hide != nil:
+			return rawStep{}, fmt.Errorf("step %s: a branch cannot hide paths, since every branch shares the working tree; hide them on the group", step.Name)
+		case step.Before != "" || step.After != "":
+			return rawStep{}, fmt.Errorf("step %s: %s cannot set before or after", step.Name, what)
+		case step.Agent == "" && strings.TrimSpace(step.Run) == "":
+			return rawStep{}, fmt.Errorf("step %s: give %s agent or run", step.Name, what)
+		}
+		// A branch or a loop's step is whole even in a pipeline that
+		// extends another.
+		extends = false
+	}
+	if step.Parallel != nil && step.Loop != nil {
+		return rawStep{}, fmt.Errorf("step %s: give it parallel or loop, not both", step.Name)
+	}
+	if step.Parallel != nil {
+		return parseGroup(step, index, extends, agents, names)
+	}
+	if step.Loop != nil {
+		return parseLoop(step, index, extends, agents, names)
+	}
+	if !validName.MatchString(step.Name) {
+		return rawStep{}, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
+	}
+	if names[step.Name] {
+		return rawStep{}, fmt.Errorf("step %s is listed twice", step.Name)
+	}
+	names[step.Name] = true
+	if err := validateHarnessOverride(step.Harness); err != nil {
+		return rawStep{}, fmt.Errorf("step %s: %w", step.Name, err)
+	}
+	if step.Before != "" && step.After != "" {
+		return rawStep{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
+	}
+	if (step.Before != "" || step.After != "") && !extends {
+		return rawStep{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
+	}
+	run := step.Run
+	hasCommand := false
+	var gate *rawGate
+	var trigger *rawTrigger
+	condition := ""
+	if step.If != nil {
+		condition = strings.TrimSpace(*step.If)
+		if condition != "" {
+			if _, err := flow.Parse(condition); err != nil {
+				return rawStep{}, fmt.Errorf("step %s: if: %w", step.Name, err)
+			}
+		}
+	}
+	if step.ContinueOnError != nil && *step.ContinueOnError && (step.Gate.set || step.Trigger.set) {
+		return rawStep{}, fmt.Errorf("step %s: continue_on_error is only for agent and run steps", step.Name)
+	}
+	task := ""
+	if step.Task != nil {
+		task = strings.TrimSpace(*step.Task)
+		if task != "" {
+			if step.Gate.set || step.Trigger.set || strings.TrimSpace(step.Run) != "" {
+				return rawStep{}, fmt.Errorf("step %s: task is only for agent steps", step.Name)
+			}
+			if err := validStepPath("step "+step.Name+": task", task); err != nil {
+				return rawStep{}, err
+			}
+		}
+	}
+	var hide []string
+	if step.Hide != nil {
+		if len(*step.Hide) > 0 && (step.Gate.set || step.Trigger.set) {
+			return rawStep{}, fmt.Errorf("step %s: hide is only for agent and run steps", step.Name)
+		}
+		if len(*step.Hide) > maxHiddenPaths {
+			return rawStep{}, fmt.Errorf("step %s: hide lists more than %d paths", step.Name, maxHiddenPaths)
+		}
+		hide = []string{}
+		for _, path := range *step.Hide {
+			path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+			if err := validStepPath("step "+step.Name+": hide", path); err != nil {
+				return rawStep{}, err
+			}
+			if !slices.Contains(hide, path) {
+				hide = append(hide, path)
+			}
+		}
+	}
+	if step.Gate.set && step.Trigger.set {
+		return rawStep{}, fmt.Errorf("step %s: gate cannot be combined with trigger", step.Name)
+	}
+	if step.Gate.set {
+		if step.Agent != "" || step.Run != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate cannot be combined with agent or run", step.Name)
+		}
+		if step.Timeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: put timeout inside gate:, not at step level", step.Name)
+		}
+		if step.IdleTimeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate steps cannot set idle_timeout", step.Name)
+		}
+		if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+			return rawStep{}, fmt.Errorf("step %s: gate steps cannot set harness or model", step.Name)
+		}
+		gateTimeout, err := parseDuration("step "+step.Name+": gate.timeout", step.Gate.timeout)
+		if err != nil {
+			return rawStep{}, err
+		}
+		gate = &rawGate{
+			message:       step.Gate.message,
+			hasMessage:    step.Gate.hasMessage,
+			timeoutMillis: gateTimeout.Milliseconds(),
+			hasTimeout:    step.Gate.hasTimeout,
+			details:       step.Gate.details,
+			hasDetails:    step.Gate.hasDetails,
+		}
+	} else if step.Trigger.set {
+		if step.Agent != "" || step.Run != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger cannot be combined with agent, run, or gate", step.Name)
+		}
+		if step.Timeout != "" || step.IdleTimeout != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger steps cannot set timeout or idle_timeout", step.Name)
+		}
+		if step.Harness != "" || strings.TrimSpace(step.Model) != "" {
+			return rawStep{}, fmt.Errorf("step %s: trigger steps cannot set harness or model", step.Name)
+		}
+		trigger = &rawTrigger{
+			preset:    strings.TrimSpace(step.Trigger.preset),
+			hasPreset: step.Trigger.hasPreset,
+			vars:      maps.Clone(step.Trigger.vars),
+			hasVars:   step.Trigger.hasVars,
+		}
+	} else {
+		switch {
+		case step.Agent != "" && strings.TrimSpace(step.Run) != "":
+			return rawStep{}, fmt.Errorf("step %s: give it agent or run, not both", step.Name)
+		case step.Agent != "":
+			if _, ok := agents[step.Agent]; !ok {
+				return rawStep{}, fmt.Errorf("step %s: agent %q is not in agents/", step.Name, step.Agent)
+			}
+			run = "machinist agent " + step.Agent
+			hasCommand = true
+		case strings.TrimSpace(step.Run) != "":
+			hasCommand = true
+		case !extends || step.Run != "":
+			return rawStep{}, fmt.Errorf("step %s: give it agent or run", step.Name)
+		}
+	}
+	stepTimeout, err := parseDuration("step "+step.Name+": timeout", step.Timeout)
+	if err != nil {
+		return rawStep{}, err
+	}
+	idleTimeout, err := parseDuration("step "+step.Name+": idle_timeout", step.IdleTimeout)
+	if err != nil {
+		return rawStep{}, err
+	}
+	parsed := rawStep{
+		name:              step.Name,
+		before:            step.Before,
+		after:             step.After,
+		run:               run,
+		hasCommand:        hasCommand,
+		gate:              gate,
+		trigger:           trigger,
+		timeoutMillis:     stepTimeout.Milliseconds(),
+		idleTimeoutMillis: idleTimeout.Milliseconds(),
+		harness:           step.Harness,
+		model:             strings.TrimSpace(step.Model),
+		condition:         condition,
+		hasCondition:      step.If != nil,
+		continueOnError:   step.ContinueOnError,
+		agent:             step.Agent,
+		task:              task,
+		hasTask:           step.Task != nil,
+		hide:              hide,
+		hasHide:           step.Hide != nil,
+	}
+	return parsed, nil
+}
+
+// parseGroup reads a group: a name, maybe if and hide, and its branches.
+func parseGroup(step stepYAML, index int, extends bool, agents map[string]harness.Agent, names map[string]bool) (rawStep, error) {
+	if !validName.MatchString(step.Name) {
+		return rawStep{}, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
+	}
+	if names[step.Name] {
+		return rawStep{}, fmt.Errorf("step %s is listed twice", step.Name)
+	}
+	names[step.Name] = true
+	switch {
+	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
+		return rawStep{}, fmt.Errorf("step %s: a group runs its branches; it cannot have agent, run, gate or trigger of its own", step.Name)
+	case step.Task != nil || step.ContinueOnError != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task and continue_on_error on the branches, not the group", step.Name)
+	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
+		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the branches, not the group", step.Name)
+	case step.Before != "" && step.After != "":
+		return rawStep{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
+	case (step.Before != "" || step.After != "") && !extends:
+		return rawStep{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
+	case len(*step.Parallel) < minBranches || len(*step.Parallel) > maxBranches:
+		return rawStep{}, fmt.Errorf("step %s: a group has %d to %d branches, not %d", step.Name, minBranches, maxBranches, len(*step.Parallel))
+	}
+	// Hide and if read as on any step.
+	shell, err := parseStep(stepYAML{Name: step.Name, Run: "true", If: step.If, Hide: step.Hide}, index, false, topLevel, agents, map[string]bool{})
+	if err != nil {
+		return rawStep{}, err
+	}
+	group := rawStep{
+		name:         step.Name,
+		before:       step.Before,
+		after:        step.After,
+		condition:    shell.condition,
+		hasCondition: shell.hasCondition,
+		hide:         shell.hide,
+		hasHide:      shell.hasHide,
+	}
+	for position, branchStep := range *step.Parallel {
+		branch, err := parseStep(branchStep, position, false, inGroup, agents, names)
+		if err != nil {
+			return rawStep{}, fmt.Errorf("step %s: %w", step.Name, err)
+		}
+		group.parallel = append(group.parallel, branch)
+	}
+	return group, nil
+}
+
+// parseLoop reads a loop: a name, maybe if and continue_on_error, and how
+// many times its steps may run and until what.
+func parseLoop(step stepYAML, index int, extends bool, agents map[string]harness.Agent, names map[string]bool) (rawStep, error) {
+	if !validName.MatchString(step.Name) {
+		return rawStep{}, fmt.Errorf("step %d: invalid name %q", index+1, step.Name)
+	}
+	if names[step.Name] {
+		return rawStep{}, fmt.Errorf("step %s is listed twice", step.Name)
+	}
+	names[step.Name] = true
+	loop := step.Loop
+	switch {
+	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
+		return rawStep{}, fmt.Errorf("step %s: a loop runs its steps; it cannot have agent, run, gate or trigger of its own", step.Name)
+	case step.Task != nil || step.Hide != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task and hide on the loop's steps, not the loop", step.Name)
+	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
+		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the loop's steps, not the loop", step.Name)
+	case step.Before != "" && step.After != "":
+		return rawStep{}, fmt.Errorf("step %s: give it before or after, not both", step.Name)
+	case (step.Before != "" || step.After != "") && !extends:
+		return rawStep{}, fmt.Errorf("step %s: before and after are only allowed in pipelines using extends", step.Name)
+	case loop.Max < 1 || loop.Max > maxLoopTimes:
+		return rawStep{}, fmt.Errorf("step %s: loop.max is how many times the loop may run, 1 to %d", step.Name, maxLoopTimes)
+	case strings.TrimSpace(loop.Until) == "":
+		return rawStep{}, fmt.Errorf("step %s: loop.until is required: the condition that ends the loop", step.Name)
+	case len(loop.Steps) == 0 || len(loop.Steps) > maxLoopSteps:
+		return rawStep{}, fmt.Errorf("step %s: a loop has 1 to %d steps", step.Name, maxLoopSteps)
+	}
+	until := strings.TrimSpace(loop.Until)
+	if _, err := flow.Parse(until); err != nil {
+		return rawStep{}, fmt.Errorf("step %s: loop.until: %w", step.Name, err)
+	}
+	shell, err := parseStep(stepYAML{Name: step.Name, Run: "true", If: step.If}, index, false, topLevel, agents, map[string]bool{})
+	if err != nil {
+		return rawStep{}, err
+	}
+	parsed := rawStep{
+		name:            step.Name,
+		before:          step.Before,
+		after:           step.After,
+		condition:       shell.condition,
+		hasCondition:    shell.hasCondition,
+		continueOnError: step.ContinueOnError,
+		loop:            &rawLoop{max: loop.Max, until: until},
+	}
+	for position, inner := range loop.Steps {
+		innerStep, err := parseStep(inner, position, false, inLoop, agents, names)
+		if err != nil {
+			return rawStep{}, fmt.Errorf("step %s: %w", step.Name, err)
+		}
+		parsed.loop.steps = append(parsed.loop.steps, innerStep)
+	}
+	return parsed, nil
 }
 
 // resolvePresets expands extends chains and applies preset-level harness/model
@@ -1147,6 +1594,13 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			merged.runsOn = slices.Clone(current.runsOn)
 			merged.hasRunsOn = true
 		}
+		merged.budgetTokens, merged.budgetCost = base.budgetTokens, base.budgetCost
+		if current.budgetTokens != nil {
+			merged.budgetTokens = current.budgetTokens
+		}
+		if current.budgetCost != nil {
+			merged.budgetCost = current.budgetCost
+		}
 		if current.hasOnMerge {
 			merged.onMerge = cloneTriggerSpecs(current.onMerge)
 			merged.hasOnMerge = true
@@ -1180,6 +1634,22 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			if harnessChanged && step.harness == "" && step.gate == nil && step.trigger == nil {
 				merged.steps[i].model = ""
 			}
+			if harnessChanged && step.parallel != nil {
+				merged.steps[i] = cloneRawStep(step)
+				for b, branch := range merged.steps[i].parallel {
+					if branch.harness == "" {
+						merged.steps[i].parallel[b].model = ""
+					}
+				}
+			}
+			if harnessChanged && step.loop != nil {
+				merged.steps[i] = cloneRawStep(step)
+				for b, inner := range merged.steps[i].loop.steps {
+					if inner.harness == "" {
+						merged.steps[i].loop.steps[b].model = ""
+					}
+				}
+			}
 			baseStepNames[step.name] = true
 		}
 		afterOffsets := make(map[string]int)
@@ -1197,6 +1667,31 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					return rawPreset{}, fmt.Errorf("%s: step %s: before and after cannot be used when overriding an existing step", name, override.name)
 				}
 				existing := merged.steps[idx]
+				if override.parallel != nil || override.loop != nil {
+					// A group or a loop replaces the base step whole.
+					replaced := cloneRawStep(override)
+					replaced.before, replaced.after = "", ""
+					merged.steps[idx] = replaced
+					continue
+				}
+				if existing.parallel != nil {
+					switch {
+					case override.gate != nil || override.trigger != nil || override.hasCommand:
+						// Turning a group into another kind drops its branches.
+						existing.parallel, existing.hide = nil, nil
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.continueOnError != nil || override.hasTask:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a group; put timeout, idle_timeout, harness, model, task and continue_on_error on its branches", name, override.name)
+					}
+				}
+				if existing.loop != nil {
+					switch {
+					case override.gate != nil || override.trigger != nil || override.hasCommand:
+						// Turning a loop into another kind drops its steps.
+						existing.loop = nil
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.hasTask || override.hasHide:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a loop; put timeout, idle_timeout, harness, model, task and hide on its steps", name, override.name)
+					}
+				}
 				switch {
 				case override.gate != nil:
 					if existing.gate != nil {
@@ -1217,6 +1712,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					} else {
 						copiedGate := *override.gate
 						existing.gate = &copiedGate
+						existing.continueOnError = nil
+						existing.agent, existing.task, existing.hide = "", "", nil
 						existing.trigger = nil
 						existing.run = ""
 						existing.hasCommand = false
@@ -1250,6 +1747,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.trigger = mergedTrigger
 					} else {
 						existing.trigger = cloneRawTrigger(override.trigger)
+						existing.continueOnError = nil
+						existing.agent, existing.task, existing.hide = "", "", nil
 						existing.gate = nil
 						existing.run = ""
 						existing.hasCommand = false
@@ -1263,6 +1762,11 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					existing.trigger = nil
 					existing.run = override.run
 					existing.hasCommand = true
+					// A run step has no task, so changing an agent step into
+					// one drops the base step's.
+					if existing.agent = override.agent; existing.agent == "" {
+						existing.task = ""
+					}
 					if override.timeoutMillis > 0 {
 						existing.timeoutMillis = override.timeoutMillis
 					}
@@ -1298,18 +1802,32 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 						existing.harness, existing.model = harness.MergeOverride(existing.harness, existing.model, override.harness, override.model)
 					}
 				}
+				if override.hasCondition {
+					existing.condition = override.condition
+					existing.hasCondition = true
+				}
+				if override.continueOnError != nil {
+					if *override.continueOnError && (existing.gate != nil || existing.trigger != nil) {
+						return rawPreset{}, fmt.Errorf("%s: step %s: continue_on_error is only for agent and run steps", name, override.name)
+					}
+					existing.continueOnError = override.continueOnError
+				}
+				if override.hasTask {
+					existing.task = override.task
+				}
+				if override.hasHide {
+					if len(override.hide) > 0 && (existing.gate != nil || existing.trigger != nil) {
+						return rawPreset{}, fmt.Errorf("%s: step %s: hide is only for agent and run steps", name, override.name)
+					}
+					existing.hide = slices.Clone(override.hide)
+				}
 				merged.steps[idx] = existing
 				continue
 			}
-			if !override.hasCommand && override.gate == nil && override.trigger == nil {
+			if !override.hasCommand && override.gate == nil && override.trigger == nil && override.parallel == nil && override.loop == nil {
 				return rawPreset{}, fmt.Errorf("%s: step %s: not in base pipeline %q; give it agent, run, gate, or trigger to add a new step", name, override.name, current.extends)
 			}
-			inserted := override
-			if inserted.gate != nil {
-				copiedGate := *inserted.gate
-				inserted.gate = &copiedGate
-			}
-			inserted.trigger = cloneRawTrigger(inserted.trigger)
+			inserted := cloneRawStep(override)
 			inserted.before, inserted.after = "", ""
 			switch {
 			case override.before != "":
@@ -1351,6 +1869,30 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				break
 			}
 		}
+		// command resolves an agent or run step, or a group's branch.
+		command := func(step rawStep) (runner.Step, error) {
+			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
+			run := step.run
+			if step.task != "" {
+				if step.agent == "" {
+					return runner.Step{}, fmt.Errorf("%s: step %s: task is only for agent steps", name, step.name)
+				}
+				// validStepPath keeps the path to characters that need no quoting.
+				run = "machinist agent " + step.agent + ` --task-file "$MACHINIST_DIR/` + step.task + `"`
+			}
+			return runner.Step{
+				Name:              step.name,
+				Run:               run,
+				Task:              step.task,
+				Hide:              cloneHide(step.hide),
+				TimeoutMillis:     step.timeoutMillis,
+				IdleTimeoutMillis: step.idleTimeoutMillis,
+				Harness:           effHarness,
+				Model:             effModel,
+				If:                step.condition,
+				ContinueOnError:   step.continueOnError != nil && *step.continueOnError,
+			}, nil
+		}
 		steps := make([]runner.Step, len(done.steps))
 		for i, step := range done.steps {
 			if step.gate != nil {
@@ -1378,6 +1920,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				}
 				steps[i] = runner.Step{
 					Name: step.name,
+					If:   step.condition,
 					Gate: &runner.Gate{
 						Message:       msg,
 						TimeoutMillis: step.gate.timeoutMillis,
@@ -1397,6 +1940,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				}
 				steps[i] = runner.Step{
 					Name: step.name,
+					If:   step.condition,
 					Trigger: &runner.Trigger{
 						Preset: targetPreset,
 						Vars:   triggerVars,
@@ -1404,15 +1948,50 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				}
 				continue
 			}
-			effHarness, effModel := harness.MergeOverride(done.harness, done.model, step.harness, step.model)
-			steps[i] = runner.Step{
-				Name:              step.name,
-				Run:               step.run,
-				TimeoutMillis:     step.timeoutMillis,
-				IdleTimeoutMillis: step.idleTimeoutMillis,
-				Harness:           effHarness,
-				Model:             effModel,
+			if step.loop != nil {
+				loop := runner.Step{
+					Name:            step.name,
+					If:              step.condition,
+					ContinueOnError: step.continueOnError != nil && *step.continueOnError,
+					Loop:            &runner.Loop{Max: step.loop.max, Until: step.loop.until},
+				}
+				for _, inner := range step.loop.steps {
+					resolved, err := command(inner)
+					if err != nil {
+						return nil, err
+					}
+					loop.Loop.Steps = append(loop.Loop.Steps, resolved)
+				}
+				steps[i] = loop
+				continue
 			}
+			if step.parallel != nil {
+				group := runner.Step{Name: step.name, If: step.condition, Hide: cloneHide(step.hide)}
+				for _, branch := range step.parallel {
+					resolved, err := command(branch)
+					if err != nil {
+						return nil, err
+					}
+					group.Parallel = append(group.Parallel, resolved)
+				}
+				steps[i] = group
+				continue
+			}
+			resolved, err := command(step)
+			if err != nil {
+				return nil, err
+			}
+			steps[i] = resolved
+		}
+		seen := map[string]bool{}
+		for _, step := range runner.Flatten(steps) {
+			if seen[step.Name] {
+				return nil, fmt.Errorf("%s: step %s is listed twice; a branch's name must differ from every other step's", name, step.Name)
+			}
+			seen[step.Name] = true
+		}
+		if err := validateConditions(steps, done.inputs); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
 		}
 		presets[name] = Preset{
 			Name:        done.name,
@@ -1424,6 +2003,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			RunsOn:      slices.Clone(done.runsOn),
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
+			Budget:      resolvedBudget(done.budgetTokens, done.budgetCost),
 			Steps:       steps,
 		}
 	}
@@ -1770,4 +2350,75 @@ func parseAutomation(name, body string) (Automation, error) {
 		Prompt:     strings.TrimSpace(prompt),
 		Cron:       cron,
 	}, nil
+}
+
+// validateConditions checks every step's if, once extends is expanded: each
+// steps.<step> must name a step earlier in the pipeline, and each
+// inputs.<name> an input the pipeline declares.
+func validateConditions(steps []runner.Step, inputs map[string]Input) error {
+	earlier := map[string]bool{}
+	// check reads one condition: field names it in an error, as if or
+	// loop.until.
+	check := func(name, field, source string, branch bool) error {
+		if source == "" {
+			return nil
+		}
+		condition, err := flow.Parse(source)
+		if err != nil {
+			return fmt.Errorf("step %s: %s: %w", name, field, err)
+		}
+		for _, ref := range condition.References() {
+			switch ref.Kind {
+			case "input":
+				if _, ok := inputs[ref.Name]; !ok {
+					return fmt.Errorf("step %s: %s: %s is not an input of this pipeline", name, field, ref)
+				}
+			default:
+				// A loop's step may read itself as it last ran.
+				if ref.Step == name && !earlier[ref.Step] {
+					return fmt.Errorf("step %s: %s: %s is this step; a condition can only read earlier steps", name, field, ref)
+				}
+				if !earlier[ref.Step] {
+					if branch {
+						return fmt.Errorf("step %s: %s: %s names no earlier step; a branch can read only steps before its group", name, field, ref)
+					}
+					return fmt.Errorf("step %s: %s: %s names no earlier step", name, field, ref)
+				}
+			}
+		}
+		return nil
+	}
+	for _, step := range steps {
+		if err := check(step.Name, "if", step.If, false); err != nil {
+			return err
+		}
+		if step.Loop != nil {
+			// A loop's steps and its until read the steps before it, the
+			// loop itself, and any of its steps, as they last ran.
+			earlier[step.Name] = true
+			for _, inner := range step.Loop.Steps {
+				earlier[inner.Name] = true
+			}
+			for _, inner := range step.Loop.Steps {
+				if err := check(inner.Name, "if", inner.If, false); err != nil {
+					return fmt.Errorf("step %s: %w", step.Name, err)
+				}
+			}
+			if err := check(step.Name, "loop.until", step.Loop.Until, false); err != nil {
+				return err
+			}
+			continue
+		}
+		// A branch reads the steps before its group, never a sibling.
+		for _, branch := range step.Parallel {
+			if err := check(branch.Name, "if", branch.If, true); err != nil {
+				return fmt.Errorf("step %s: %w", step.Name, err)
+			}
+		}
+		earlier[step.Name] = true
+		for _, branch := range step.Parallel {
+			earlier[branch.Name] = true
+		}
+	}
+	return nil
 }
