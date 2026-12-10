@@ -35,3 +35,8 @@ Blocked by: 1
 ```
 
 `Blocked by` lists task numbers, or `none`.
+
+If the control directory has `issue-template.md`, each task is filed as an issue from that
+template. Write each task's text in its sections: under its headings, in its order, filling in
+what each `<!-- comment -->` asks for in place of the comment, and ticking the checkboxes that
+apply. Keep the `Blocked by` line first, and use no heading of the form `## <n>.` inside a task.

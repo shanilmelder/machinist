@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -52,7 +53,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 
 // newFileIssuesCommand files an approved plan's tasks as GitHub issues.
 func newFileIssuesCommand(options *commandOptions) *cobra.Command {
-	var label string
+	var label, template string
 	var start bool
 	command := &cobra.Command{
 		Use:   "file-issues",
@@ -62,14 +63,15 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 			"A task whose title an open issue already has keeps that issue. Each issue says which issues block it, linked " +
 			"as GitHub's blocked-by relation where the repository allows. With --start, the tasks nothing blocks get " +
 			"--label, so Machinist starts them when that label's author may start jobs. result.md is a checklist of " +
-			"them all, which Machinist posts on the issue the job came from.",
+			"them all, which Machinist posts on the issue the job came from. With --template, each issue is filed from " +
+			"that issue template in the checked-out repository: its title prefix, labels and assignees.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
 			if err != nil {
 				return err
 			}
-			return ship.FileIssues(command.Context(), ship.FileIssuesOptions{
+			fileOptions := ship.FileIssuesOptions{
 				Control: control,
 				Repo:    os.Getenv("MACHINIST_REPO"),
 				JobID:   os.Getenv("MACHINIST_JOB_ID"),
@@ -77,12 +79,48 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 				Start:   start,
 				GH:      runGH,
 				Log:     options.stdout,
-			})
+			}
+			if template != "" {
+				loaded, err := ship.LoadIssueTemplate(".", template)
+				if err != nil {
+					return err
+				}
+				fileOptions.Template = &loaded
+			}
+			return ship.FileIssues(command.Context(), fileOptions)
 		},
 	}
 	command.Flags().StringVar(&label, "label", "machinist", "the label that has Machinist start a job on an issue")
 	command.Flags().BoolVar(&start, "start", false, "label the tasks nothing blocks, so Machinist starts them")
+	command.Flags().StringVar(&template, "template", "", "an issue template in .github/ISSUE_TEMPLATE, by name (feature) or path, to file each issue from")
 	return command
+}
+
+// newIssueTemplateCommand hands a planner the issue template its tasks are
+// written in.
+func newIssueTemplateCommand(options *commandOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "issue-template <name>",
+		Short: "Write a GitHub issue template's body to issue-template.md, for a planner to follow, inside a step",
+		Long: "Read the issue template <name> from .github/ISSUE_TEMPLATE in the checked-out repository, by its file name " +
+			"with or without its extension (feature, bug_report.yml) or by its path in the repository, and write its body " +
+			"to issue-template.md in the control directory. A Markdown template's body is written as it is; an issue form's " +
+			"fields become the \"### <label>\" sections GitHub files a form as. A planner writes each task's text in those " +
+			"sections, and machinist file-issues --template files them with the template's title prefix, labels and assignees.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			control, err := controlDirectory("issue-template")
+			if err != nil {
+				return err
+			}
+			template, err := ship.WriteIssueTemplate(".", control, args[0])
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(options.stdout, "The plan's tasks follow %s, with the sections %s\n", template.Path, strings.Join(template.Sections, ", "))
+			return nil
+		},
+	}
 }
 
 // newPushCommand pushes the job's branch. A push GitHub rejects fails the step

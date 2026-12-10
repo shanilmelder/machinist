@@ -138,8 +138,11 @@ type FileIssuesOptions struct {
 	// Start adds Label to each task nothing blocks. Otherwise the checklist
 	// says which to label.
 	Start bool
-	GH    GH
-	Log   io.Writer
+	// Template, when set, is the issue template each issue is filed from:
+	// its title prefix, labels and assignees.
+	Template *IssueTemplate
+	GH       GH
+	Log      io.Writer
 }
 
 // filedIssue is a task's issue: one filed now, or one already open with its
@@ -190,6 +193,24 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	parent := parentIssue(options)
 
 	filed := make([]filedIssue, 0, len(tasks))
+	if options.Template != nil {
+		// The trigger label starts a job, so a template that carries it would
+		// start blocked tasks before what they wait on merges.
+		if template := *options.Template; options.Label != "" && slices.Contains(template.Labels, options.Label) {
+			template.Labels = slices.DeleteFunc(slices.Clone(template.Labels), func(label string) bool { return label == options.Label })
+			fmt.Fprintf(options.Log, "Leaving %s's label %q off the issues: it starts jobs, which --start does for the tasks nothing blocks\n", template.Path, options.Label)
+			options.Template = &template
+		}
+		for index := range tasks {
+			tasks[index].Title = options.Template.IssueTitle(tasks[index].Title)
+			if len(tasks[index].Title) > 256 {
+				return fmt.Errorf("task %d's title is longer than 256 characters with the template's %q", tasks[index].Number, options.Template.Title)
+			}
+			if missing := options.Template.missingSections(tasks[index].Body); len(missing) > 0 {
+				fmt.Fprintf(options.Log, "Task %d leaves out the sections %s of %s\n", tasks[index].Number, quoteAll(missing), options.Template.Path)
+			}
+		}
+	}
 	for _, task := range tasks {
 		issue := filedIssue{Task: task}
 		if existing, ok := open[task.Title]; ok {
@@ -249,7 +270,16 @@ func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]gith
 }
 
 func createIssue(ctx context.Context, options FileIssuesOptions, task Task, body string) (githubIssue, error) {
-	stdout, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues", options.Repo), "-f", "title="+task.Title, "-f", "body="+body)
+	args := []string{"api", "--method", "POST", fmt.Sprintf("repos/%s/issues", options.Repo), "-f", "title=" + task.Title, "-f", "body=" + body}
+	if options.Template != nil {
+		for _, label := range options.Template.Labels {
+			args = append(args, "-f", "labels[]="+label)
+		}
+		for _, assignee := range options.Template.Assignees {
+			args = append(args, "-f", "assignees[]="+assignee)
+		}
+	}
+	stdout, stderr, err := options.GH(ctx, args...)
 	if err != nil {
 		return githubIssue{}, errors.New(ghError(stderr, err))
 	}
@@ -341,6 +371,14 @@ func issuesSummary(filed []filedIssue, label string, started bool) string {
 	}
 	fmt.Fprintf(&summary, "Label each blocked issue `%s` once the issues it waits on have merged.\n", label)
 	return summary.String()
+}
+
+func quoteAll(items []string) string {
+	quoted := make([]string, len(items))
+	for index, item := range items {
+		quoted[index] = strconv.Quote(item)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func plural(count int, one, many string) string {

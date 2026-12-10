@@ -36,7 +36,7 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs`, gate, trigger step | The [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) pipeline |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run` override (`MACHINIST_AUTO_MERGE=false`) | Nothing |
 | [`review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml) | Changes that should pass a fresh review before a pull request opens | `extends: default`, `loop`, step outputs, `if`, gate, `budget` | Nothing |
-| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues` | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) set up to start jobs |
+| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues`, issue templates | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) set up to start jobs |
 
 ## Plan, then file issues
 
@@ -68,6 +68,25 @@ With the `start` input set to `yes`, it labels the tasks nothing blocks itself. 
 only if the step's GitHub token belongs to someone in `allowed_users`: a runner's own
 `GH_TOKEN` of such a person, not a GitHub App, whose issues are labeled by its bot. Set
 `label` if your trigger label is not `machinist`.
+
+### Following an issue template
+
+If the repository files issues from a template, set the `template` input to one of the
+templates in its `.github/ISSUE_TEMPLATE`: by file name, with or without the extension
+(`feature`, `bug_report.yml`), or by its path in the repository. Then:
+
+- An `issue-template` step runs `machinist issue-template`, which writes the template's body
+  to `issue-template.md` in the control directory. An issue form's fields become the
+  `### <label>` sections GitHub files a form as, with each field's description as a comment.
+- The planner writes each task in those sections, so the plan you approve already reads like
+  the issues it files.
+- `machinist file-issues --template` files each issue with the template's `title` prefix,
+  `labels` and `assignees`. It logs each task that leaves out one of the template's sections,
+  and leaves your trigger label off even if the template carries it, so blocked tasks do not
+  start early.
+
+A template's other settings, such as an issue form's required fields, are checked only by
+GitHub's web form, not by the API that files the issues.
 
 Start it from a GitHub issue that states the goal, with the `pipeline:plan-to-issues` label
 alongside the trigger label, or from **New job** with the pipeline `plan-to-issues`. The

@@ -7,6 +7,10 @@
 # github_issues.allowed_users adds its label, so by default the issues wait for
 # you to label them: the unblocked ones first, then each blocked one once what
 # it waits on merges. The issue the job came from gets a checklist of them all.
+#
+# Set the template input to one of the repository's issue templates, such as
+# feature or bug_report.yml, and the planner writes each task in its sections,
+# and each issue gets its title prefix, labels and assignees.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work.
 timeout: 1h
 
@@ -17,11 +21,21 @@ inputs:
   label:
     description: The label that has Machinist start a job on an issue (github_issues.label)
     default: machinist
+  template:
+    description: An issue template in the repository's .github/ISSUE_TEMPLATE, by name (feature, bug_report.yml) or path, for each issue to follow; empty for none
+    default: ""
 
 steps:
   - name: checkout
     timeout: 5m
     run: checkout-worktree.sh
+
+  - name: issue-template
+    timeout: 1m
+    run: |
+      if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
+        machinist issue-template "$MACHINIST_INPUT_TEMPLATE"
+      fi
 
   - name: plan
     timeout: 30m
@@ -36,8 +50,11 @@ steps:
   - name: file-issues
     timeout: 10m
     run: |
+      set -- --label "$MACHINIST_INPUT_LABEL"
       if [ "$MACHINIST_INPUT_START" = yes ]; then
-        machinist file-issues --label "$MACHINIST_INPUT_LABEL" --start
-      else
-        machinist file-issues --label "$MACHINIST_INPUT_LABEL"
+        set -- "$@" --start
       fi
+      if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
+        set -- "$@" --template "$MACHINIST_INPUT_TEMPLATE"
+      fi
+      machinist file-issues "$@"

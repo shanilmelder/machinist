@@ -44,6 +44,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   `machinist file-issues`, linked to the issues that block it, with a checklist on the issue
   the job came from. See
   [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
+- `plan-to-issues` can follow one of the repository's GitHub issue templates, Markdown or
+  issue form: set its `template` input. The planner writes each task in the template's
+  sections (`machinist issue-template`), and `machinist file-issues --template` files each
+  issue with the template's title prefix, labels and assignees. See
+  [Following an issue template](docs/pipelines.md#following-an-issue-template)
 - Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
   servers in Settings → Pipelines and agents → MCP servers, then tick the tools and servers on
   each agent (`tools:` and `mcp:` in its file). A server names its secrets as `${NAME}`, which
