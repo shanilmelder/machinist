@@ -54,6 +54,43 @@ const (
 // Features is everything this version of the runner supports.
 var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt}
 
+// MCPDiscoveryPoll is a runner asking for an MCP server to list the tools
+// of. Env names the environment variables its steps get, never their values,
+// so it is given only servers whose secrets it has.
+type MCPDiscoveryPoll struct {
+	Env []string `json:"env"`
+	// Stdio says the runner starts a stdio server where its agents would, so
+	// it can list the tools of one.
+	Stdio bool `json:"stdio"`
+}
+
+// MCPDiscovery is an MCP server to list the tools of, as its mcp/<name>.json
+// holds it. An empty Server means there is none.
+type MCPDiscovery struct {
+	Server string `json:"server,omitempty"`
+	Body   string `json:"body,omitempty"`
+}
+
+// MCPDiscoveryResult is what a runner found on a server: its tools, or why it
+// could not list them. Body is the server it was given.
+type MCPDiscoveryResult struct {
+	Server string    `json:"server"`
+	Body   string    `json:"body"`
+	Tools  []MCPTool `json:"tools"`
+	Error  string    `json:"error,omitempty"`
+}
+
+// MCPTool is one tool an MCP server offers, with what the server says of it.
+type MCPTool struct {
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	// ReadOnly says the tool changes nothing; Destructive that it may
+	// delete or overwrite. Both are the server's own hints.
+	ReadOnly    bool `json:"read_only,omitempty"`
+	Destructive bool `json:"destructive,omitempty"`
+}
+
 type HeartbeatResponse struct {
 	Cancel bool `json:"cancel"`
 }

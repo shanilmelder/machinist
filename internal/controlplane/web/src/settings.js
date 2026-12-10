@@ -196,7 +196,12 @@ export function agentFrontMatter(agent) {
   if (agent.model) lines.push(`model: ${agent.model}`);
   if (agent.command) lines.push(`command: ${agent.command}`);
   if (agent.tools?.length) lines.push(`tools: [${agent.tools.join(", ")}]`);
-  if (agent.mcp?.length) lines.push(`mcp: [${agent.mcp.join(", ")}]`);
+  const limits = agent.mcp_tools || {};
+  if (agent.mcp?.length && !agent.mcp.some(server => limits[server])) lines.push(`mcp: [${agent.mcp.join(", ")}]`);
+  else if (agent.mcp?.length) {
+    lines.push("mcp:");
+    for (const server of agent.mcp) lines.push(`  ${server}: ${limits[server] ? `[${limits[server].join(", ")}]` : "all"}`);
+  }
   return lines.join("\n");
 }
 

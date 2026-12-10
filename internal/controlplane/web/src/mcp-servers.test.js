@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bodyVariables, emptyServerForm, formServer, isMcpPath, looksLikeSecret, mcpName, mcpPath, serverBody, serverForm, serverProblems, serverSummary, serverVariables, splitTools, toolProblem } from "./mcp-servers.js";
+import { bodyVariables, discoveryBusy, discoveryStatus, limitedTools, mcpToolProblem, toolChoices, emptyServerForm, formServer, isMcpPath, looksLikeSecret, mcpName, mcpPath, serverBody, serverForm, serverProblems, serverSummary, serverVariables, splitTools, toolProblem } from "./mcp-servers.js";
 
 const linear = `{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer \${LINEAR_API_KEY}"}}`;
 
@@ -62,4 +62,29 @@ test("tool names are read from commas or spaces and checked", () => {
   assert.deepEqual(splitTools(" Read, Grep  Glob,,"), ["Read", "Grep", "Glob"]);
   assert.equal(toolProblem(["Read", "Grep"]), "");
   assert.match(toolProblem(["Bash(git *)"]), /not a tool's name/);
+});
+
+test("a server's tools say whether a runner is listing them, could not, or found them", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  assert.deepEqual(discoveryStatus(undefined, now), { tone: "none", text: "Its tools have not been listed." });
+  assert.equal(discoveryStatus({ state: "pending", needs: ["LINEAR_API_KEY", "TEAM"], runners: [], tools: [] }, now).text, "Waiting for an online runner with LINEAR_API_KEY and TEAM in its env.");
+  assert.equal(discoveryStatus({ state: "pending", needs: [], runners: ["mac"], tools: [] }, now).tone, "busy");
+  assert.equal(discoveryStatus({ state: "running", runner: "mac", tools: [] }, now).text, "mac is listing its tools…");
+  assert.equal(discoveryStatus({ state: "idle", error: "connect: 401", tools: [] }, now).text, "Could not list its tools: connect: 401");
+  const found = { state: "idle", tools: [{ name: "a" }, { name: "b" }], tools_runner: "mac", tools_at: "2026-12-10T10:00:00Z" };
+  assert.deepEqual(discoveryStatus(found, now), { tone: "done", text: "2 tools, listed by mac 2 hours ago." });
+  assert.equal(discoveryStatus({ ...found, stale: true }, now).tone, "warning");
+  assert.ok(discoveryBusy({ state: "running" }) && discoveryBusy({ state: "pending", runners: ["mac"] }));
+  // Waiting for a runner that is not there, the page need not look again.
+  assert.ok(!discoveryBusy({ state: "pending", runners: [] }) && !discoveryBusy({ state: "idle" }) && !discoveryBusy(undefined));
+});
+
+test("an agent limits only the servers it uses, and keeps tools a server no longer offers", () => {
+  assert.deepEqual(limitedTools(["linear", "sentry"], { linear: ["get_issue"], github: ["x"] }), { linear: ["get_issue"] });
+  const discovery = { tools_at: "2026-12-10T10:00:00Z", tools: [{ name: "get_issue", read_only: true }] };
+  assert.deepEqual(toolChoices(discovery, ["get_issue", "old_tool"]).map(tool => [tool.name, tool.offered]), [["get_issue", true], ["old_tool", false]]);
+  // Before any listing, a typed tool is not marked as gone.
+  assert.deepEqual(toolChoices(undefined, ["get_issue"]).map(tool => tool.offered), [true]);
+  assert.equal(mcpToolProblem(["get-issue", "list_issues"]), "");
+  assert.match(mcpToolProblem(["get issue"]), /not an MCP tool's name/);
 });

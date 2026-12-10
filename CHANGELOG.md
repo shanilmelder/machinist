@@ -39,11 +39,18 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- A `plan-to-issues` recipe breaks a goal too large for one pull request into small tasks,
+  waits for a person to approve the plan, then files each task as a GitHub issue with
+  `machinist file-issues`, linked to the issues that block it, with a checklist on the issue
+  the job came from. See
+  [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
 - Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
   servers in Settings → Pipelines and agents → MCP servers, then tick the tools and servers on
   each agent (`tools:` and `mcp:` in its file). A server names its secrets as `${NAME}`, which
   each runner fills in from `env` in its `runner.yaml`, so no secret reaches the control plane.
-  Pipelines that use them need runners from this version. See
+  Pipelines that use them need runners from this version. An agent can be given only some of
+  a server's tools (`mcp: {linear: [get_issue]}`), picked from the tools a runner with the
+  server's secrets lists, with each tool's read-only and destructive hints. See
   [Tools and MCP servers](docs/factory.md#tools-and-mcp-servers)
 - Pipelines can choose their path. A step writes outputs to `$MACHINIST_OUTPUT`, a later step
   runs only `if` a condition on earlier outputs, outcomes and inputs holds, `continue_on_error`

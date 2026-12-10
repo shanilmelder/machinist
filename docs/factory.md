@@ -982,6 +982,34 @@ have fails the step before the agent starts:
 `MCP server linear: LINEAR_API_KEY is not set on this runner; add it to env in runner.yaml`.
 A `stdio` server runs on the runner, so the runner needs its program.
 
+#### Some of a server's tools
+
+An agent may use only some of a server's tools. Map each server to `all`, or to the tools it
+may use:
+
+```yaml
+mcp:
+  linear: [get_issue, list_issues, create_comment]
+  sentry: all
+```
+
+Such an agent runs in Claude Code's `dontAsk` permission mode with `--allowedTools`, instead
+of skipping permission checks, so a tool it is not given is refused. It is given its built-in
+`tools`, or Claude Code's usual ones when it lists none (`Bash`, `Edit`, `Glob`, `Grep`,
+`NotebookEdit`, `Read`, `Write`, `WebFetch`, `WebSearch`, `Task`, `Skill`, `TodoWrite` and
+`ToolSearch`), each tool listed for a limited server, and every tool of a server set to `all`.
+
+To pick from a server's tools instead of typing their names, a runner lists them. Saving a
+server, or choosing **List tools** on it, asks for a runner that has every `${NAME}` the
+server names in its `env`. That runner connects to the server, as its agents would, and sends
+back each tool's name, description, and whether the server says it is read-only or
+destructive. Only the variables' names leave the runner, never their values. A runner on
+Kubernetes does not list tools, because its secrets are in the cluster; a Docker runner lists
+only `http` and `sse` servers, because its agents start `stdio` servers in their containers.
+The agent dialog then shows the tools with their hints, can pick only the read-only ones, and
+marks a tool the agent was given that the server no longer offers. A server that changed
+since its tools were listed says so until they are listed again.
+
 Only `claude` can do this so far. An agent with `tools` or `mcp` on another harness is
 refused when it is saved, and so is a step or pipeline that switches one to another harness.
 A job that does so fails at that step rather than run the agent with every tool. A pipeline

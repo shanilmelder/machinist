@@ -1,0 +1,367 @@
+package ship
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// PlanFile is the plan a planner agent writes and a person approves, in the
+// control directory.
+const PlanFile = "plan.md"
+
+// maxPlanTasks bounds how many issues one plan files.
+const maxPlanTasks = 20
+
+// Task is one task of a plan: a small pull request's worth of work.
+type Task struct {
+	Number    int
+	Title     string
+	Body      string
+	BlockedBy []int
+}
+
+var (
+	taskHeading = regexp.MustCompile(`^## (\d+)\.\s+(.+?)\s*$`)
+	blockedLine = regexp.MustCompile(`(?i)^blocked by:\s*(.*?)\s*$`)
+)
+
+// ParsePlan reads a plan's tasks. Each task is a "## <n>. <title>" heading,
+// numbered from 1 in order, then a "Blocked by: none" or "Blocked by: 1, 2"
+// line naming earlier tasks, then the task's text.
+func ParsePlan(plan string) ([]Task, error) {
+	var tasks []Task
+	var current *Task
+	expectBlocked := false
+	finish := func() error {
+		if current == nil {
+			return nil
+		}
+		if expectBlocked {
+			return fmt.Errorf("task %d has no \"Blocked by:\" line under its title", current.Number)
+		}
+		current.Body = strings.TrimSpace(current.Body)
+		if current.Body == "" {
+			return fmt.Errorf("task %d says nothing of what to do", current.Number)
+		}
+		tasks = append(tasks, *current)
+		return nil
+	}
+	for line := range strings.Lines(strings.ReplaceAll(plan, "\r\n", "\n")) {
+		line = strings.TrimRight(line, "\n")
+		if match := taskHeading.FindStringSubmatch(line); match != nil {
+			if err := finish(); err != nil {
+				return nil, err
+			}
+			number, _ := strconv.Atoi(match[1])
+			if number != len(tasks)+1 {
+				return nil, fmt.Errorf("task %q is numbered %d; number the tasks 1, 2, 3 in order", match[2], number)
+			}
+			if len(match[2]) > 256 {
+				return nil, fmt.Errorf("task %d's title is longer than 256 characters", number)
+			}
+			current, expectBlocked = &Task{Number: number, Title: match[2]}, true
+			continue
+		}
+		if current == nil {
+			continue
+		}
+		if expectBlocked {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			match := blockedLine.FindStringSubmatch(strings.TrimSpace(line))
+			if match == nil {
+				return nil, fmt.Errorf("task %d: the line under its title is %q, not \"Blocked by: none\" or \"Blocked by: 1, 2\"", current.Number, line)
+			}
+			blockers, err := parseBlockers(current.Number, match[1])
+			if err != nil {
+				return nil, err
+			}
+			current.BlockedBy, expectBlocked = blockers, false
+			continue
+		}
+		current.Body += line + "\n"
+	}
+	if err := finish(); err != nil {
+		return nil, err
+	}
+	switch {
+	case len(tasks) == 0:
+		return nil, errors.New("the plan has no tasks; each starts with a heading such as \"## 1. Add the users table\"")
+	case len(tasks) > maxPlanTasks:
+		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), maxPlanTasks)
+	}
+	return tasks, nil
+}
+
+func parseBlockers(task int, text string) ([]int, error) {
+	if strings.EqualFold(text, "none") || text == "" {
+		return nil, nil
+	}
+	var blockers []int
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' }) {
+		number, err := strconv.Atoi(strings.TrimPrefix(field, "#"))
+		if err != nil {
+			return nil, fmt.Errorf("task %d: blocked by %q, which is not a task's number", task, field)
+		}
+		// A task waits only on tasks before it, so the plan has no cycle.
+		if number < 1 || number >= task {
+			return nil, fmt.Errorf("task %d: blocked by task %d; a task can wait only on tasks before it", task, number)
+		}
+		if !slices.Contains(blockers, number) {
+			blockers = append(blockers, number)
+		}
+	}
+	return blockers, nil
+}
+
+// FileIssuesOptions configures filing a plan's tasks as GitHub issues.
+type FileIssuesOptions struct {
+	// Control is the control directory, with plan.md and the job's
+	// prompt.md.
+	Control string
+	// Repo is owner/name, where the issues are filed.
+	Repo string
+	// JobID names the job in each issue it files.
+	JobID string
+	// Label is the label that has Machinist start a job on an issue.
+	Label string
+	// Start adds Label to each task nothing blocks. Otherwise the checklist
+	// says which to label.
+	Start bool
+	GH    GH
+	Log   io.Writer
+}
+
+// filedIssue is a task's issue: one filed now, or one already open with its
+// title.
+type filedIssue struct {
+	Task    Task
+	Number  int
+	ID      int64
+	URL     string
+	Existed bool
+	Linked  bool
+	Labeled bool
+}
+
+type githubIssue struct {
+	Number      int             `json:"number"`
+	ID          int64           `json:"id"`
+	Title       string          `json:"title"`
+	URL         string          `json:"html_url"`
+	PullRequest json.RawMessage `json:"pull_request"`
+}
+
+// FileIssues files each task of the approved plan as an issue in the job's
+// repository, in the plan's order. A task whose title an open issue already
+// has keeps that issue, so filing again files nothing twice. Each issue says
+// which issues block it, and links them as GitHub's "blocked by" relation
+// where the repository allows. The job's result.md is a checklist of them all,
+// which Machinist posts on the issue the job came from.
+func FileIssues(ctx context.Context, options FileIssuesOptions) error {
+	if options.Log == nil {
+		options.Log = io.Discard
+	}
+	if !strings.Contains(options.Repo, "/") {
+		return fmt.Errorf("repository %q is not owner/name", options.Repo)
+	}
+	plan, err := os.ReadFile(filepath.Join(options.Control, PlanFile))
+	if err != nil {
+		return fmt.Errorf("read the approved plan: %w", err)
+	}
+	tasks, err := ParsePlan(string(plan))
+	if err != nil {
+		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
+	open, err := openIssues(ctx, options)
+	if err != nil {
+		return err
+	}
+	parent := parentIssue(options)
+
+	filed := make([]filedIssue, 0, len(tasks))
+	for _, task := range tasks {
+		issue := filedIssue{Task: task}
+		if existing, ok := open[task.Title]; ok {
+			issue.Number, issue.ID, issue.URL, issue.Existed = existing.Number, existing.ID, existing.URL, true
+			fmt.Fprintf(options.Log, "Task %d is already #%d: %s\n", task.Number, existing.Number, existing.URL)
+		} else {
+			created, err := createIssue(ctx, options, task, issueBody(task, filed, parent, options.JobID))
+			if err != nil {
+				return fmt.Errorf("file task %d (%s): %w", task.Number, task.Title, err)
+			}
+			issue.Number, issue.ID, issue.URL = created.Number, created.ID, created.URL
+			fmt.Fprintf(options.Log, "Filed task %d as #%d: %s\n", task.Number, created.Number, created.URL)
+		}
+		issue.Linked = true
+		for _, blocker := range task.BlockedBy {
+			if err := linkBlocker(ctx, options, issue.Number, filed[blocker-1].ID); err != nil {
+				issue.Linked = false
+				fmt.Fprintf(options.Log, "Could not mark #%d as blocked by #%d, so its text says so instead: %v\n", issue.Number, filed[blocker-1].Number, err)
+			}
+		}
+		if options.Start && len(task.BlockedBy) == 0 {
+			if err := addLabel(ctx, options, issue.Number); err != nil {
+				return fmt.Errorf("label #%d %s: %w", issue.Number, options.Label, err)
+			}
+			issue.Labeled = true
+		}
+		filed = append(filed, issue)
+	}
+
+	summary := issuesSummary(filed, options.Label, options.Start)
+	fmt.Fprintln(options.Log)
+	fmt.Fprint(options.Log, summary)
+	return writeResult(options.Control, summary)
+}
+
+// openIssues are the repository's open issues, by title.
+func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]githubIssue, error) {
+	stdout, stderr, err := options.GH(ctx, "api", "--paginate", "--jq", ".[]", fmt.Sprintf("repos/%s/issues?state=open&per_page=100", options.Repo))
+	if err != nil {
+		return nil, fmt.Errorf("list the open issues of %s: %s", options.Repo, ghError(stderr, err))
+	}
+	issues := map[string]githubIssue{}
+	decoder := json.NewDecoder(strings.NewReader(string(stdout)))
+	for decoder.More() {
+		var issue githubIssue
+		if err := decoder.Decode(&issue); err != nil {
+			return nil, fmt.Errorf("read the open issues of %s: %w", options.Repo, err)
+		}
+		if len(issue.PullRequest) > 0 && string(issue.PullRequest) != "null" {
+			continue
+		}
+		if _, seen := issues[issue.Title]; !seen {
+			issues[issue.Title] = issue
+		}
+	}
+	return issues, nil
+}
+
+func createIssue(ctx context.Context, options FileIssuesOptions, task Task, body string) (githubIssue, error) {
+	stdout, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues", options.Repo), "-f", "title="+task.Title, "-f", "body="+body)
+	if err != nil {
+		return githubIssue{}, errors.New(ghError(stderr, err))
+	}
+	var created githubIssue
+	if err := json.Unmarshal(stdout, &created); err != nil || created.Number == 0 {
+		return githubIssue{}, fmt.Errorf("GitHub answered with no issue: %s", strings.TrimSpace(string(stdout)))
+	}
+	return created, nil
+}
+
+func linkBlocker(ctx context.Context, options FileIssuesOptions, issue int, blockerID int64) error {
+	_, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by", options.Repo, issue), "-F", fmt.Sprintf("issue_id=%d", blockerID))
+	// Filing again links what is already linked.
+	if err != nil && !strings.Contains(stderr, "already") {
+		return errors.New(ghError(stderr, err))
+	}
+	return nil
+}
+
+func addLabel(ctx context.Context, options FileIssuesOptions, issue int) error {
+	_, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues/%d/labels", options.Repo, issue), "-f", "labels[]="+options.Label)
+	if err != nil {
+		return errors.New(ghError(stderr, err))
+	}
+	return nil
+}
+
+func ghError(stderr string, err error) string {
+	if message := strings.TrimSpace(stderr); message != "" {
+		return message
+	}
+	return err.Error()
+}
+
+// issueBody is a task's issue: its text, what blocks it, and where it came
+// from.
+func issueBody(task Task, filed []filedIssue, parent int, jobID string) string {
+	var body strings.Builder
+	body.WriteString(task.Body)
+	if len(task.BlockedBy) > 0 {
+		var blockers []string
+		for _, blocker := range task.BlockedBy {
+			blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
+		}
+		fmt.Fprintf(&body, "\n\nBlocked by %s. Start this once %s merged.", strings.Join(blockers, ", "), plural(len(blockers), "it has", "they have"))
+	}
+	if parent != 0 {
+		fmt.Fprintf(&body, "\n\nPart of #%d.", parent)
+	}
+	if jobID != "" {
+		fmt.Fprintf(&body, "\n\n<sub>Filed by Machinist from a plan approved in job %s.</sub>", jobID)
+	}
+	return body.String()
+}
+
+// issuesSummary is the checklist of a plan's issues, in order.
+func issuesSummary(filed []filedIssue, label string, started bool) string {
+	var summary strings.Builder
+	summary.WriteString("## Plan filed as issues\n\n")
+	var ready []string
+	for _, issue := range filed {
+		fmt.Fprintf(&summary, "- [ ] #%d %s", issue.Number, issue.Task.Title)
+		var notes []string
+		if len(issue.Task.BlockedBy) > 0 {
+			var blockers []string
+			for _, blocker := range issue.Task.BlockedBy {
+				blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
+			}
+			notes = append(notes, "blocked by "+strings.Join(blockers, ", "))
+		} else {
+			ready = append(ready, fmt.Sprintf("#%d", issue.Number))
+		}
+		if issue.Existed {
+			notes = append(notes, "already open")
+		}
+		if issue.Labeled {
+			notes = append(notes, "labeled "+label)
+		}
+		if len(notes) > 0 {
+			fmt.Fprintf(&summary, " (%s)", strings.Join(notes, "; "))
+		}
+		summary.WriteString("\n")
+	}
+	summary.WriteString("\n")
+	if started {
+		fmt.Fprintf(&summary, "%s %s labeled `%s`, for Machinist to start. ", strings.Join(ready, ", "), plural(len(ready), "is", "are"), label)
+	} else {
+		fmt.Fprintf(&summary, "To start, label %s `%s`. ", strings.Join(ready, ", "), label)
+	}
+	fmt.Fprintf(&summary, "Label each blocked issue `%s` once the issues it waits on have merged.\n", label)
+	return summary.String()
+}
+
+func plural(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
+}
+
+// parentIssue is the issue in the job's repository that the job's prompt
+// links, which is the issue the job came from, or 0.
+func parentIssue(options FileIssuesOptions) int {
+	prompt, err := os.ReadFile(filepath.Join(options.Control, "prompt.md"))
+	if err != nil {
+		return 0
+	}
+	link := regexp.MustCompile(`https://github\.com/` + regexp.QuoteMeta(options.Repo) + `/issues/(\d+)\b`)
+	match := link.FindStringSubmatch(string(prompt))
+	if match == nil {
+		return 0
+	}
+	number, _ := strconv.Atoi(match[1])
+	return number
+}

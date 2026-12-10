@@ -167,25 +167,31 @@ type AgentSpec struct {
 	// harness's default set.
 	Tools []string `json:"tools,omitempty"`
 	// MCP names the factory's MCP servers the agent may use.
-	MCP    []string `json:"mcp,omitempty"`
-	Prompt string   `json:"prompt"`
+	MCP []string `json:"mcp,omitempty"`
+	// MCPTools are the only tools the agent may use of some of those
+	// servers, by server. Every other server gives all its tools.
+	MCPTools map[string][]string `json:"mcp_tools,omitempty"`
+	Prompt   string              `json:"prompt"`
 }
 
 // agentSpecOf is an agent read from its file, as it is stored.
 func agentSpecOf(agent harness.Agent) AgentSpec {
-	return AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Tools: agent.Tools, MCP: agent.MCP, Prompt: agent.Prompt}
+	return AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Tools: agent.Tools, MCP: agent.MCP, MCPTools: agent.MCPTools, Prompt: agent.Prompt}
 }
 
 // File is the agent as an agents/<name>.md file, which steps read from the
 // run's control directory.
 func (a AgentSpec) File() string {
 	front := struct {
-		Harness string   `yaml:"harness"`
-		Model   string   `yaml:"model,omitempty"`
-		Command string   `yaml:"command,omitempty"`
-		Tools   []string `yaml:"tools,omitempty,flow"`
-		MCP     []string `yaml:"mcp,omitempty,flow"`
-	}{a.Harness, a.Model, a.Command, a.Tools, a.MCP}
+		Harness string     `yaml:"harness"`
+		Model   string     `yaml:"model,omitempty"`
+		Command string     `yaml:"command,omitempty"`
+		Tools   []string   `yaml:"tools,omitempty,flow"`
+		MCP     *yaml.Node `yaml:"mcp,omitempty"`
+	}{Harness: a.Harness, Model: a.Model, Command: a.Command, Tools: a.Tools}
+	if len(a.MCP) > 0 {
+		front.MCP = harness.MCPNode(a.MCP, a.MCPTools)
+	}
 	body, err := yaml.Marshal(front)
 	if err != nil {
 		// Strings and lists of strings always encode.

@@ -14,7 +14,7 @@ import { pipelineInputs } from "./new-job.js";
 import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 import { AgentDialog, ConfirmDialog, FileDialog, McpServerDialog } from "./factory-dialogs.jsx";
-import { bodyVariables, isMcpPath, mcpName, serverSummary } from "./mcp-servers.js";
+import { bodyVariables, discoveryBusy, discoveryStatus, isMcpPath, mcpName, serverSummary } from "./mcp-servers.js";
 import { PipelineEditor } from "./pipeline-editor-page.jsx";
 import { BlockEditor } from "./block-editor-page.jsx";
 import { copyName, fileKind, newPipelineHref, pipelineEditHref, blockEditHref, newBlockHref } from "./pipeline-editor.js";
@@ -760,6 +760,13 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
     if (wasEditing.current && !editing) reload();
     wasEditing.current = editing;
   }, [editing, reload]);
+  // While a runner lists an MCP server's tools, look again every few seconds.
+  const discovering = (filesRes?.files || []).some(file => discoveryBusy(file.discovery));
+  useEffect(() => {
+    if (!discovering || editing) return undefined;
+    const timer = window.setTimeout(reload, 3000);
+    return () => window.clearTimeout(timer);
+  }, [discovering, editing, reload, data]);
 
   if (editing && item.kind === "block") return <BlockEditor key={item.isNew ? "new-block" : `block:${item.name}`} item={item} onSignedOut={onSignedOut} />;
   if (editing) return <PipelineEditor key={item.isNew ? "new" : `edit:${item.name}`} item={item} onSignedOut={onSignedOut} />;
@@ -923,6 +930,9 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
           ? <ul className="list" aria-label="MCP servers">{servers.map(server => {
             const usedBy = server.used_by || [];
             const needs = bodyVariables(server.body);
+            const name = mcpName(server.path);
+            const status = discoveryStatus(server.discovery);
+            const listing = busy === `discover:${name}` || discoveryBusy(server.discovery);
             return <li key={server.path} className="factory-file-row">
               <Plug className="size-4 factory-file-icon" aria-hidden="true" />
               <span className="factory-file-main">
@@ -931,8 +941,14 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
                   {usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}.` : "No agent uses it."}
                   {needs.length > 0 && <> Runners need {needs.map((name, index) => <Fragment key={name}>{index > 0 && ", "}<code>{name}</code></Fragment>)}.</>}
                 </span>
+                <span className={`ticket-meta mcp-discovery discovery-${status.tone}`} role="status">
+                  {status.tone === "busy" && <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />}
+                  {status.tone === "error" && <CircleAlert className="size-3.5" aria-hidden="true" />}
+                  {status.text}
+                </span>
               </span>
               <span className="inline-actions">
+                <Button type="button" variant="ghost" size="sm" onClick={() => act(`discover:${name}`, () => api(`/api/v1/mcp-servers/${encodeURIComponent(name)}/discover`, { method: "POST" }))} disabled={listing} aria-label={`List the tools of ${name}`}><RefreshCw className="size-3.5" aria-hidden="true" />{server.discovery?.tools_at ? "List again" : "List tools"}</Button>
                 <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp", target: server })} aria-label={`Edit MCP server ${mcpName(server.path)}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-file", target: server })} aria-label={`Delete MCP server ${mcpName(server.path)}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
               </span>

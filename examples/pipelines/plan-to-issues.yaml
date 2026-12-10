@@ -1,0 +1,43 @@
+# Plan, then file issues: a planner agent breaks a goal too large for one pull
+# request into small tasks, a person approves the plan, and `machinist
+# file-issues` files each task as a GitHub issue in the job's repository, with
+# what blocks it. The job changes no code itself.
+#
+# Machinist starts a job on an issue only when a person in
+# github_issues.allowed_users adds its label, so by default the issues wait for
+# you to label them: the unblocked ones first, then each blocked one once what
+# it waits on merges. The issue the job came from gets a checklist of them all.
+description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work.
+timeout: 1h
+
+inputs:
+  start:
+    description: yes to add the label to the tasks nothing blocks, which starts them only if the step's GitHub token belongs to someone in github_issues.allowed_users; no to leave labeling to you
+    default: "no"
+  label:
+    description: The label that has Machinist start a job on an issue (github_issues.label)
+    default: machinist
+
+steps:
+  - name: checkout
+    timeout: 5m
+    run: checkout-worktree.sh
+
+  - name: plan
+    timeout: 30m
+    agent: planner
+
+  - name: approve-plan
+    gate:
+      message: File these tasks as GitHub issues?
+      details: plan.md
+      timeout: 72h
+
+  - name: file-issues
+    timeout: 10m
+    run: |
+      if [ "$MACHINIST_INPUT_START" = yes ]; then
+        machinist file-issues --label "$MACHINIST_INPUT_LABEL" --start
+      else
+        machinist file-issues --label "$MACHINIST_INPUT_LABEL"
+      fi

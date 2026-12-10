@@ -36,6 +36,43 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs`, gate, trigger step | The [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) pipeline |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run` override (`MACHINIST_AUTO_MERGE=false`) | Nothing |
 | [`review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml) | Changes that should pass a fresh review before a pull request opens | `extends: default`, `loop`, step outputs, `if`, gate, `budget` | Nothing |
+| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues` | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) set up to start jobs |
+
+## Plan, then file issues
+
+**Files:** [`examples/pipelines/plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) and
+[`agents/planner.md`](../examples/pipelines/agents/planner.md)
+
+Turns a goal too large for one pull request into small GitHub issues that Machinist then
+works one by one. The job itself changes no code:
+
+1. `checkout` clones the repository so the planner can read it.
+2. `plan` runs the `planner` agent, which may only read files and write its plan. It writes
+   `plan.md`: up to 12 tasks, each one small pull request with the whole prompt for the agent
+   that will do it, and the tasks it waits on.
+3. `approve-plan` pauses the job. Read `plan.md` in the job's **Gate** panel and approve it,
+   or deny it and start again with a clearer goal.
+4. `file-issues` runs `machinist file-issues`, which files each task as an issue in the job's
+   repository, in order, with the step's own GitHub token. Each issue says which issues block
+   it, and is linked to them as GitHub's "blocked by" relation where the repository has issue
+   dependencies. A task whose title an open issue already has keeps that issue, so running it
+   again files nothing twice. The job's result is a checklist of them all, which Machinist
+   posts on the GitHub issue the job came from, and each issue says it is part of that one.
+
+Each task runs when its issue gets your trigger label (`github_issues.label`, `machinist` by
+default): label the unblocked ones first, then each blocked one once the pull requests it
+waits on have merged. Machinist starts a job only when someone in
+`github_issues.allowed_users` adds the label, so the filing step leaves labeling to you.
+
+With the `start` input set to `yes`, it labels the tasks nothing blocks itself. Those start
+only if the step's GitHub token belongs to someone in `allowed_users`: a runner's own
+`GH_TOKEN` of such a person, not a GitHub App, whose issues are labeled by its bot. Set
+`label` if your trigger label is not `machinist`.
+
+Start it from a GitHub issue that states the goal, with the `pipeline:plan-to-issues` label
+alongside the trigger label, or from **New job** with the pipeline `plan-to-issues`. The
+token needs permission to write issues, which the GitHub App's **Issues: Read and write**
+gives.
 
 ## Cross-model review
 

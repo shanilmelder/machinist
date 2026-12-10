@@ -1398,3 +1398,89 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .canvas-step .step-editor-body { border: none; padding: 0; background: none; }
 .canvas-node-problem { display: inline-flex; flex: none; color: var(--danger); }
 .canvas-step-problems { display: flex; flex-direction: column; gap: 3px; margin: 0; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); border-radius: 9px; background: var(--danger-soft); padding: 8px 10px 8px 26px; color: var(--danger); font-size: 12.5px; }
+
+/* Which of an MCP server's tools an agent may use. */
+.server-tools {
+  margin: 0.35rem 0 0.6rem 1.6rem;
+  display: grid;
+  gap: 0.45rem;
+}
+.server-tools-actions {
+  align-items: baseline;
+  display: flex;
+  gap: 0.9rem;
+}
+.server-tool-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 16rem;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+.server-tool-list li + li {
+  border-top: 1px solid var(--border);
+}
+.server-tool {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.45rem 0.6rem;
+  cursor: pointer;
+}
+.server-tool input {
+  margin-top: 0.2rem;
+}
+.server-tool-text {
+  display: grid;
+  gap: 0.1rem;
+  min-width: 0;
+}
+.server-tool-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+.server-tool-description {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tool-badge {
+  font-size: 0.68rem;
+  line-height: 1;
+  padding: 0.2rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+}
+.tool-badge-read {
+  color: var(--success, #15803d);
+  border-color: color-mix(in srgb, var(--success, #15803d) 40%, transparent);
+}
+.tool-badge-destructive {
+  color: var(--destructive, #b91c1c);
+  border-color: color-mix(in srgb, var(--destructive, #b91c1c) 40%, transparent);
+}
+.tool-badge-gone {
+  font-style: italic;
+}
+.mcp-discovery {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.discovery-error {
+  color: var(--destructive, #b91c1c);
+}
+.discovery-warning {
+  color: var(--warning, #b45309);
+}
+.mcp-row-title > code {
+  flex-shrink: 0;
+}
+.server-tools-count {
+  margin-left: auto;
+}

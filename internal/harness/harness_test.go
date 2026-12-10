@@ -394,3 +394,57 @@ func TestParseAgentReadsToolsAndMCPServers(t *testing.T) {
 		t.Fatalf("CheckAccess = %v", err)
 	}
 }
+
+func TestAnAgentMayUseOnlySomeToolsOfAServer(t *testing.T) {
+	agent, err := ParseAgent("triage", "---\nharness: claude\nmcp:\n  linear: [get_issue, list_issues]\n  sentry: all\n---\nTriage.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(agent.MCP, []string{"linear", "sentry"}) || !slices.Equal(agent.MCPTools["linear"], []string{"get_issue", "list_issues"}) || len(agent.MCPTools) != 1 {
+		t.Fatalf("agent = %+v", agent)
+	}
+	// Its built-in tools are the standard set, linear's two tools, and all of
+	// sentry's.
+	allowed := agent.AllowedTools()
+	for _, want := range []string{"Bash", "Edit", "Read", "mcp__linear__get_issue", "mcp__linear__list_issues", "mcp__sentry"} {
+		if !slices.Contains(allowed, want) {
+			t.Errorf("allowed %q lacks %s", allowed, want)
+		}
+	}
+	if slices.Contains(allowed, "mcp__linear") {
+		t.Fatalf("allowed every linear tool: %q", allowed)
+	}
+	args, _ := agent.Command("Rules.", "Fix it.", "/control/mcp.json")
+	if slices.Contains(args, "--dangerously-skip-permissions") || !slices.Contains(args, "dontAsk") {
+		t.Fatalf("a limited server still bypasses permission checks: %q", args)
+	}
+	if rules := slices.Index(args, "--allowedTools"); rules < 0 || !strings.Contains(args[rules+1], "mcp__linear__get_issue") {
+		t.Fatalf("args = %q", args)
+	}
+
+	// With a tools list, only those built-in tools are allowed.
+	agent.Tools = []string{"Read"}
+	if allowed := agent.AllowedTools(); slices.Contains(allowed, "Bash") || !slices.Contains(allowed, "Read") {
+		t.Fatalf("allowed = %q", allowed)
+	}
+	// With no limited server, nothing changes from before.
+	open, err := ParseAgent("open", "---\nharness: claude\nmcp: [linear]\n---\nDo it.\n")
+	if err != nil || open.AllowedTools() != nil || open.MCPTools != nil {
+		t.Fatalf("open = %+v, err = %v", open, err)
+	}
+	if args, _ := open.Command("Rules.", "Fix it.", ""); !slices.Contains(args, "--dangerously-skip-permissions") {
+		t.Fatalf("args = %q", args)
+	}
+
+	for _, test := range []struct{ body, want string }{
+		{"mcp:\n  linear: []\n", "list the tools it may use, or write all"},
+		{"mcp:\n  linear: some\n", "write all, or a list of its tools"},
+		{"mcp:\n  linear: [\"get issue\"]\n", `mcp: linear: "get issue" is not a name`},
+		{"mcp:\n  linear: [a, a]\n", "a is listed twice"},
+		{"mcp: linear\n", "list the servers, or map each one"},
+	} {
+		if _, err := ParseAgent("a", "---\nharness: claude\n"+test.body+"---\nDo it.\n"); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%q: error = %v, want %q", test.body, err, test.want)
+		}
+	}
+}

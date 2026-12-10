@@ -17,8 +17,15 @@ func (Claude) Command(request Request) ([]string, string) {
 	// Claude reads only the repository's own settings, and no MCP server but
 	// the agent's, so a run on a login does not pick up the user's settings,
 	// plugins or connectors, and a repository cannot add servers.
-	args := []string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--dangerously-skip-permissions",
-		"--setting-sources", "project", "--strict-mcp-config", "--append-system-prompt", request.System}
+	// An agent that may use only some of a server's tools runs in don't-ask
+	// mode, which refuses every tool its allow rules do not name. Bypassing
+	// permission checks would allow them all.
+	permissions := []string{"--dangerously-skip-permissions"}
+	if request.AllowedTools != nil {
+		permissions = []string{"--permission-mode", "dontAsk", "--allowedTools", strings.Join(request.AllowedTools, ",")}
+	}
+	args := append([]string{"claude", "--print", "--verbose", "--output-format", "stream-json"}, permissions...)
+	args = append(args, "--setting-sources", "project", "--strict-mcp-config", "--append-system-prompt", request.System)
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
 	}

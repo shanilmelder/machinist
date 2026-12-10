@@ -450,6 +450,28 @@ var postgresMigrations = []postgresMigration{
 			`INSERT INTO factory_item_versions(kind,name,version,body,updated_by,updated_at) SELECT kind,name,version,body,updated_by,updated_at FROM factory_items WHERE true ON CONFLICT DO NOTHING`,
 		},
 	},
+	{
+		// The tools a runner found on each MCP server, so an admin can pick
+		// which of them each agent may use, and the names of each runner's
+		// environment variables, so a server goes to a runner that has its
+		// secrets.
+		version: 18,
+		statements: []string{
+			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS mcp_discoveries (
+  server TEXT PRIMARY KEY,
+  request_body TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'idle',
+  runner TEXT NOT NULL DEFAULT '',
+  requested_at TEXT,
+  claimed_at TEXT,
+  error TEXT NOT NULL DEFAULT '',
+  tools TEXT NOT NULL DEFAULT '',
+  tools_body TEXT NOT NULL DEFAULT '',
+  tools_runner TEXT NOT NULL DEFAULT '',
+  tools_at TEXT)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -61,6 +61,10 @@ type Request struct {
 	// MCPConfig is the file that holds the agent's MCP servers, or empty
 	// when it has none. Only a harness in accessHarnesses reads it.
 	MCPConfig string
+	// AllowedTools, when set, are the only tools the agent may use, as allow
+	// rules, and anything else is refused instead of allowed. It is set when
+	// the agent may use only some tools of an MCP server.
+	AllowedTools []string
 }
 
 // Harness is one coding agent's command line.
