@@ -2,6 +2,7 @@ package factory
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -25,6 +26,42 @@ type PipelineSpec struct {
 	// Budget is what one run may spend on agents.
 	Budget *BudgetSpec `json:"budget,omitempty" yaml:"budget,omitempty"`
 	Steps  []StepSpec  `json:"steps,omitempty" yaml:"steps,omitempty"`
+	// Layout is where the web app's canvas draws each step. No job reads it.
+	Layout Layout `json:"layout,omitempty" yaml:"layout,omitempty"`
+}
+
+// Layout is where a canvas draws each step, by step name. The start and end
+// are ":start" and ":end".
+type Layout map[string]Position
+
+// Position is a point on a canvas.
+type Position struct {
+	X float64 `json:"x" yaml:"x"`
+	Y float64 `json:"y" yaml:"y"`
+}
+
+// The most a layout holds, and how far from the middle a step may be.
+const (
+	maxLayoutSteps = 1000
+	maxLayoutReach = 1e6
+)
+
+// check refuses a layout too big to be a canvas's.
+func (l Layout) check() error {
+	if len(l) > maxLayoutSteps {
+		return fmt.Errorf("layout: at most %d steps", maxLayoutSteps)
+	}
+	for name, at := range l {
+		if name == "" || len(name) > 200 {
+			return fmt.Errorf("layout: %q is not a step name", name)
+		}
+		for _, value := range []float64{at.X, at.Y} {
+			if math.IsNaN(value) || math.Abs(value) > maxLayoutReach {
+				return fmt.Errorf("layout: %s is off the canvas", name)
+			}
+		}
+	}
+	return nil
 }
 
 // BudgetSpec is what one run may spend: tokens, dollars, or both. A pipeline

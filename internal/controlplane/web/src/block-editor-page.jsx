@@ -3,11 +3,15 @@ import { ArrowLeft, LoaderCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
-import { StepsEditor } from "./pipeline-editor-page.jsx";
+import { CanvasLoading, useStepsView } from "./pipeline-editor-page.jsx";
+import { StepsEditor } from "./pipeline-steps.jsx";
 import { blockToForm, emptyStep, formProblems, formToBlock } from "./pipeline-editor.js";
 import { SettingsHead, sentence } from "./setup-page.jsx";
 
 const listHref = "#/settings/pipelines";
+
+// The canvas brings React Flow, so it loads only when an editor opens.
+const PipelineCanvas = React.lazy(() => import("./pipeline-canvas.jsx").then(module => ({ default: module.PipelineCanvas })));
 
 function sameBlock(a, b) {
   return a.name.trim() === b.name.trim() && JSON.stringify(formToBlock(a)) === JSON.stringify(formToBlock(b));
@@ -28,6 +32,7 @@ export function BlockEditor({ item, onSignedOut }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [showProblems, setShowProblems] = useState(false);
+  const [view, setView] = useStepsView();
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
 
@@ -39,7 +44,7 @@ export function BlockEditor({ item, onSignedOut }) {
       setLoaded({ pipelines: pipelines.pipelines || [], agents: agents.agents || [], files: files.files || [], missing: !item.isNew && !found });
       if (item.isNew) {
         const fresh = blockToForm("", {});
-        fresh.steps = [emptyStep("agent")];
+        fresh.steps = [{ ...emptyStep("agent"), name: "agent-1" }];
         setForm(fresh);
         setInitial(fresh);
       } else if (found) {
@@ -68,6 +73,12 @@ export function BlockEditor({ item, onSignedOut }) {
 
   const problems = form ? formProblems(form, "block") : [];
   const set = (field, value) => setForm(current => ({ ...current, [field]: value }));
+  // The canvas changes the steps and where they are drawn: a whole form, or a
+  // change to make to the latest one.
+  const setCanvas = next => setForm(current => {
+    const changed = typeof next === "function" ? next(current) : next;
+    return { ...current, steps: changed.steps, loose: changed.loose, pins: changed.pins };
+  });
 
   async function save(event) {
     event.preventDefault();
@@ -128,7 +139,9 @@ export function BlockEditor({ item, onSignedOut }) {
         {!item.isNew && <p className="ticket-meta">{usedBy.length ? <>Used by {usedBy.join(", ")}. A change applies to each of them; one it would break is refused.</> : "No pipeline uses it yet."}</p>}
       </section>
 
-      <StepsEditor form={form} onChange={steps => set("steps", steps)} agents={loaded.agents} files={loaded.files} pipelines={loaded.pipelines} base={null} inBlock disabled={saving} />
+      {view === "canvas"
+        ? <React.Suspense fallback={<CanvasLoading />}><PipelineCanvas form={form} onChange={setCanvas} name={item.isNew ? "" : item.name} what="block" agents={loaded.agents} files={loaded.files} pipelines={loaded.pipelines} problems={problems} onSignedOut={onSignedOut} onList={() => setView("list")} disabled={saving} /></React.Suspense>
+        : <StepsEditor form={form} onChange={steps => set("steps", steps)} agents={loaded.agents} files={loaded.files} pipelines={loaded.pipelines} base={null} inBlock onCanvas={() => setView("canvas")} disabled={saving} />}
 
       <footer className="editor-foot">
         <span className="ticket-meta" role="status">{dirty ? "Unsaved changes" : item.isNew ? "" : "No changes"}</span>

@@ -165,3 +165,33 @@ func TestABlockSpecRoundTrips(t *testing.T) {
 		t.Fatalf("again = %+v, %v", again, err)
 	}
 }
+
+func TestWhereTheCanvasDrawsStepsIsKeptButNeverRun(t *testing.T) {
+	const layout = "layout:\n  build:\n    x: 40\n    y: 120.5\n  \":start\":\n    x: 0\n    y: 0\n"
+	loaded, err := Load(writeFiles(t, blockFiles(reviewBlock+layout, usesPipeline+layout)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preset, _ := loaded.Preset("briefed"); len(preset.Steps) != 6 {
+		t.Fatalf("steps = %d, want 6", len(preset.Steps))
+	}
+	spec, err := ParsePipelineSpec("briefed", usesPipeline+layout)
+	if err != nil || spec.Layout["build"] != (Position{X: 40, Y: 120.5}) {
+		t.Fatalf("layout = %+v, %v", spec.Layout, err)
+	}
+	for name, bad := range map[string]string{
+		"off the canvas": "layout:\n  build:\n    x: 1e9\n    y: 0\n",
+		"not a name":     "layout:\n  \"\":\n    x: 1\n    y: 0\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Load(writeFiles(t, blockFiles(reviewBlock, usesPipeline+bad)))
+			if err == nil || !strings.Contains(err.Error(), "layout:") {
+				t.Fatalf("error = %v", err)
+			}
+			_, err = Load(writeFiles(t, blockFiles(reviewBlock+bad, usesPipeline)))
+			if err == nil || !strings.Contains(err.Error(), "block: review: layout:") {
+				t.Fatalf("block error = %v", err)
+			}
+		})
+	}
+}

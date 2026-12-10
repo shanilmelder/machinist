@@ -11,16 +11,13 @@ import { choiceLabels, choicesFor, endText, gateChoiceLabels, outputsRead, outpu
 const previewDelay = 350;
 
 const kindIcons = { step: Terminal, gate: CirclePause, trigger: Zap, group: Columns3, loop: Repeat };
-const resultIcons = { runs: Check, skipped: Minus, fails: CircleAlert, continues: CircleAlert, stops: Octagon, not_reached: Ban };
+export const resultIcons = { runs: Check, skipped: Minus, fails: CircleAlert, continues: CircleAlert, stops: Octagon, not_reached: Ban };
 
-// PipelinePreview draws the pipeline being edited as a job would run it, and
-// walks it as a dry run: nothing runs, and each step does what the person
-// picks for it. The server resolves the pipeline, so a pipeline that extends
-// another shows whole.
-export function PipelinePreview({ form, name, problems, onSignedOut }) {
-  const [scenario, setScenario] = useState({});
-  const [inputs, setInputs] = useState({});
-  const [selected, setSelected] = useState(null);
+// useDryRun walks the pipeline being edited as a dry run, again a moment after
+// each change: nothing runs, and each step does what scenario says. The server
+// resolves the pipeline, so a pipeline that extends another walks whole.
+// While enabled is false, or the form has problems, it does not ask.
+export function useDryRun({ form, name, problems, scenario, inputs, onSignedOut, enabled = true }) {
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -29,7 +26,7 @@ export function PipelinePreview({ form, name, problems, onSignedOut }) {
   const given = useMemo(() => Object.fromEntries(Object.entries(inputs).filter(([key, value]) => value !== "" && form.inputs.some(input => input.name.trim() === key))), [inputs, form.inputs]);
 
   useEffect(() => {
-    if (blocked) return undefined;
+    if (blocked || !enabled) return undefined;
     const controller = new AbortController();
     setLoading(true);
     const timer = setTimeout(async () => {
@@ -48,9 +45,20 @@ export function PipelinePreview({ form, name, problems, onSignedOut }) {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [blocked, spec, name, given, scenario, onSignedOut]);
+  }, [blocked, enabled, spec, name, given, scenario, onSignedOut]);
 
   const nodes = useMemo(() => previewNodes(preview?.pipeline, preview?.steps), [preview]);
+  return { preview, nodes, error, loading, blocked };
+}
+
+// PipelinePreview draws the pipeline being edited as a job would run it, and
+// walks it as a dry run: nothing runs, and each step does what the person
+// picks for it.
+export function PipelinePreview({ form, name, problems, onSignedOut }) {
+  const [scenario, setScenario] = useState({});
+  const [inputs, setInputs] = useState({});
+  const [selected, setSelected] = useState(null);
+  const { preview, nodes, error, loading, blocked } = useDryRun({ form, name, problems, scenario, inputs, onSignedOut });
   const chosen = selected && findNode(nodes, selected);
 
   return <section className="panel editor-section" aria-labelledby="editor-preview">
@@ -64,15 +72,7 @@ export function PipelinePreview({ form, name, problems, onSignedOut }) {
         <Button type="button" variant="outline" size="sm" onClick={() => { setScenario({}); setSelected(null); }} disabled={!Object.keys(scenario).length}><RotateCcw className="size-3.5" aria-hidden="true" />Everything succeeds</Button>
       </div>
     </div>
-    {form.inputs.some(input => input.name.trim()) && <div className="preview-inputs">
-      {form.inputs.filter(input => input.name.trim()).map(input => {
-        const key = input.name.trim();
-        return <div key={input.key}>
-          <label className="field-label" htmlFor={`preview-input-${input.key}`}>inputs.{key}</label>
-          <input id={`preview-input-${input.key}`} className="field-control mono" value={inputs[key] ?? ""} onChange={event => setInputs(current => ({ ...current, [key]: event.target.value }))} placeholder={input.required ? "required" : input.default || "empty"} spellCheck={false} />
-        </div>;
-      })}
-    </div>}
+    <PreviewInputs form={form} inputs={inputs} onChange={setInputs} />
     {blocked
       ? <p className="ticket-meta preview-note">Fix the problems in the pipeline to see it here.</p>
       : error
@@ -97,7 +97,22 @@ export function PipelinePreview({ form, name, problems, onSignedOut }) {
   </section>;
 }
 
-function findNode(nodes, name, parent = null) {
+// PreviewInputs takes the values of the pipeline's inputs to walk it with.
+export function PreviewInputs({ form, inputs, onChange }) {
+  const declared = form.inputs.filter(input => input.name.trim());
+  if (!declared.length) return null;
+  return <div className="preview-inputs">
+    {declared.map(input => {
+      const key = input.name.trim();
+      return <div key={input.key}>
+        <label className="field-label" htmlFor={`preview-input-${input.key}`}>inputs.{key}</label>
+        <input id={`preview-input-${input.key}`} className="field-control mono" value={inputs[key] ?? ""} onChange={event => onChange(current => ({ ...current, [key]: event.target.value }))} placeholder={input.required ? "required" : input.default || "empty"} spellCheck={false} />
+      </div>;
+    })}
+  </div>;
+}
+
+export function findNode(nodes, name, parent = null) {
   for (const node of nodes) {
     if (node.name === name) return { node, parent };
     const inner = findNode(node.children, name, node);
@@ -140,7 +155,7 @@ function PreviewNode({ node, selected, onSelect }) {
 
 // StepScenario says why a step did what it did in the dry run, and lets the
 // person say what it does instead.
-function StepScenario({ node, parent, scenario, onChange, pipeline }) {
+export function StepScenario({ node, parent, scenario, onChange, pipeline }) {
   const inLoop = parent?.kind === "loop";
   const [round, setRound] = useState(0);
   useEffect(() => setRound(0), [node.name]);

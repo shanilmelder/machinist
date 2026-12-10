@@ -1213,3 +1213,148 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .recipe-card-description { color: var(--muted-foreground); font-size: 12.5px; line-height: 1.45; }
 .recipe-card-notes { display: flex; flex-direction: column; gap: 2px; margin-top: auto; padding-top: 4px; color: var(--faint); font-size: 11.5px; }
 .recipe-card-needs { color: var(--warning); }
+
+/* Pipeline editor: canvas */
+.canvas-shell { display: flex; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.canvas-toolbar { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--border-subtle); padding: 8px 10px; }
+.canvas-toolbar-gap { flex: 1; }
+.canvas-modes button { display: inline-flex; align-items: center; gap: 6px; }
+.canvas-body { display: grid; grid-template-columns: 196px minmax(0, 1fr) 340px; height: min(74vh, 760px); min-height: 520px; }
+.canvas-shell[data-simulating] .canvas-body { grid-template-columns: minmax(0, 1fr) 340px; }
+.canvas-flow { position: relative; min-width: 0; background: var(--background); }
+.canvas-flow .react-flow { --xy-background-pattern-color: color-mix(in srgb, var(--foreground) 12%, transparent); --xy-edge-stroke: color-mix(in srgb, var(--foreground) 34%, transparent); --xy-edge-stroke-selected: var(--info); --xy-edge-stroke-width: 1.5; --xy-handle-background-color: var(--surface-raised); --xy-handle-border-color: color-mix(in srgb, var(--foreground) 45%, transparent); --xy-controls-button-background-color: var(--surface-raised); --xy-controls-button-background-color-hover: var(--surface); --xy-controls-button-color: var(--foreground); --xy-controls-button-border-color: var(--border); --xy-connectionline-stroke: var(--info); }
+.canvas-flow .react-flow__controls { overflow: hidden; border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow-xs); }
+.canvas-flow .react-flow__handle { width: 10px; height: 10px; border-width: 1.5px; transition: transform .12s ease, background-color .12s ease; }
+.canvas-flow .react-flow__handle:hover, .canvas-flow .react-flow__handle.connectingto { transform: scale(1.35); background: var(--info); border-color: var(--info); }
+.canvas-flow .react-flow__edge-path { stroke: var(--xy-edge-stroke); stroke-width: 1.5; }
+.canvas-flow .react-flow__edge.selected .react-flow__edge-path, .canvas-edge-selected { stroke: var(--info) !important; stroke-width: 2 !important; }
+.canvas-flow .react-flow__arrowhead polyline { stroke: var(--xy-edge-stroke); fill: var(--xy-edge-stroke); }
+
+/* The palette */
+.canvas-palette { overflow-y: auto; border-right: 1px solid var(--border-subtle); padding: 12px 10px; }
+.canvas-palette-title { margin: 0 2px; font-size: 12.5px; font-weight: 600; }
+.canvas-palette-hint { margin: 2px 2px 10px; color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+.canvas-palette ul { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.canvas-palette-item { display: flex; width: 100%; align-items: center; gap: 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); padding: 7px 8px; text-align: left; cursor: grab; transition: border-color .12s ease, transform .12s ease, box-shadow .12s ease; }
+.canvas-palette-item:not(:disabled):hover { border-color: color-mix(in srgb, var(--foreground) 26%, var(--border)); box-shadow: var(--shadow-xs); transform: translateY(-1px); }
+.canvas-palette-item:active { cursor: grabbing; }
+.canvas-palette-text { display: flex; min-width: 0; flex-direction: column; font-size: 12.5px; font-weight: 550; }
+.canvas-palette-text small { overflow: hidden; color: var(--faint); font-size: 11px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Each kind of step has its colour, on its icon. */
+.canvas-kind-icon { display: inline-flex; flex: none; width: 26px; height: 26px; align-items: center; justify-content: center; border-radius: 7px; background: color-mix(in srgb, var(--kind, var(--muted-foreground)) 16%, transparent); color: var(--kind, var(--muted-foreground)); }
+[data-kind="agent"] { --kind: var(--info); }
+[data-kind="shell"] { --kind: var(--muted-foreground); }
+[data-kind="group"] { --kind: var(--review); }
+[data-kind="loop"] { --kind: var(--review); }
+[data-kind="gate"] { --kind: var(--warning); }
+[data-kind="trigger"] { --kind: var(--success); }
+[data-kind="block"] { --kind: var(--primary); }
+[data-kind="change"] { --kind: var(--faint); }
+
+/* The nodes */
+.canvas-node { display: flex; width: 100%; height: 100%; align-items: center; gap: 10px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-raised); padding: 0 12px; box-shadow: var(--shadow-xs); transition: border-color .12s ease, box-shadow .12s ease; }
+.canvas-node:hover { border-color: color-mix(in srgb, var(--foreground) 26%, var(--border)); }
+.canvas-node[data-selected] { border-color: var(--info); box-shadow: 0 0 0 3px var(--info-soft); }
+.canvas-node[data-loose], .canvas-container[data-loose] { border-style: dashed; opacity: .78; }
+.canvas-node[data-inner] { box-shadow: none; }
+/* A base pipeline's step: a quieter card, tagged with where it comes from. */
+.canvas-node[data-base="base"], .canvas-container[data-base="base"] { background: color-mix(in srgb, var(--muted) 55%, var(--surface-raised)); }
+.canvas-node[data-base="base"] .canvas-node-name, .canvas-container[data-base="base"] .canvas-node-name { color: var(--muted-foreground); }
+.canvas-node-name { display: flex; align-items: center; gap: 6px; }
+.canvas-node-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.canvas-node-tag { flex: none; border-radius: 999px; background: var(--muted); color: var(--muted-foreground); padding: 0 6px; font-family: inherit; font-size: 10px; font-weight: 500; line-height: 16px; }
+.canvas-node-tag[data-base="base"] { display: inline-flex; background: none; padding: 0; color: var(--faint); }
+.canvas-node-tag[data-base="changed"] { background: var(--info-soft); color: var(--info); }
+.canvas-step-fixed { margin: 2px 0 0; font-size: 14px; font-weight: 600; }
+.canvas-base-summary { margin: 0; border-radius: 9px; background: var(--muted); padding: 8px 10px; color: var(--muted-foreground); font-size: 12.5px; overflow-wrap: anywhere; }
+.canvas-help-base { display: flex; gap: 8px; margin: 0 0 10px; border-radius: 9px; background: var(--muted); padding: 8px 10px; color: var(--muted-foreground); font-size: 12.5px; }
+.canvas-help-base svg { flex: none; margin-top: 2px; }
+.canvas-node-text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
+.canvas-node-name { overflow: hidden; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-node-summary { overflow: hidden; color: var(--muted-foreground); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-node-marks { display: flex; flex: none; align-items: center; gap: 3px; align-self: flex-start; margin-top: 10px; }
+.canvas-node-marks span { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 5px; background: var(--muted); color: var(--muted-foreground); }
+.canvas-node-result { display: inline-flex; flex: none; color: var(--faint); }
+.canvas-node[data-result="runs"], .canvas-container[data-result="runs"] { border-color: color-mix(in srgb, var(--success) 45%, var(--border)); }
+.canvas-node-result[data-result="runs"] { color: var(--success); }
+.canvas-node[data-result="fails"], .canvas-container[data-result="fails"] { border-color: color-mix(in srgb, var(--danger) 60%, var(--border)); background: var(--danger-soft); }
+.canvas-node-result[data-result="fails"] { color: var(--danger); }
+.canvas-node[data-result="continues"], .canvas-node[data-result="stops"] { border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); }
+.canvas-node-result[data-result="continues"], .canvas-node-result[data-result="stops"] { color: var(--warning); }
+.canvas-node[data-result="skipped"], .canvas-node[data-result="not_reached"], .canvas-container[data-result="skipped"], .canvas-container[data-result="not_reached"] { border-style: dashed; opacity: .55; }
+
+.canvas-container { position: relative; width: 100%; height: 100%; border: 1px solid color-mix(in srgb, var(--kind) 40%, var(--border)); border-radius: 14px; background: color-mix(in srgb, var(--kind) 6%, var(--surface)); }
+.canvas-container[data-selected] { border-color: var(--info); box-shadow: 0 0 0 3px var(--info-soft); }
+.canvas-container-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 0; }
+.canvas-container-add { position: absolute; bottom: 10px; left: 50%; display: inline-flex; align-items: center; gap: 4px; border: 1px dashed color-mix(in srgb, var(--kind) 50%, var(--border)); border-radius: 999px; background: var(--surface); padding: 2px 10px; color: var(--muted-foreground); font-size: 11.5px; transform: translateX(-50%); }
+.canvas-container-add:not(:disabled):hover { border-style: solid; color: var(--foreground); }
+
+.canvas-terminal { display: flex; width: 100%; height: 100%; align-items: center; justify-content: center; gap: 7px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-raised); color: var(--muted-foreground); font-size: 12.5px; font-weight: 600; }
+.canvas-terminal[data-kind="start"] { color: var(--success); }
+.canvas-terminal[data-end="succeeded"] { border-color: color-mix(in srgb, var(--success) 50%, var(--border)); color: var(--success); }
+.canvas-terminal[data-end="failed"] { border-color: color-mix(in srgb, var(--danger) 60%, var(--border)); color: var(--danger); }
+.canvas-terminal[data-end="stopped"] { border-color: color-mix(in srgb, var(--warning) 55%, var(--border)); color: var(--warning); }
+
+/* The + on each wire */
+.canvas-edge-add { position: absolute; z-index: 10; pointer-events: all; }
+.canvas-edge-add > button { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-raised); color: var(--muted-foreground); opacity: .55; transition: opacity .12s ease, transform .12s ease, color .12s ease; }
+.react-flow__edge:hover ~ * .canvas-edge-add > button, .canvas-edge-add > button:hover, .canvas-edge-add > button[aria-expanded="true"] { opacity: 1; color: var(--foreground); transform: scale(1.15); }
+.canvas-edge-menu { position: absolute; top: 26px; left: 50%; display: flex; min-width: 150px; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); padding: 4px; box-shadow: 0 12px 28px rgb(0 0 0 / .28); transform: translateX(-50%); }
+.canvas-edge-menu button { display: flex; align-items: center; gap: 8px; border-radius: 6px; padding: 5px 8px; font-size: 12.5px; text-align: left; }
+.canvas-edge-menu button:hover { background: var(--muted); }
+
+.canvas-notice { position: absolute; top: 12px; left: 50%; z-index: 5; display: flex; max-width: 80%; align-items: center; gap: 8px; margin: 0; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-raised); padding: 7px 10px; box-shadow: 0 8px 20px rgb(0 0 0 / .22); font-size: 12.5px; transform: translateX(-50%); }
+.canvas-notice button { color: var(--faint); }
+
+/* The inspector */
+.canvas-inspector { overflow-y: auto; border-left: 1px solid var(--border-subtle); padding: 14px; }
+.canvas-step { display: flex; flex-direction: column; gap: 12px; }
+.canvas-step .editor-grid { grid-template-columns: 1fr; }
+.canvas-step-head { display: flex; align-items: flex-end; gap: 10px; }
+.canvas-step-head .canvas-kind-icon { width: 34px; height: 34px; margin-bottom: 1px; }
+.canvas-step-title { flex: 1; min-width: 0; }
+.canvas-step-actions { display: flex; flex-wrap: wrap; gap: 6px; border-top: 1px solid var(--border-subtle); padding-top: 12px; }
+.canvas-delete { margin-left: auto; color: var(--danger); }
+.canvas-step-loose { margin: 0; }
+.step-more { border: 1px solid var(--border-subtle); border-radius: 9px; padding: 0 10px; }
+.step-more > summary { display: flex; align-items: center; gap: 8px; padding: 8px 0; color: var(--muted-foreground); font-size: 12.5px; font-weight: 550; cursor: pointer; }
+.step-more[open] > summary { border-bottom: 1px solid var(--border-subtle); margin-bottom: 10px; }
+.step-more > .editor-grid { padding-bottom: 10px; }
+.step-more-count { border-radius: 999px; background: var(--info-soft); padding: 0 7px; color: var(--info); font-size: 11px; }
+.canvas-help h3 { margin: 0 0 8px; font-size: 13.5px; font-weight: 600; }
+.canvas-help ol { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; padding-left: 18px; color: var(--muted-foreground); font-size: 12.5px; line-height: 1.5; }
+.canvas-help strong { color: var(--foreground); font-weight: 550; }
+.canvas-loose { margin-top: 12px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border)); border-radius: 9px; background: var(--warning-soft); padding: 8px 10px; font-size: 12.5px; }
+.canvas-loose p { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; color: var(--warning); }
+.canvas-loose ul { margin: 0; padding-left: 20px; }
+.canvas-sim-end { margin: 10px 0; border-radius: 8px; background: var(--muted); padding: 7px 10px; font-size: 12.5px; font-weight: 550; }
+.canvas-sim-end[data-end="succeeded"] { background: var(--success-soft); color: var(--success); }
+.canvas-sim-end[data-end="failed"] { background: var(--danger-soft); color: var(--danger); }
+.canvas-sim-end[data-end="stopped"] { background: var(--warning-soft); color: var(--warning); }
+
+/* Pipeline editor: the Settings panel */
+.editor-settings > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; list-style: none; }
+.editor-settings > summary::-webkit-details-marker { display: none; }
+.editor-settings > summary::after { content: ""; margin-left: auto; width: 8px; height: 8px; border-right: 1.5px solid var(--faint); border-bottom: 1.5px solid var(--faint); transform: rotate(45deg); transition: transform .14s ease; }
+.editor-settings[open] > summary::after { transform: rotate(-135deg); }
+.editor-settings > summary .ticket-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-settings[open] > summary { margin-bottom: 14px; }
+.editor-subsection { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; border-top: 1px solid var(--border-subtle); padding-top: 16px; }
+
+@media (max-width: 1100px) {
+  .canvas-body { grid-template-columns: 170px minmax(0, 1fr); grid-template-rows: minmax(420px, 1fr) auto; height: auto; }
+  .canvas-flow { height: 60vh; }
+  .canvas-inspector { grid-column: 1 / -1; border-top: 1px solid var(--border-subtle); border-left: none; }
+}
+.canvas-loading { padding: 40px 0; text-align: center; }
+
+/* An editor with a canvas takes the whole width: its own back link replaces
+   the settings menu. */
+.settings-page:has(.canvas-shell) { grid-template-columns: minmax(0, 1fr); }
+.settings-page:has(.canvas-shell) > .settings-nav { display: none; }
+.settings-body:has(.canvas-shell) { max-width: 1480px; }
+.canvas-help ol { list-style: decimal; }
+.canvas-step .step-editor-body { border: none; padding: 0; background: none; }
+.canvas-node-problem { display: inline-flex; flex: none; color: var(--danger); }
+.canvas-step-problems { display: flex; flex-direction: column; gap: 3px; margin: 0; border: 1px solid color-mix(in srgb, var(--danger) 45%, var(--border)); border-radius: 9px; background: var(--danger-soft); padding: 8px 10px 8px 26px; color: var(--danger); font-size: 12.5px; }

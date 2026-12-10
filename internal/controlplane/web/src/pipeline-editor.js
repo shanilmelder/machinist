@@ -192,7 +192,7 @@ export function validStepPath(path) {
 
 // specToForm unpacks a stored pipeline for editing.
 export function specToForm(name = "", spec = {}) {
-  return {
+  const form = {
     name,
     description: spec.description || "",
     extends: spec.extends || "",
@@ -213,12 +213,63 @@ export function specToForm(name = "", spec = {}) {
     setOnMerge: Array.isArray(spec.on_merge),
     onMerge: (spec.on_merge || []).map(target => ({ key: key(), pipeline: target.pipeline || "", vars: varsToRows(target.vars) })),
     steps: (spec.steps || []).map(stepToRow),
+    // loose are steps on the canvas not wired into the order yet. They are
+    // not saved; a form with any cannot be.
+    loose: [],
   };
+  form.pins = pinsFromLayout(spec.layout, form);
+  return form;
 }
 
+// The canvas's start and end, as its pins and wires name them.
+export const startId = "start";
+export const endId = "end";
+
+// A pipeline's layout is where the canvas draws each step, by step name, with
+// the start and end as ":start" and ":end". The form keeps it as pins by row
+// key, so a renamed step keeps its place.
+export function pinsFromLayout(layout, form) {
+  const pins = {};
+  if (!layout || typeof layout !== "object") return pins;
+  const own = new Set();
+  for (const row of form.steps) {
+    const at = layout[row.name.trim()];
+    own.add(row.name.trim());
+    if (at) pins[row.key] = { x: at.x, y: at.y };
+  }
+  for (const id of [startId, endId]) if (layout[`:${id}`]) pins[id] = { ...layout[`:${id}`] };
+  // The rest are the base pipeline's steps, in a pipeline that extends one.
+  if (form.extends) {
+    for (const [name, at] of Object.entries(layout)) {
+      if (!name.startsWith(":") && !own.has(name)) pins[`base:${name}`] = { x: at.x, y: at.y };
+    }
+  }
+  return pins;
+}
+
+// layoutOf is the layout to save: the pins of the steps the pipeline runs,
+// at whole points.
+export function layoutOf(form) {
+  const pins = form.pins || {};
+  const layout = {};
+  const at = pin => ({ x: Math.round(pin.x), y: Math.round(pin.y) });
+  for (const row of form.steps) {
+    if (pins[row.key] && row.name.trim()) layout[row.name.trim()] = at(pins[row.key]);
+  }
+  for (const id of [startId, endId]) if (pins[id]) layout[`:${id}`] = at(pins[id]);
+  if (form.extends) {
+    for (const [key, pin] of Object.entries(pins)) {
+      const name = key.startsWith("base:") ? key.slice(5) : "";
+      if (name && !(name in layout)) layout[name] = at(pin);
+    }
+  }
+  return layout;
+}
+
+// emptyForm is a new pipeline's form, with one agent step to start from.
 export function emptyForm() {
   const form = specToForm("", {});
-  form.steps = [emptyStep("agent")];
+  form.steps = [{ ...emptyStep("agent"), name: "agent-1" }];
   return form;
 }
 
@@ -333,6 +384,8 @@ export function formToSpec(form) {
   if (form.budgetTokens.trim()) budget.tokens = Number(form.budgetTokens.trim());
   if (Object.keys(budget).length > 0) spec.budget = budget;
   if (form.steps.length > 0) spec.steps = form.steps.map(row => rowToStep(row, extending));
+  const layout = layoutOf(form);
+  if (Object.keys(layout).length > 0) spec.layout = layout;
   return spec;
 }
 
@@ -408,12 +461,16 @@ export function formProblems(form, what = "pipeline") {
     }
   };
   form.steps.forEach((step, index) => check(step, index));
+  for (const step of form.loose || []) {
+    problems.push(`${step.name.trim() || "A step"} is not connected: wire it into the flow, or delete it.`);
+  }
   return problems;
 }
 
-// sameForm is true when two forms would save the same pipeline.
+// sameForm is true when two forms would save the same pipeline, and have no
+// steps waiting to be wired in.
 export function sameForm(a, b) {
-  return a.name.trim() === b.name.trim() && JSON.stringify(formToSpec(a)) === JSON.stringify(formToSpec(b));
+  return a.name.trim() === b.name.trim() && JSON.stringify(formToSpec(a)) === JSON.stringify(formToSpec(b)) && (a.loose || []).length === (b.loose || []).length;
 }
 
 // copyName is a free name for a copy of a pipeline.
@@ -466,13 +523,15 @@ export function blockEditHref(name) {
 // blockToForm unpacks a stored block for the editor, which edits it as a
 // pipeline of steps alone.
 export function blockToForm(name = "", spec = {}) {
-  return specToForm(name, { description: spec.description, steps: spec.steps });
+  return specToForm(name, { description: spec.description, steps: spec.steps, layout: spec.layout });
 }
 
 // formToBlock packs a block's form into the spec the API stores.
 export function formToBlock(form) {
   const spec = formToSpec({ ...form, extends: "" });
-  return { description: spec.description || "", steps: spec.steps || [] };
+  const block = { description: spec.description || "", steps: spec.steps || [] };
+  if (spec.layout) block.layout = spec.layout;
+  return block;
 }
 
 // blockStepNames are the names a block's steps take where a step named

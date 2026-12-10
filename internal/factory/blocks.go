@@ -20,6 +20,8 @@ import (
 type BlockSpec struct {
 	Description string     `json:"description" yaml:"description"`
 	Steps       []StepSpec `json:"steps" yaml:"steps"`
+	// Layout is where the web app's canvas draws each step. No job reads it.
+	Layout Layout `json:"layout,omitempty" yaml:"layout,omitempty"`
 }
 
 // YAML is the block as a block file.
@@ -55,6 +57,9 @@ func checkBlock(name string, block BlockSpec, agents map[string]harness.Agent, o
 	}
 	if len(block.Steps) == 0 {
 		return fmt.Errorf("%s: a block has at least one step", name)
+	}
+	if err := block.Layout.check(); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	inputs := map[string]InputSpec{}
 	count := 0

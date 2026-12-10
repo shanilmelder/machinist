@@ -21,14 +21,38 @@ function readModel(name, spec) {
   };
 }
 
-async function mount(context, role) {
+// mount starts the app. The steps show as a list unless view is "canvas";
+// jsdom draws no layout, so the canvas gets just enough to start.
+async function mount(context, role, { view = "list" } = {}) {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/settings/pipelines" });
   const previous = new Map();
-  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT", "requestAnimationFrame"]) {
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT", "requestAnimationFrame", "cancelAnimationFrame", "ResizeObserver", "DOMMatrixReadOnly"]) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
   }
-  globalThis.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.requestAnimationFrame = dom.window.requestAnimationFrame = callback => setTimeout(callback, 0);
+  globalThis.cancelAnimationFrame = dom.window.cancelAnimationFrame = handle => clearTimeout(handle);
+  // React Flow measures each node, and its dots, before it draws the wires.
+  // jsdom lays nothing out, so a node is the size its style gives it, and is
+  // measured as soon as it is watched.
+  globalThis.ResizeObserver = dom.window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { setTimeout(() => this.callback([{ target }], this), 0); }
+    unobserve() {}
+    disconnect() {}
+  };
+  Object.defineProperties(dom.window.HTMLElement.prototype, {
+    offsetWidth: { configurable: true, get() { return parseFloat(this.style.width) || (this.classList.contains("react-flow") ? 960 : 1); } },
+    offsetHeight: { configurable: true, get() { return parseFloat(this.style.height) || (this.classList.contains("react-flow") ? 640 : 1); } },
+  });
+  dom.window.SVGElement.prototype.getBBox = () => ({ x: 0, y: 0, width: 0, height: 0 });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function () {
+    const width = this.offsetWidth;
+    const height = this.offsetHeight;
+    return { x: 0, y: 0, top: 0, left: 0, right: width, bottom: height, width, height };
+  };
+  globalThis.DOMMatrixReadOnly = dom.window.DOMMatrixReadOnly = class { constructor() { this.m22 = 1; } };
+  dom.window.localStorage.setItem("machinist.pipelineView", view);
   dom.window.confirm = () => true;
 
   const state = {
@@ -382,4 +406,100 @@ test("blocks are listed, made and used from a pipeline's Block step", { timeout:
   await click(button("Save pipeline"));
   await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
   assert.deepEqual(state.pipelines.ship.spec.steps.at(-1), { name: "check", uses: "review" });
+});
+
+test("the canvas edits a pipeline's steps, and simulates a job", { timeout: 30000 }, async context => {
+  const { state } = await mount(context, "admin", { view: "canvas" });
+  await go("#/settings/pipelines/edit/ship");
+  await eventually(() => assert.equal(heading(), "Edit ship"));
+  const nodeNames = () => [...document.querySelectorAll(".react-flow__node .canvas-node-label")].map(node => node.textContent);
+  await eventually(() => assert.deepEqual(nodeNames(), ["build", "approve", "publish", "notify"]));
+  // The settings that are set show in a line; the panel starts closed.
+  assert.equal(document.querySelector(".editor-settings").open, false);
+
+  // A palette click adds a step last, named, and opens it.
+  await click(button("Add Shell step"));
+  await eventually(() => assert.deepEqual(nodeNames(), ["build", "approve", "publish", "notify", "shell-1"]));
+  assert.equal(document.querySelector("#canvas-step-name").value, "shell-1");
+  await setValue(document.querySelector("#canvas-step-name"), "lint");
+  await setValue(document.querySelector('.canvas-inspector textarea[id$="-run"]'), "make lint");
+  await eventually(() => assert.ok(nodeNames().includes("lint")));
+
+  // The + on the wire after build puts a gate there.
+  const idOf = name => [...document.querySelectorAll(".react-flow__node")].find(node => node.querySelector(".canvas-node-label")?.textContent === name)?.dataset.id;
+  await eventually(() => assert.ok(document.querySelector(`[data-testid="rf__edge-${idOf("build")}->${idOf("approve")}"]`), "a wire runs from build to approve"));
+  await click(document.querySelectorAll('[aria-label="Add a step here, after this step"]')[0]);
+  await click([...document.querySelectorAll('.canvas-edge-menu [role="menuitem"]')].find(item => item.textContent === "Gate"));
+  await eventually(() => assert.deepEqual(nodeNames(), ["build", "gate-1", "approve", "publish", "notify", "lint"]));
+
+  // Disconnecting a step keeps it on the canvas, out of the flow; saving then
+  // asks for it to be wired in or deleted.
+  await click(button("Disconnect"));
+  await click(button("Save pipeline"));
+  await eventually(() => assert.match(document.querySelector(".editor-problems").textContent, /gate-1 is not connected/));
+  // With nothing selected, the help lists steps not wired in.
+  await click(button("Close"));
+  await click(document.querySelector(".canvas-loose .link-button"));
+  assert.equal(document.querySelector("#canvas-step-name").value, "gate-1");
+  await click(button("Delete step"));
+
+  await click(button("Save pipeline"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  assert.deepEqual(state.pipelines.ship.spec.steps.map(step => step.name), ["build", "approve", "publish", "notify", "lint"]);
+  assert.deepEqual(state.pipelines.ship.spec.steps.at(-1), { name: "lint", run: "make lint" });
+
+  // Simulate paints each node with what a dry run says it does.
+  await go("#/settings/pipelines/edit/ship");
+  await eventually(() => assert.equal(nodeNames().length, 5));
+  await click(button("Simulate"));
+  await eventually(() => assert.equal(document.querySelector(".canvas-sim-end")?.textContent, "The job succeeds."));
+  await eventually(() => assert.equal(document.querySelector('.canvas-node[data-result="runs"] .canvas-node-label')?.textContent, "build"));
+  assert.equal(document.querySelector(".canvas-palette"), null, "no palette while simulating");
+
+  // The list view shows the same steps, and leads back to the canvas.
+  await click(button("List view"));
+  await eventually(() => assert.deepEqual(stepNames(), ["build", "approve", "publish", "notify", "lint"]));
+  await click(button("Canvas view"));
+  await eventually(() => assert.equal(nodeNames().length, 5));
+});
+
+test("an extending pipeline is built on the canvas among its base's steps", { timeout: 30000 }, async context => {
+  const { state } = await mount(context, "admin", { view: "canvas" });
+  state.pipelines.docs = { version: 1, spec: { extends: "default", steps: [{ name: "lint", after: "checkout", run: "make lint" }] } };
+  await go("#/settings/pipelines/edit/docs");
+  await eventually(() => assert.equal(heading(), "Edit docs"));
+  const nodeNames = () => [...document.querySelectorAll(".react-flow__node .canvas-node-label")].map(node => node.textContent);
+  const nodeOf = name => [...document.querySelectorAll(".react-flow__node")].find(node => node.querySelector(".canvas-node-label")?.textContent === name);
+  await eventually(() => assert.deepEqual(nodeNames(), ["checkout", "lint", "implement"]));
+  assert.equal(nodeOf("checkout").querySelector(".canvas-node-tag").title, "From default");
+  assert.equal(nodeOf("lint").querySelector(".canvas-node-tag"), null);
+  assert.match(document.querySelector(".canvas-help-base").textContent, /extends default/);
+
+  // A step added last goes after the base's steps; the + after the start puts
+  // one ahead of them.
+  await click(button("Add Shell step"));
+  await setValue(document.querySelector('.canvas-inspector textarea[id$="-run"]'), "make docs");
+  await eventually(() => assert.deepEqual(nodeNames(), ["checkout", "lint", "implement", "shell-1"]));
+  const afterStart = '[aria-label="Add a step here, after the start"]';
+  await eventually(() => assert.ok(document.querySelector(afterStart)));
+  await click(document.querySelector(afterStart));
+  await click([...document.querySelectorAll('.canvas-edge-menu [role="menuitem"]')].find(item => item.textContent === "Gate"));
+  await eventually(() => assert.deepEqual(nodeNames(), ["gate-1", "checkout", "lint", "implement", "shell-1"]));
+
+  // A base step changes some of its settings, and only those are saved.
+  await click(nodeOf("implement"));
+  await eventually(() => assert.ok(button("Change this step")));
+  await click(button("Change this step"));
+  await eventually(() => assert.ok(document.querySelector('.canvas-inspector input[id$="-if"]')));
+  await setValue(document.querySelector('.canvas-inspector input[id$="-if"]'), "inputs.docs == 'yes'");
+  await eventually(() => assert.equal(nodeOf("implement").querySelector(".canvas-node-tag").textContent, "changed"));
+
+  await click(button("Save pipeline"));
+  await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
+  assert.deepEqual(state.pipelines.docs.spec.steps, [
+    { name: "gate-1", gate: { message: "Approve to go on?" }, before: "checkout" },
+    { name: "lint", run: "make lint", after: "checkout" },
+    { name: "implement", if: "inputs.docs == 'yes'" },
+    { name: "shell-1", run: "make docs", after: "implement" },
+  ]);
 });
