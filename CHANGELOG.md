@@ -50,6 +50,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   sections (`machinist issue-template`), and `machinist file-issues --template` files each
   issue with the template's title prefix, labels and assignees. See
   [Following an issue template](docs/pipelines.md#following-an-issue-template)
+- An issue template for `plan-to-issues` can be a shared prompt, kept in Settings → Pipelines
+  and agents → Prompts for every repository: `template: feature` uses `prompts/feature.md`
+  when the repository has no `.github/ISSUE_TEMPLATE/feature` of its own. The prompt shows
+  the pipelines whose input names it under **Used by**
 - Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
   servers in Settings → Pipelines and agents → MCP servers, then tick the tools and servers on
   each agent (`tools:` and `mcp:` in its file). A server names its secrets as `${NAME}`, which
