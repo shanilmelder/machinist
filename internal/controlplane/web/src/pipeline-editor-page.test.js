@@ -475,6 +475,7 @@ test("the canvas edits a pipeline's steps, and simulates a job", { timeout: 3000
   await go("#/settings/pipelines/edit/ship");
   await eventually(() => assert.equal(heading(), "Edit ship"));
   const nodeNames = () => [...document.querySelectorAll(".react-flow__node .canvas-node-label")].map(node => node.textContent);
+  const nodeOf2 = name => [...document.querySelectorAll(".react-flow__node")].find(node => node.querySelector(".canvas-node-label")?.textContent === name);
   await eventually(() => assert.deepEqual(nodeNames(), ["build", "approve", "publish", "notify"]));
   // The settings that are set show in a line; the panel starts closed.
   assert.equal(document.querySelector(".editor-settings").open, false);
@@ -485,6 +486,11 @@ test("the canvas edits a pipeline's steps, and simulates a job", { timeout: 3000
   assert.equal(document.querySelector("#canvas-step-name").value, "shell-1");
   await setValue(document.querySelector("#canvas-step-name"), "lint");
   await setValue(document.querySelector('.canvas-inspector textarea[id$="-run"]'), "make lint");
+  // A step's prompt, for what its agent is for here.
+  await click(nodeOf2("build"));
+  await setValue(document.querySelector('.canvas-inspector textarea[id$="-prompt"]'), "Build the API only.");
+  assert.match(document.querySelector(".canvas-inspector .step-agent-prompt").textContent, /Implement the change/);
+  await click(nodeOf2("lint"));
   await eventually(() => assert.ok(nodeNames().includes("lint")));
 
   // The + on the wire after build puts a gate there.
@@ -509,6 +515,7 @@ test("the canvas edits a pipeline's steps, and simulates a job", { timeout: 3000
   await eventually(() => assert.equal(window.location.hash, "#/settings/pipelines"));
   assert.deepEqual(state.pipelines.ship.spec.steps.map(step => step.name), ["build", "approve", "publish", "notify", "lint"]);
   assert.deepEqual(state.pipelines.ship.spec.steps.at(-1), { name: "lint", run: "make lint" });
+  assert.equal(state.pipelines.ship.spec.steps[0].prompt, "Build the API only.");
 
   // Simulate paints each node with what a dry run says it does.
   await go("#/settings/pipelines/edit/ship");

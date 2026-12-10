@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, getSmoothStepPath, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { ArrowDown, ArrowUp, CircleAlert, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MousePointerClick, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MessageSquareText, MousePointerClick, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { ConditionHint, kindIcons, StepFields } from "./pipeline-steps.jsx";
@@ -567,6 +567,7 @@ function StepNode({ data, selected }) {
   const marks = [
     node.parent && row.condition.trim() && [GitBranch, `Runs only if ${row.condition.trim()}`],
     row.continueOnError === "yes" && [ShieldCheck, "Keeps going if it fails"],
+    row.prompt?.trim() && [MessageSquareText, `Has its own prompt: ${row.prompt.trim().split("\n")[0].slice(0, 80)}`],
     row.task.trim() && [FileText, `Works on ${row.task.trim()}`],
     row.hide.trim() && [EyeOff, `Hides ${row.hide.trim().split("\n").join(", ")}`],
   ].filter(Boolean);

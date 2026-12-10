@@ -28,6 +28,9 @@ import (
 
 const (
 	maxFileBytes = 1 << 20
+	// maxStepPromptBytes bounds a step's prompt, which a step's agents get in
+	// their environment.
+	maxStepPromptBytes = 32 << 10
 	// MaxInputBytes caps the UTF-8 byte length of a preset input default or value.
 	MaxInputBytes = 1024
 	// MaxGateMessageBytes caps the UTF-8 byte length of a gate's message.
@@ -1063,6 +1066,10 @@ type rawStep struct {
 	// step's.
 	task    string
 	hasTask bool
+	// prompt is added to the system prompt of the agents the step runs,
+	// when hasPrompt. Set but empty, it clears the base step's.
+	prompt    string
+	hasPrompt bool
 	// hide lists the workspace paths taken out of the working tree while the
 	// step runs, when hasHide. Set but empty, it clears the base step's.
 	hide    []string
@@ -1298,6 +1305,8 @@ type stepYAML struct {
 	ContinueOnError *bool `yaml:"continue_on_error"`
 	// Task is the file an agent step works on instead of the prompt.
 	Task *string `yaml:"task"`
+	// Prompt is added to the system prompt of the agents the step runs.
+	Prompt *string `yaml:"prompt"`
 	// Hide lists paths taken out of the working tree while the step runs.
 	Hide *[]string `yaml:"hide"`
 	// Parallel makes the step a group of branches that run side by side.
@@ -1420,6 +1429,16 @@ func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents m
 			}
 		}
 	}
+	prompt := ""
+	if step.Prompt != nil {
+		prompt = strings.TrimSpace(strings.ReplaceAll(*step.Prompt, "\r\n", "\n"))
+		if prompt != "" && (step.Gate.set || step.Trigger.set) {
+			return rawStep{}, fmt.Errorf("step %s: prompt is only for agent and run steps", step.Name)
+		}
+		if len(prompt) > maxStepPromptBytes {
+			return rawStep{}, fmt.Errorf("step %s: prompt must be under %d KiB", step.Name, maxStepPromptBytes>>10)
+		}
+	}
 	var hide []string
 	if step.Hide != nil {
 		if len(*step.Hide) > 0 && (step.Gate.set || step.Trigger.set) {
@@ -1525,6 +1544,8 @@ func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents m
 		agent:             step.Agent,
 		task:              task,
 		hasTask:           step.Task != nil,
+		prompt:            prompt,
+		hasPrompt:         step.Prompt != nil,
 		hide:              hide,
 		hasHide:           step.Hide != nil,
 	}
@@ -1543,8 +1564,8 @@ func parseGroup(step stepYAML, index int, extends bool, agents map[string]harnes
 	switch {
 	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
 		return rawStep{}, fmt.Errorf("step %s: a group runs its branches; it cannot have agent, run, gate or trigger of its own", step.Name)
-	case step.Task != nil || step.ContinueOnError != nil:
-		return rawStep{}, fmt.Errorf("step %s: put task and continue_on_error on the branches, not the group", step.Name)
+	case step.Task != nil || step.ContinueOnError != nil || step.Prompt != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task, prompt and continue_on_error on the branches, not the group", step.Name)
 	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
 		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the branches, not the group", step.Name)
 	case step.Before != "" && step.After != "":
@@ -1592,8 +1613,8 @@ func parseLoop(step stepYAML, index int, extends bool, agents map[string]harness
 	switch {
 	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
 		return rawStep{}, fmt.Errorf("step %s: a loop runs its steps; it cannot have agent, run, gate or trigger of its own", step.Name)
-	case step.Task != nil || step.Hide != nil:
-		return rawStep{}, fmt.Errorf("step %s: put task and hide on the loop's steps, not the loop", step.Name)
+	case step.Task != nil || step.Hide != nil || step.Prompt != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task, prompt and hide on the loop's steps, not the loop", step.Name)
 	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
 		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the loop's steps, not the loop", step.Name)
 	case step.Before != "" && step.After != "":
@@ -1766,8 +1787,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					case override.gate != nil || override.trigger != nil || override.hasCommand:
 						// Turning a group into another kind drops its branches.
 						existing.parallel, existing.hide = nil, nil
-					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.continueOnError != nil || override.hasTask:
-						return rawPreset{}, fmt.Errorf("%s: step %s: is a group; put timeout, idle_timeout, harness, model, task and continue_on_error on its branches", name, override.name)
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.continueOnError != nil || override.hasTask || override.hasPrompt:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a group; put timeout, idle_timeout, harness, model, task, prompt and continue_on_error on its branches", name, override.name)
 					}
 				}
 				if existing.loop != nil {
@@ -1775,8 +1796,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					case override.gate != nil || override.trigger != nil || override.hasCommand:
 						// Turning a loop into another kind drops its steps.
 						existing.loop = nil
-					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.hasTask || override.hasHide:
-						return rawPreset{}, fmt.Errorf("%s: step %s: is a loop; put timeout, idle_timeout, harness, model, task and hide on its steps", name, override.name)
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.hasTask || override.hasHide || override.hasPrompt:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a loop; put timeout, idle_timeout, harness, model, task, prompt and hide on its steps", name, override.name)
 					}
 				}
 				switch {
@@ -1902,6 +1923,12 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				if override.hasTask {
 					existing.task = override.task
 				}
+				if override.hasPrompt {
+					if override.prompt != "" && (existing.gate != nil || existing.trigger != nil) {
+						return rawPreset{}, fmt.Errorf("%s: step %s: prompt is only for agent and run steps", name, override.name)
+					}
+					existing.prompt = override.prompt
+				}
 				if override.hasHide {
 					if len(override.hide) > 0 && (existing.gate != nil || existing.trigger != nil) {
 						return rawPreset{}, fmt.Errorf("%s: step %s: hide is only for agent and run steps", name, override.name)
@@ -1971,6 +1998,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				Name:              step.name,
 				Run:               run,
 				Task:              step.task,
+				Prompt:            step.prompt,
 				Hide:              cloneHide(step.hide),
 				TimeoutMillis:     step.timeoutMillis,
 				IdleTimeoutMillis: step.idleTimeoutMillis,

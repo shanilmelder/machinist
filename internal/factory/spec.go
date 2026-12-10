@@ -123,6 +123,10 @@ type StepSpec struct {
 	// Task is the file in $MACHINIST_DIR an agent step works on instead of
 	// the job's prompt. Set but empty, it clears the base step's.
 	Task *string `json:"task,omitempty" yaml:"task,omitempty"`
+	// Prompt is added to the system prompt of the agents an agent or run
+	// step runs, for this step alone, so an agent's own prompt can stay
+	// generic. Set but empty, it clears the base step's.
+	Prompt *string `json:"prompt,omitempty" yaml:"prompt,omitempty"`
 	// Hide lists workspace paths taken out of the working tree while the
 	// step runs. Set but empty, it clears the base step's.
 	Hide *[]string `json:"hide,omitempty" yaml:"hide,omitempty"`

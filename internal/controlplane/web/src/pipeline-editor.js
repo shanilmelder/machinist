@@ -82,6 +82,11 @@ export function emptyStep(kind = "agent") {
     // the base step's.
     task: "",
     clearTask: false,
+    // prompt is added to the system prompt of the agents the step runs, for
+    // this step alone. In a pipeline that extends another, clearPrompt
+    // clears the base step's.
+    prompt: "",
+    clearPrompt: false,
     hide: "",
     clearHide: false,
     // branches are a group's steps, which run side by side, or a loop's,
@@ -149,6 +154,8 @@ function stepToRow(step) {
   row.continueOnError = step.continue_on_error === true ? "yes" : step.continue_on_error === false ? "no" : "";
   row.task = step.task || "";
   row.clearTask = step.task === "";
+  row.prompt = step.prompt || "";
+  row.clearPrompt = step.prompt === "";
   row.hide = (step.hide || []).join("\n");
   row.clearHide = Array.isArray(step.hide) && step.hide.length === 0;
   row.uses = step.uses || "";
@@ -171,6 +178,15 @@ export function canHide(kind) {
 export function canContinueOnError(kind) {
   return kind === "agent" || kind === "shell" || kind === "change" || kind === "loop";
 }
+
+// The kinds of step that can be given a prompt: those that run agents, or
+// a command that may.
+export function canHavePrompt(kind) {
+  return kind === "agent" || kind === "shell" || kind === "change";
+}
+
+// maxStepPrompt is the most a step's prompt may hold, in bytes.
+export const maxStepPrompt = 32 << 10;
 
 // The kinds of step that can be given a task file: an agent, or a change to
 // a base step that may be one.
@@ -339,6 +355,11 @@ function rowToStep(row, extending) {
     if (row.continueOnError === "yes") step.continue_on_error = true;
     else if (extending && row.continueOnError === "no") step.continue_on_error = false;
   }
+  if (canHavePrompt(row.kind)) {
+    const prompt = row.prompt.trim();
+    if (prompt) step.prompt = prompt;
+    else if (extending && row.clearPrompt) step.prompt = "";
+  }
   if (canHide(row.kind)) {
     const hide = hidePaths(row.hide);
     if (hide.length > 0) step.hide = hide;
@@ -439,6 +460,7 @@ export function formProblems(form, what = "pipeline") {
     for (const [field, value] of [["timeout", step.timeout], ["idle timeout", step.idleTimeout], ["gate timeout", step.gateTimeout]]) {
       if (value.trim() && !durationPattern.test(value.trim())) problems.push(`${label}: ${field} "${value.trim()}" is not a duration such as 30m.`);
     }
+    if (new TextEncoder().encode(step.prompt || "").length > maxStepPrompt) problems.push(`${label}: the prompt must be under 32 KiB.`);
     // conditionOpen is an If put on the canvas, before it has a condition.
     if (step.conditionOpen && !step.condition.trim()) problems.push(`${label}: write the If's condition, or remove the If.`);
     if (step.condition.includes('"')) problems.push(`${label}: write strings in a condition with single quotes, as in 'full'.`);

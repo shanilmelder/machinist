@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
-import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHaveTask, canHide, changeKind, emptyStep, emptyVar, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
+import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHavePrompt, canHaveTask, canHide, changeKind, emptyStep, emptyVar, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
 
 // The editors for a pipeline's steps, shared by the pipeline and block
 // editors and the canvas: a step's fields, and the list of steps.
@@ -198,6 +198,20 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
   </>;
   const harness = <HarnessFields idPrefix={id} harness={step.harness} model={step.model} inheritLabel="The pipeline's or agent's" onHarness={value => update({ harness: value, model: value !== step.harness ? "" : step.model })} onModel={value => update({ model: value })} disabled={disabled} />;
   const ifNode = canvas && onIf && !parent;
+  // The step's prompt: what its agent is for here. An agent step shows it
+  // beside the agent; a command keeps it with the other options.
+  const promptField = canHavePrompt(step.kind) && <div className="editor-span step-prompt">
+    <label className="field-label" htmlFor={`${id}-prompt`}>Prompt <span className="field-optional">optional</span></label>
+    <textarea id={`${id}-prompt`} className="field-control editor-prompt" rows={Math.min(14, Math.max(3, step.prompt.split("\n").length + 1))} value={step.prompt} onChange={event => update({ prompt: event.target.value, clearPrompt: false })} placeholder={step.kind === "shell" ? "What any agent this command runs is for here." : "What the agent does in this step: its part of the job, what to read, what to write."} disabled={disabled} />
+    <p className="field-hint">{step.kind === "shell"
+      ? <>Added to the system prompt of any agent this command runs with <code>machinist agent</code>, for this step alone.</>
+      : <>Added to the end of {step.agent ? <code>{step.agent}</code> : "the agent"}'s system prompt, for this step alone. Keep the agent's own prompt about who it is and how it works; say here what this step is for.</>}</p>
+    {chosenAgent?.prompt && <details className="step-agent-prompt">
+      <summary>What {chosenAgent.name} is told already</summary>
+      <pre>{chosenAgent.prompt}</pre>
+    </details>}
+    {extending && !step.prompt.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearPrompt} onChange={event => update({ clearPrompt: event.target.checked })} disabled={disabled} />Clear the base step's prompt</label>}
+  </div>;
   const flow = <>
     {!ifNode && <div className="editor-span">
       <label className="field-label" htmlFor={`${id}-if`}>Run only if <span className="field-optional">optional</span></label>
@@ -219,6 +233,7 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
         </Select>
       </div>
       : <label className="editor-check editor-span"><input type="checkbox" checked={step.continueOnError === "yes"} onChange={event => update({ continueOnError: event.target.checked ? "yes" : "" })} disabled={disabled} />Keep going if it fails, so a later step can read <code>steps.{step.name.trim() || "this-step"}.outcome</code></label>)}
+    {step.kind === "shell" && promptField}
     {canHaveTask(step.kind) && <div className="editor-span">
       <label className="field-label" htmlFor={`${id}-task`}>Task file <span className="field-optional">optional</span></label>
       <input id={`${id}-task`} className="field-control mono" value={step.task} onChange={event => update({ task: event.target.value, clearTask: false })} placeholder="briefs/implement.md" disabled={disabled} spellCheck={false} />
@@ -238,7 +253,7 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
   const runs = step.kind === "agent" || step.kind === "shell" || step.kind === "change";
   const setCount = [
     runs && step.harness, runs && step.model.trim(), runs && step.timeout.trim(), runs && step.idleTimeout.trim(),
-    !ifNode && step.condition.trim(), step.continueOnError === "yes", canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(),
+    !ifNode && step.condition.trim(), step.continueOnError === "yes", step.kind === "shell" && step.prompt.trim(), canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(),
   ].filter(Boolean).length;
   const [moreOpen] = useState(setCount > 0);
   return <div className="step-editor-body editor-grid">
@@ -268,6 +283,7 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
         </Select>
         {chosenAgent && <p className="field-hint">{harnessLabel(chosenAgent.harness)}{chosenAgent.model ? ` · ${chosenAgent.model}` : ", its default model"}. {chosenAgent.prompt.split("\n")[0].slice(0, 120)}</p>}
       </div>
+      {promptField}
     </>}
     {step.kind === "shell" && <>
       <div className="editor-span">
@@ -326,6 +342,7 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
     </>}
     {step.kind === "change" && <>
       <p className="field-hint editor-span">Changes the base step named <code>{step.name || "…"}</code>{baseSteps.length > 0 && !baseSteps.includes(step.name.trim()) ? `, which ${base.name} does not have` : ""}. Only what is set here changes.</p>
+      {promptField}
     </>}
     {canvas
       ? <details className="editor-span step-more" open={moreOpen || undefined}>

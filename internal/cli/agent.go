@@ -100,6 +100,10 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 		parts = append(parts, strings.TrimSpace(string(rules)))
 	}
 	parts = append(parts, agent.Prompt)
+	// The step's prompt says what the agent is for in this step.
+	if step := strings.TrimSpace(os.Getenv("MACHINIST_STEP_PROMPT")); step != "" {
+		parts = append(parts, "## This step\n\n"+step)
+	}
 	prompt, err := os.ReadFile(taskPath)
 	if taskPath == filepath.Join(control, "prompt.md") {
 		if err != nil {

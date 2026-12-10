@@ -314,6 +314,37 @@ changing a base agent step into a `run` step drops its task.
 
 A pipeline that uses `task` or `hide` runs only on runners from this release on.
 
+### Step prompts
+
+An agent's own prompt says who it is and how it works. What it is for in one step goes on the
+step, as **`prompt`**, so one agent can do different jobs in different steps:
+
+```yaml
+steps:
+  - name: plan
+    agent: orchestrator
+    prompt: |
+      Read the issue and decide how big the change is. Write the plan to orch/plan.md and
+      mode=small, full or followup to $MACHINIST_OUTPUT.
+  - name: triage
+    agent: orchestrator
+    prompt: Read the three reviews and decide what to fix. Write the fixes to orch/briefs/fix.md.
+```
+
+`machinist agent` adds the step's prompt to the end of the agent's system prompt, under
+`## This step`, after the shared `prompts/rules.md` and the agent's own prompt. The job's prompt,
+or the step's `task` file, stays the agent's task. On a `run` step, the prompt goes to every
+agent the command runs with `machinist agent`, through `MACHINIST_STEP_PROMPT`. A gate,
+trigger, group or loop has no prompt of its own; give it to a group's branches or a loop's
+steps.
+
+A step's prompt is at most 32 KiB. In a pipeline that `extends` another, a step's `prompt`
+replaces the base step's, and `prompt: ""` clears it. A pipeline that uses `prompt` runs only
+on runners from this release on.
+
+In the web app, a step's panel has a **Prompt** box under the agent, with what the agent is
+told already a click away. A step with a prompt shows a speech-bubble mark on the canvas.
+
 ### Parallel groups
 
 A step with `parallel` is a **group**: 2 to 8 **branches** that run at the same time, in the

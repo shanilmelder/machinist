@@ -46,7 +46,9 @@ type Step struct {
 	If                string   `json:"if,omitempty"`
 	ContinueOnError   bool     `json:"continue_on_error,omitempty"`
 	Task              string   `json:"task,omitempty"`
-	Hide              []string `json:"hide,omitempty"`
+	// Prompt is added to the system prompt of the agents the step runs.
+	Prompt string   `json:"prompt,omitempty"`
+	Hide   []string `json:"hide,omitempty"`
 	// Parallel makes the step a group: its branches run side by side in the
 	// workspace. A group has a name, and may have If and Hide; a branch is a
 	// command step with no Hide and no Parallel of its own.
@@ -86,6 +88,9 @@ func (s Step) RequiredFeatures() []string {
 	}
 	if s.Loop != nil {
 		features = append(features, protocol.FeatureLoops)
+	}
+	if s.Prompt != "" {
+		features = append(features, protocol.FeatureStepPrompt)
 	}
 	for _, branch := range s.Body() {
 		for _, feature := range branch.RequiredFeatures() {
