@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -300,6 +301,52 @@ func TestScriptsAndPromptsAreMadeEditedAndDeleted(t *testing.T) {
 	f.mustCall(t, http.MethodDelete, "/api/v1/factory-files/scripts/lint.sh", nil, http.StatusConflict)
 	f.mustCall(t, http.MethodDelete, "/api/v1/pipelines/lint", nil, http.StatusNoContent)
 	f.mustCall(t, http.MethodDelete, "/api/v1/factory-files/scripts/lint.sh", nil, http.StatusNoContent)
+}
+
+func TestAnMCPServerIsMadeGivenToAnAgentAndKeptWhileInUse(t *testing.T) {
+	f := newFactoryFixture(t)
+	server := `{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}}`
+	f.mustCall(t, http.MethodPost, "/api/v1/factory-files", map[string]any{"path": "mcp/linear.json", "body": `{"type": "stdio"}`}, http.StatusBadRequest)
+	f.mustCall(t, http.MethodPost, "/api/v1/factory-files", map[string]any{"path": "mcp/linear.json", "body": server}, http.StatusCreated)
+
+	// An agent may name only a server that is there, and only on Claude Code.
+	agent := map[string]any{"name": "triage", "harness": "claude", "tools": []string{"Read", "Grep"}, "mcp": []string{"sentry"}, "prompt": "Triage."}
+	f.mustCall(t, http.MethodPost, "/api/v1/agents", agent, http.StatusBadRequest)
+	agent["mcp"], agent["harness"] = []string{"linear"}, "codex"
+	f.mustCall(t, http.MethodPost, "/api/v1/agents", agent, http.StatusBadRequest)
+	agent["harness"] = "claude"
+	f.mustCall(t, http.MethodPost, "/api/v1/agents", agent, http.StatusCreated)
+	if got := f.server.state().factory.Agents["triage"]; !slices.Equal(got.Tools, []string{"Read", "Grep"}) || !slices.Equal(got.MCP, []string{"linear"}) {
+		t.Fatalf("agent = %+v", got)
+	}
+	if file := f.server.state().factory.Files["agents/triage.md"]; !strings.Contains(file, "mcp: [linear]") {
+		t.Fatalf("agent file = %q", file)
+	}
+
+	var listed struct {
+		Agents []struct {
+			Name  string   `json:"name"`
+			Tools []string `json:"tools"`
+			MCP   []string `json:"mcp"`
+		} `json:"agents"`
+	}
+	if err := json.Unmarshal(f.mustCall(t, http.MethodGet, "/api/v1/agents", nil, http.StatusOK), &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, view := range listed.Agents {
+		if view.Name == "triage" && (!slices.Equal(view.MCP, []string{"linear"}) || len(view.Tools) != 2) {
+			t.Fatalf("agent view = %+v", view)
+		}
+		if view.Name != "triage" && (view.Tools == nil || view.MCP == nil) {
+			t.Fatalf("agent %s lists null tools or mcp", view.Name)
+		}
+	}
+
+	// While an agent uses the server it is neither deleted nor renamed.
+	f.mustCall(t, http.MethodDelete, "/api/v1/factory-files/mcp/linear.json", nil, http.StatusConflict)
+	f.mustCall(t, http.MethodPut, "/api/v1/factory-files/mcp/linear.json", map[string]any{"path": "mcp/lin.json", "version": 1, "body": server}, http.StatusConflict)
+	f.mustCall(t, http.MethodDelete, "/api/v1/agents/triage", nil, http.StatusNoContent)
+	f.mustCall(t, http.MethodDelete, "/api/v1/factory-files/mcp/linear.json", nil, http.StatusNoContent)
 }
 
 func TestAScriptIsUsedWhereverItsNameIs(t *testing.T) {

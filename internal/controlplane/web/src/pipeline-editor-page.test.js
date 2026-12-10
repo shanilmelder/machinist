@@ -152,6 +152,10 @@ async function mount(context, role, { view = "list" } = {}) {
       return reply(201, { name: body.name });
     }
     if (url === "/api/v1/factory-files" && method === "GET") return reply(200, { files: state.files });
+    if (url === "/api/v1/factory-files" && method === "POST") {
+      state.files.push({ ...body, used_by: [], version: 1 });
+      return reply(201, { name: body.path });
+    }
     if (url === "/api/v1/recipes") return reply(200, { recipes: state.recipes });
     if (url === "/api/v1/blocks" && method === "GET") return reply(200, { blocks: Object.entries(state.blocks).map(([name, stored]) => ({ name, ...stored })) });
     if (url === "/api/v1/blocks" && method === "POST") {
@@ -313,7 +317,65 @@ test("an admin makes, edits, reorders, defaults and deletes pipelines, and makes
   await setValue(document.querySelector("#agent-prompt"), "Review the diff.");
   await click(button("Create agent"));
   await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
-  assert.deepEqual(requests.at(-1), { method: "POST", url: "/api/v1/agents", body: { name: "reviewer", harness: "codex", model: "gpt-5-codex", command: "", prompt: "Review the diff." } });
+  assert.deepEqual(requests.at(-1), { method: "POST", url: "/api/v1/agents", body: { name: "reviewer", harness: "codex", model: "gpt-5-codex", command: "", tools: [], mcp: [], prompt: "Review the diff." } });
+});
+
+test("an admin adds an MCP server, with its secret on the runners, and gives it to an agent", { timeout: 30000 }, async context => {
+  const { state, requests } = await mount(context, "admin");
+  await go("#/settings/pipelines");
+  await eventually(() => assert.ok(button("New MCP server")));
+  assert.match(document.body.textContent, /No MCP servers yet/);
+
+  await click(button("New MCP server"));
+  await setValue(document.querySelector("#mcp-name"), "linear");
+  await setValue(document.querySelector("#mcp-url"), "https://mcp.linear.app/mcp");
+  await click(button("Add a header"));
+  await setValue(document.querySelector('[aria-label="Headers name 1"]'), "Authorization");
+  // A secret typed in plain is caught before it is saved.
+  await setValue(document.querySelector('[aria-label="Headers value 1"]'), "Bearer lin_api_8f3k2j4h5g6f7d8s9a0q");
+  assert.match(document.querySelector(".pair-warning").textContent, /looks like a secret/);
+  await setValue(document.querySelector('[aria-label="Headers value 1"]'), "Bearer ${LINEAR_API_KEY}");
+  assert.equal(document.querySelector(".pair-warning"), null);
+  assert.match(document.querySelector(".mcp-needs").textContent, /needs LINEAR_API_KEY in env in its runner\.yaml/);
+  await click(button("Create server"));
+  await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
+  const created = requests.at(-1);
+  assert.equal(created.url, "/api/v1/factory-files");
+  assert.equal(created.body.path, "mcp/linear.json");
+  assert.deepEqual(JSON.parse(created.body.body), { type: "http", url: "https://mcp.linear.app/mcp", headers: { Authorization: "Bearer ${LINEAR_API_KEY}" } });
+
+  // It is listed apart from scripts and prompts.
+  await eventually(() => assert.ok(document.querySelector('[aria-label="MCP servers"]')));
+  const row = document.querySelector('[aria-label="MCP servers"] li');
+  assert.match(row.textContent, /linear.*HTTP · https:\/\/mcp\.linear\.app\/mcp/);
+  assert.match(row.textContent, /Runners need LINEAR_API_KEY/);
+  assert.ok(![...document.querySelectorAll('[aria-label="Scripts and prompts"] code')].some(code => code.textContent.startsWith("mcp/")));
+
+  // An agent gets only the tools and servers ticked on it.
+  await click(button("New agent"));
+  await setValue(document.querySelector("#agent-name"), "triage");
+  await setValue(document.querySelector("#agent-prompt"), "Triage the issue.");
+  const radio = label => [...document.querySelectorAll('input[name="agent-tools"]')].find(input => input.parentElement.textContent.includes(label));
+  await click(radio("Only these"));
+  const chip = name => [...document.querySelectorAll(".choice-chip")].find(element => element.textContent === name).querySelector("input");
+  await click(chip("Read"));
+  await click(chip("Grep"));
+  await setValue(document.querySelector('[aria-label="Another tool"]'), "Bash(git *)");
+  await click(button("Add"));
+  assert.match(document.querySelector('[role="dialog"]').textContent, /not a tool's name/);
+  const server = [...document.querySelectorAll('[aria-label="MCP servers the agent may use"] input')][0];
+  assert.match(server.parentElement.textContent, /linear.*needs LINEAR_API_KEY/);
+  await click(server);
+  await click(button("Create agent"));
+  await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
+  assert.deepEqual(requests.at(-1), { method: "POST", url: "/api/v1/agents", body: { name: "triage", harness: "claude", model: "", command: "", tools: ["Read", "Grep"], mcp: ["linear"], prompt: "Triage the issue." } });
+  assert.equal(state.agents.at(-1).name, "triage");
+
+  // A harness that cannot limit an agent says so instead of offering the choice.
+  await click(button("New agent"));
+  await setValue(document.querySelector("#agent-harness"), "codex");
+  assert.equal(document.querySelector('input[name="agent-tools"]'), null);
+  assert.match(document.querySelector('[role="dialog"]').textContent, /Codex agents use all of the harness's own tools and no MCP servers/);
 });
 
 test("a member reads pipelines but cannot open the editor", { timeout: 30000 }, async context => {

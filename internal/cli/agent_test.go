@@ -344,3 +344,71 @@ printf '{"type":"result","num_turns":1,"total_cost_usd":0.42,"usage":{"input_tok
 		t.Fatalf("usage.json = %+v", usage)
 	}
 }
+
+func TestAgentGetsOnlyItsMCPServersWithTheRunnersSecrets(t *testing.T) {
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(control, "mcp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := `{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}}`
+	if err := os.WriteFile(filepath.Join(control, "mcp", "linear.json"), []byte(server), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := harness.Agent{Name: "triage", Harness: "claude", MCP: []string{"linear"}, Prompt: "Triage."}
+
+	t.Setenv("LINEAR_API_KEY", "lin_secret")
+	path, err := writeMCPConfig(control, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(path) != control {
+		t.Fatalf("config written to %s, not the control directory", path)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		MCPServers map[string]harness.MCPServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(body, &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.MCPServers) != 1 || config.MCPServers["linear"].Headers["Authorization"] != "Bearer lin_secret" {
+		t.Fatalf("config = %s", body)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("config mode = %v, err = %v; others must not read a secret", info.Mode(), err)
+	}
+
+	if path, err := writeMCPConfig(control, harness.Agent{Name: "impl", Harness: "claude"}); err != nil || path != "" {
+		t.Fatalf("an agent with no MCP servers got %q, %v", path, err)
+	}
+
+	os.Unsetenv("LINEAR_API_KEY")
+	if _, err := writeMCPConfig(control, agent); err == nil || err.Error() != "MCP server linear: LINEAR_API_KEY is not set on this runner; add it to env in runner.yaml" {
+		t.Fatalf("missing secret: %v", err)
+	}
+	agent.MCP = []string{"sentry"}
+	if _, err := writeMCPConfig(control, agent); err == nil || !strings.Contains(err.Error(), "MCP server sentry is not in the factory's mcp/") {
+		t.Fatalf("missing server: %v", err)
+	}
+}
+
+func TestAgentSwitchedToAHarnessThatCannotLimitItIsRefused(t *testing.T) {
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(control, "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(control, "agents", "triage.md"), []byte("---\nharness: claude\ntools: [Read]\n---\nTriage.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(control, "prompt.md"), []byte("Look at it."), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MACHINIST_HARNESS", "codex")
+	t.Setenv("MACHINIST_MODEL", "")
+	if _, _, _, err := agentTurn(control, "triage", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "only the claude harness supports, not codex") {
+		t.Fatalf("err = %v", err)
+	}
+}

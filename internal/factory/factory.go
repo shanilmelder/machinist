@@ -380,9 +380,9 @@ type Factory struct {
 	Automations []Automation
 	// Agents are the agents by name. A step with agent: <name> runs one.
 	Agents map[string]harness.Agent
-	// Files are the agents as agents/<name>.md, and the shared prompts/*.md
-	// and scripts/*, by path. Every run carries them into its control
-	// directory, where steps read them.
+	// Files are the agents as agents/<name>.md, and the MCP servers
+	// mcp/*.json, shared prompts/*.md and scripts/*, by path. Every run
+	// carries them into its control directory, where steps read them.
 	Files map[string]string
 }
 
@@ -394,7 +394,7 @@ const maxFactoryFiles = 4 << 20
 type Source struct {
 	Pipelines map[string]PipelineSpec
 	Agents    map[string]AgentSpec
-	// Files are the scripts/* and prompts/*.md, by path.
+	// Files are the mcp/*.json, scripts/* and prompts/*.md, by path.
 	Files       map[string]string
 	Automations []Automation
 	// Blocks are steps pipelines use by name. See BlockSpec.
@@ -430,7 +430,10 @@ func Build(source Source) (*Factory, error) {
 		total += len(body)
 	}
 	if total > maxFactoryFiles {
-		return nil, fmt.Errorf("agents, prompts and scripts must add up to less than %d MiB", maxFactoryFiles>>20)
+		return nil, fmt.Errorf("agents, MCP servers, prompts and scripts must add up to less than %d MiB", maxFactoryFiles>>20)
+	}
+	if err := checkMCP(factory); err != nil {
+		return nil, err
 	}
 	rawPresets := map[string]rawPreset{}
 	for _, name := range slices.Sorted(maps.Keys(source.Pipelines)) {
@@ -469,17 +472,96 @@ func Build(source Source) (*Factory, error) {
 		}
 	}
 	factory.Presets = presets
+	if err := factory.checkAgentAccess(); err != nil {
+		return nil, err
+	}
 	factory.Automations = slices.Clone(source.Automations)
 	return factory, nil
 }
 
-// ValidFilePath checks the path of a script or shared prompt.
+// checkMCP checks every MCP server file, and that each agent's MCP servers
+// are there.
+func checkMCP(factory *Factory) error {
+	for _, path := range slices.Sorted(maps.Keys(factory.Files)) {
+		if !strings.HasPrefix(path, "mcp/") {
+			continue
+		}
+		if _, err := harness.ParseMCPServer(factory.Files[path]); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(factory.Agents)) {
+		for _, server := range factory.Agents[name].MCP {
+			if _, ok := factory.Files[harness.MCPPath(server)]; !ok {
+				return fmt.Errorf("agent: %s: there is no MCP server %s; add %s", name, server, harness.MCPPath(server))
+			}
+		}
+	}
+	return nil
+}
+
+// checkAgentAccess refuses a step that runs an agent with tools or MCP
+// servers on a harness that cannot limit them, such as a step that switches
+// a Claude agent to Codex.
+func (f *Factory) checkAgentAccess() error {
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		preset := f.Presets[name]
+		for _, step := range preset.Steps {
+			for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+				if err := agent.CheckAccess(); err != nil {
+					return fmt.Errorf("pipeline: %s: step %s: %w", name, step.Name, err)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// RequiredFeatures lists the runner features a pipeline needs: its steps',
+// and agent access when an agent it runs sets tools or MCP servers.
+func (f *Factory) RequiredFeatures(preset Preset) []string {
+	features := preset.RequiredFeatures()
+	if slices.Contains(features, protocol.FeatureAgentAccess) {
+		return features
+	}
+	for _, step := range preset.Steps {
+		for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+			if agent.Limited() {
+				return append(features, protocol.FeatureAgentAccess)
+			}
+		}
+	}
+	return features
+}
+
+// RunFiles are the files a run carries to a runner with features. A runner
+// from before agent access refuses mcp/ files, and runs no agent that needs
+// them, so it is not sent them.
+func (f *Factory) RunFiles(features []string) map[string]string {
+	if slices.Contains(features, protocol.FeatureAgentAccess) {
+		return f.Files
+	}
+	files := make(map[string]string, len(f.Files))
+	for path, body := range f.Files {
+		if !strings.HasPrefix(path, "mcp/") {
+			files[path] = body
+		}
+	}
+	return files
+}
+
+// ValidFilePath checks the path of a script, shared prompt or MCP server.
 func ValidFilePath(path string) error {
 	if !runner.FilePath.MatchString(path) || strings.Contains(path, "..") || strings.HasPrefix(path, "agents/") {
-		return fmt.Errorf("%q must be scripts/<name> or prompts/<name>.md", path)
+		return fmt.Errorf("%q must be scripts/<name>, prompts/<name>.md or mcp/<name>.json", path)
 	}
 	if strings.HasPrefix(path, "prompts/") && !strings.HasSuffix(path, ".md") {
 		return fmt.Errorf("%q: a prompt's name ends in .md", path)
+	}
+	if name, ok := strings.CutPrefix(path, "mcp/"); ok {
+		if base, ok := strings.CutSuffix(name, ".json"); !ok || !validName.MatchString(base) {
+			return fmt.Errorf("%q: an MCP server is mcp/<name>.json, with a name of letters, digits, dashes and underscores", path)
+		}
 	}
 	return nil
 }
@@ -499,7 +581,7 @@ func ReadDir(directory string) (Source, error) {
 }
 
 // ReadFS reads a factory laid out as files: pipelines/*.yaml (or the older
-// presets/), agents/*.md, blocks/*.yaml, scripts/*, prompts/*.md and automations/*.md. Only
+// presets/), agents/*.md, blocks/*.yaml, mcp/*.json, scripts/*, prompts/*.md and automations/*.md. Only
 // regular files are read, so a link cannot carry another file into runs.
 func ReadFS(fsys fs.FS) (Source, error) {
 	source := Source{Pipelines: map[string]PipelineSpec{}, Agents: map[string]AgentSpec{}, Files: map[string]string{}, Blocks: map[string]BlockSpec{}}
@@ -508,7 +590,7 @@ func ReadFS(fsys fs.FS) (Source, error) {
 		if err != nil {
 			return err
 		}
-		source.Agents[name] = AgentSpec{Harness: agent.Harness, Model: agent.Model, Command: agent.Program, Prompt: agent.Prompt}
+		source.Agents[name] = agentSpecOf(agent)
 		return nil
 	}); err != nil {
 		return Source{}, fmt.Errorf("agent: %w", err)
@@ -548,7 +630,7 @@ func ReadFS(fsys fs.FS) (Source, error) {
 	}); err != nil {
 		return Source{}, fmt.Errorf("block: %w", err)
 	}
-	for _, kind := range []struct{ directory, suffix string }{{"prompts", ".md"}, {"scripts", ""}} {
+	for _, kind := range []struct{ directory, suffix string }{{"mcp", ".json"}, {"prompts", ".md"}, {"scripts", ""}} {
 		entries, err := regularFiles(fsys, kind.directory)
 		if err != nil {
 			return Source{}, err

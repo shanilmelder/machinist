@@ -677,8 +677,11 @@ func fileMention(path string) *regexp.Regexp {
 }
 
 // fileUses lists the steps, scripts, prompts and agents that name a script or
-// prompt.
+// prompt, or the agents that use an MCP server.
 func fileUses(path string, source factory.Source) []string {
+	if name, ok := strings.CutPrefix(path, "mcp/"); ok {
+		return mcpUses(strings.TrimSuffix(name, ".json"), source)
+	}
 	mention := fileMention(path)
 	var uses []string
 	everyStep(source, func(where string, step factory.StepSpec) {
@@ -705,4 +708,15 @@ func count(n int, one, many string) string {
 		return "1 " + one
 	}
 	return fmt.Sprintf("%d %s", n, many)
+}
+
+// mcpUses lists the agents that use an MCP server.
+func mcpUses(name string, source factory.Source) []string {
+	var uses []string
+	for _, agent := range slices.Sorted(maps.Keys(source.Agents)) {
+		if slices.Contains(source.Agents[agent].MCP, name) {
+			uses = append(uses, "agent "+agent)
+		}
+	}
+	return uses
 }

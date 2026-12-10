@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -14,8 +16,10 @@ import (
 // picks the harness and model, then the agent's prompt.
 //
 //	---
-//	harness: codex
-//	model: gpt-5-codex
+//	harness: claude
+//	model: opus
+//	tools: [Read, Grep, Glob]
+//	mcp: [linear]
 //	---
 //	Review the change on this branch...
 type Agent struct {
@@ -26,7 +30,54 @@ type Agent struct {
 	// Program replaces the harness's program, such as a full path. The
 	// arguments stay the harness's own. Its key in the file is command.
 	Program string
-	Prompt  string
+	// Tools are the harness's built-in tools the agent may use. None means
+	// the harness's own default set.
+	Tools []string
+	// MCP names the factory's MCP servers, mcp/<name>.json, the agent may
+	// use. It uses no others.
+	MCP    []string
+	Prompt string
+}
+
+// toolName is the form of a harness's built-in tool's name, such as Read.
+var toolName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
+
+// mcpName is the form of an MCP server's name in a factory.
+var mcpName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
+
+// accessHarnesses are the harnesses that can limit an agent's tools and give
+// it MCP servers.
+var accessHarnesses = []string{"claude"}
+
+// Limited reports whether the agent sets the tools or MCP servers it may use.
+func (a Agent) Limited() bool { return len(a.Tools) > 0 || len(a.MCP) > 0 }
+
+// CheckAccess refuses an agent that sets tools or MCP servers on a harness
+// that cannot give it only those.
+func (a Agent) CheckAccess() error {
+	if a.Limited() && !slices.Contains(accessHarnesses, a.Harness) {
+		return fmt.Errorf("agent %s sets tools or mcp, which only the %s harness supports, not %s", a.Name, strings.Join(accessHarnesses, " or "), a.Harness)
+	}
+	return nil
+}
+
+// Equal reports whether two agents are the same.
+func (a Agent) Equal(b Agent) bool {
+	return a.Name == b.Name && a.Harness == b.Harness && a.Model == b.Model && a.Program == b.Program &&
+		a.Prompt == b.Prompt && slices.Equal(a.Tools, b.Tools) && slices.Equal(a.MCP, b.MCP)
+}
+
+// checkNames refuses a list with a name not in form, or one named twice.
+func checkNames(key string, names []string, form *regexp.Regexp) error {
+	for index, name := range names {
+		if !form.MatchString(name) {
+			return fmt.Errorf("%s: %q is not a name", key, name)
+		}
+		if slices.Contains(names[:index], name) {
+			return fmt.Errorf("%s: %s is listed twice", key, name)
+		}
+	}
+	return nil
 }
 
 const fence = "---\n"
@@ -46,9 +97,11 @@ func ParseAgent(name, body string) (Agent, error) {
 		prompt = ""
 	}
 	var settings struct {
-		Harness string `yaml:"harness"`
-		Model   string `yaml:"model"`
-		Command string `yaml:"command"`
+		Harness string   `yaml:"harness"`
+		Model   string   `yaml:"model"`
+		Command string   `yaml:"command"`
+		Tools   []string `yaml:"tools"`
+		MCP     []string `yaml:"mcp"`
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader([]byte(front)))
 	decoder.KnownFields(true)
@@ -61,7 +114,26 @@ func ParseAgent(name, body string) (Agent, error) {
 	if strings.TrimSpace(prompt) == "" {
 		return Agent{}, errors.New("the prompt after the front matter is empty")
 	}
-	return Agent{Name: name, Harness: settings.Harness, Model: settings.Model, Program: settings.Command, Prompt: strings.TrimSpace(prompt)}, nil
+	if err := checkNames("tools", settings.Tools, toolName); err != nil {
+		return Agent{}, err
+	}
+	if err := checkNames("mcp", settings.MCP, mcpName); err != nil {
+		return Agent{}, err
+	}
+	agent := Agent{Name: name, Harness: settings.Harness, Model: settings.Model, Program: settings.Command, Tools: nonEmpty(settings.Tools), MCP: nonEmpty(settings.MCP), Prompt: strings.TrimSpace(prompt)}
+	if err := agent.CheckAccess(); err != nil {
+		return Agent{}, err
+	}
+	return agent, nil
+}
+
+// nonEmpty is nil for an empty list, so an agent that lists nothing is the
+// same as one that leaves the key out.
+func nonEmpty(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	return names
 }
 
 // MergeOverride applies an override harness and/or model on top of a base
@@ -101,10 +173,11 @@ func (a Agent) Override(harnessName, model string) (Agent, error) {
 	return a, nil
 }
 
-// Command builds the agent's argv and stdin for one turn.
-func (a Agent) Command(system, prompt string) ([]string, string) {
+// Command builds the agent's argv and stdin for one turn. mcpConfig is the
+// file that holds the agent's MCP servers, or empty when it has none.
+func (a Agent) Command(system, prompt, mcpConfig string) ([]string, string) {
 	found, _ := Find(a.Harness)
-	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model})
+	args, stdin := found.Command(Request{System: system, Prompt: prompt, Model: a.Model, Tools: a.Tools, MCPConfig: mcpConfig})
 	if a.Program != "" {
 		args[0] = a.Program
 	}

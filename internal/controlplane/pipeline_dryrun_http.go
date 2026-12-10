@@ -98,7 +98,7 @@ func (s *Server) dryRunPipeline(w http.ResponseWriter, r *http.Request, _ string
 	needs := dryRunNeeds{
 		Harnesses: orEmpty(built.Needs(preset)),
 		Labels:    orEmpty(engine.EffectiveRunsOn(preset, nil)),
-		Features:  orEmpty(preset.RequiredFeatures()),
+		Features:  orEmpty(built.RequiredFeatures(preset)),
 	}
 	if runners, _, err := s.store.Fleet(r.Context()); err == nil {
 		online := s.onlineRunners(runners)

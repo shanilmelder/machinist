@@ -43,10 +43,13 @@ const (
 	FeatureParallel = "parallel"
 	// FeatureLoops is a runner that runs loops and keeps a run's budget.
 	FeatureLoops = "loops"
+	// FeatureAgentAccess is a runner that takes a factory's mcp/ files and
+	// gives agents only the tools and MCP servers their files list.
+	FeatureAgentAccess = "agent-access"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess}
 
 type HeartbeatResponse struct {
 	Cancel bool `json:"cancel"`

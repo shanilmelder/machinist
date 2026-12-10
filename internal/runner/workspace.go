@@ -30,7 +30,7 @@ const (
 var (
 	varName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 	// FilePath is the form of a factory file a run carries.
-	FilePath = regexp.MustCompile(`^(agents|prompts|scripts)/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+	FilePath = regexp.MustCompile(`^(agents|mcp|prompts|scripts)/[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 )
 
 const defaultPath = "/usr/local/bin:/usr/bin:/bin"
@@ -94,7 +94,7 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 	return workspace, nil
 }
 
-// writeFiles writes the factory's agents, prompts and scripts. Scripts are executable.
+// writeFiles writes the factory's agents, MCP servers, prompts and scripts. Scripts are executable.
 func writeFiles(control string, files map[string]string) error {
 	for path, body := range files {
 		if !FilePath.MatchString(path) || strings.Contains(path, "..") {
