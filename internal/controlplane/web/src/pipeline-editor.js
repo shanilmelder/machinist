@@ -217,6 +217,10 @@ export function specToForm(name = "", spec = {}) {
     model: spec.model || "",
     setRunsOn: Array.isArray(spec.runs_on),
     runsOn: (spec.runs_on || []).join(", "),
+    // setRules is a pipeline that names its rules. One that does not follows
+    // prompts/rules.md, or its base's rules.
+    setRules: Array.isArray(spec.rules),
+    rules: [...(spec.rules || [])],
     inputs: Object.entries(spec.inputs || {}).sort(([a], [b]) => a.localeCompare(b)).map(([inputName, input]) => ({
       key: key(),
       name: inputName,
@@ -373,6 +377,23 @@ function rowToStep(row, extending) {
   return step;
 }
 
+// promptNames are the names of the shared prompts among the factory's files,
+// which a pipeline can follow as its rules.
+export function promptNames(files = []) {
+  return files
+    .map(file => String(file.path || ""))
+    .filter(path => path.startsWith("prompts/") && path.endsWith(".md"))
+    .map(path => path.slice("prompts/".length, -".md".length))
+    .sort((a, b) => a.localeCompare(b));
+}
+
+// withRule turns one prompt on or off in a pipeline's rules. They keep the
+// order they were chosen in, which is the order agents read them.
+export function withRule(rules, name, on) {
+  const others = rules.filter(rule => rule !== name);
+  return on ? [...others, name] : others;
+}
+
 // formToSpec packs the form into the pipeline spec the API stores.
 export function formToSpec(form) {
   const extending = Boolean(form.extends);
@@ -384,6 +405,8 @@ export function formToSpec(form) {
   if (form.model.trim()) spec.model = form.model.trim();
   const runsOn = labels(form.runsOn);
   if (runsOn.length > 0 || (extending && form.setRunsOn)) spec.runs_on = runsOn;
+  // An empty list is no rules at all, so it is kept even when not extending.
+  if (form.setRules) spec.rules = [...form.rules];
   if (form.inputs.length > 0) {
     spec.inputs = {};
     for (const input of form.inputs) {

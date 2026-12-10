@@ -21,7 +21,8 @@ func newAgentCommand(options *commandOptions) *cobra.Command {
 		Use:   "agent <name>",
 		Short: "Run one of the factory's agents inside a step",
 		Long: "Run the agent in $MACHINIST_DIR/agents/<name>.md on the job's prompt. Its system prompt is where it is working, " +
-			"then prompts/rules.md if there is one, then the agent file's prompt. MACHINIST_HARNESS and MACHINIST_MODEL, when set, " +
+			"then its rules, then the agent file's prompt. Its rules are the shared prompts the pipeline's rules name " +
+			"(MACHINIST_RULES), or else prompts/rules.md if there is one. MACHINIST_HARNESS and MACHINIST_MODEL, when set, " +
 			"override the harness and model from the agent file. Progress prints as readable lines, " +
 			"and the tokens and cost the agent reports are recorded. It exits with the agent's exit code.\n\n" +
 			"With --task-file, the agent works on that file instead of the job's prompt, so a step can hand one agent " +
@@ -96,9 +97,11 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 	}
 	header += fmt.Sprintf("\nThe control directory is %s. Files named below without a path are there.", control)
 	parts := []string{header}
-	if rules, err := os.ReadFile(filepath.Join(control, "prompts", "rules.md")); err == nil && strings.TrimSpace(string(rules)) != "" {
-		parts = append(parts, strings.TrimSpace(string(rules)))
+	rules, err := agentRules(control)
+	if err != nil {
+		return "", "", harness.Agent{}, err
 	}
+	parts = append(parts, rules...)
 	parts = append(parts, agent.Prompt)
 	// The step's prompt says what the agent is for in this step.
 	if step := strings.TrimSpace(os.Getenv("MACHINIST_STEP_PROMPT")); step != "" {
@@ -116,6 +119,39 @@ func agentTurn(control, name, taskPath string) (system, task string, agent harne
 		return "", "", harness.Agent{}, fmt.Errorf("the task file %s is empty", taskPath)
 	}
 	return strings.Join(parts, "\n\n"), string(prompt), agent, nil
+}
+
+// agentRules are the rules an agent follows, in order: the shared prompts its
+// pipeline names in MACHINIST_RULES, comma-separated and empty for none, or
+// else prompts/rules.md if there is one. A named rule that is missing fails
+// the step rather than run the agent without it.
+func agentRules(control string) ([]string, error) {
+	names, set := os.LookupEnv("MACHINIST_RULES")
+	if !set {
+		body, err := os.ReadFile(filepath.Join(control, "prompts", "rules.md"))
+		if err != nil || strings.TrimSpace(string(body)) == "" {
+			return nil, nil
+		}
+		return []string{strings.TrimSpace(string(body))}, nil
+	}
+	var rules []string
+	for _, name := range strings.Split(names, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if !protocol.ValidControlFileName(name + ".md") {
+			return nil, fmt.Errorf("MACHINIST_RULES: invalid prompt name %q", name)
+		}
+		body, err := os.ReadFile(filepath.Join(control, "prompts", name+".md"))
+		if err != nil {
+			return nil, fmt.Errorf("the pipeline's rules name prompts/%s.md, which this run does not have: %w", name, err)
+		}
+		if text := strings.TrimSpace(string(body)); text != "" {
+			rules = append(rules, text)
+		}
+	}
+	return rules, nil
 }
 
 // writeMCPConfig writes the agent's MCP servers, with the runner's secrets

@@ -35,6 +35,9 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 	t.Setenv("MACHINIST_STEP_PROMPT", "")
 	t.Setenv("MACHINIST_HARNESS", "")
 	t.Setenv("MACHINIST_MODEL", "")
+	// Unset, not empty: a pipeline that names no rules follows prompts/rules.md.
+	t.Setenv("MACHINIST_RULES", "")
+	os.Unsetenv("MACHINIST_RULES")
 
 	system, task, agent, err := agentTurn(control, "review", filepath.Join(control, "prompt.md"))
 	if err != nil {
@@ -54,6 +57,24 @@ func TestAgentBuildsItsTurnFromTheControlDirectory(t *testing.T) {
 		t.Fatalf("system with a step prompt =\n%s\n(%v)", system, err)
 	}
 	t.Setenv("MACHINIST_STEP_PROMPT", "")
+
+	// The pipeline's rules replace prompts/rules.md, in their order.
+	header := "You are working in a clone of owner/repo on branch machinist/7.\nThe control directory is " + control + ". Files named below without a path are there."
+	writeControl("prompts/security.md", "Never print a secret.\n")
+	t.Setenv("MACHINIST_RULES", "security,rules")
+	if system, _, _, err := agentTurn(control, "review", filepath.Join(control, "prompt.md")); err != nil || system != header+"\n\nNever print a secret.\n\nRun headless.\n\nReview the branch." {
+		t.Fatalf("system with rules =\n%s\n(%v)", system, err)
+	}
+	t.Setenv("MACHINIST_RULES", "")
+	if system, _, _, err := agentTurn(control, "review", filepath.Join(control, "prompt.md")); err != nil || system != header+"\n\nReview the branch." {
+		t.Fatalf("system with no rules =\n%s\n(%v)", system, err)
+	}
+	t.Setenv("MACHINIST_RULES", "missing")
+	if _, _, _, err := agentTurn(control, "review", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "prompts/missing.md, which this run does not have") {
+		t.Fatalf("missing rules error = %v", err)
+	}
+	os.Unsetenv("MACHINIST_RULES")
+
 	if _, _, _, err := agentTurn(control, "missing", filepath.Join(control, "prompt.md")); err == nil || !strings.Contains(err.Error(), "agent missing is not in the factory's agents/") {
 		t.Fatalf("missing agent error = %v", err)
 	}

@@ -690,7 +690,15 @@ func fileUses(path string, source factory.Source) []string {
 		}
 	})
 	if prompt, ok := strings.CutPrefix(path, "prompts/"); ok {
-		uses = append(uses, inputUses(strings.TrimSuffix(prompt, ".md"), mention, source)...)
+		name := strings.TrimSuffix(prompt, ".md")
+		for _, pipeline := range slices.Sorted(maps.Keys(source.Pipelines)) {
+			if rules := source.Pipelines[pipeline].Rules; rules != nil && slices.ContainsFunc(*rules, func(rule string) bool {
+				return strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(rule), "prompts/"), ".md") == name
+			}) {
+				uses = append(uses, pipeline+" → rules")
+			}
+		}
+		uses = append(uses, inputUses(name, mention, source)...)
 	}
 	for _, other := range slices.Sorted(maps.Keys(source.Files)) {
 		if other != path && mention.MatchString(source.Files[other]) {

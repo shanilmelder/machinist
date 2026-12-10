@@ -54,7 +54,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   and agents → Prompts for every repository: `template: feature` uses `prompts/feature.md`
   when the repository has no `.github/ISSUE_TEMPLATE/feature` of its own. The prompt shows
   the pipelines whose input names it under **Used by**
-- Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
+- A pipeline chooses the rules its agents follow: set `rules` (Settings → Rules in the
+  editor) to any shared prompts, read in that order, in place of `prompts/rules.md`. An empty
+  list means no rules, and a pipeline that extends another keeps its rules. Needs runners with
+  the `rules` feature. See [Rules](docs/factory.md#rules)- Agents on Claude Code can be limited to some built-in tools and given MCP servers. Add MCP
   servers in Settings → Pipelines and agents → MCP servers, then tick the tools and servers on
   each agent (`tools:` and `mcp:` in its file). A server names its secrets as `${NAME}`, which
   each runner fills in from `env` in its `runner.yaml`, so no secret reaches the control plane.

@@ -378,6 +378,11 @@ func TestAnIssueTemplatePromptIsUsedByTheInputThatNamesIt(t *testing.T) {
 	if uses := fileUses("prompts/feature.md", source); !slices.Equal(uses, []string{"other → input template", "plan → input template"}) {
 		t.Fatalf("feature.md uses = %v", uses)
 	}
+	rules := []string{"security", "prompts/feature.md"}
+	source.Pipelines["strict"] = factory.PipelineSpec{Rules: &rules}
+	if uses := fileUses("prompts/feature.md", source); !slices.Equal(uses, []string{"strict → rules", "other → input template", "plan → input template"}) {
+		t.Fatalf("feature.md uses = %v", uses)
+	}
 	// Inputs name prompts, not scripts.
 	if uses := fileUses("scripts/feature", source); len(uses) != 0 {
 		t.Fatalf("scripts/feature uses = %v", uses)

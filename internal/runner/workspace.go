@@ -647,12 +647,14 @@ func freshToken(ctx context.Context, request RunRequest, environment []string) [
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,
-// replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL or
-// MACHINIST_STEP_PROMPT with the step's own (or omitting them when unset).
+// replacing any inherited MACHINIST_HARNESS, MACHINIST_MODEL,
+// MACHINIST_STEP_PROMPT or MACHINIST_RULES with the step's own (or omitting
+// them when unset). MACHINIST_RULES is the step's rules, comma-separated, and
+// empty for none.
 func stepOverrideEnvironment(base []string, step Step) []string {
-	env := make([]string, 0, len(base)+3)
+	env := make([]string, 0, len(base)+4)
 	for _, entry := range base {
-		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, "MACHINIST_STEP_PROMPT=") {
+		if strings.HasPrefix(entry, "MACHINIST_HARNESS=") || strings.HasPrefix(entry, "MACHINIST_MODEL=") || strings.HasPrefix(entry, "MACHINIST_STEP_PROMPT=") || strings.HasPrefix(entry, "MACHINIST_RULES=") {
 			continue
 		}
 		env = append(env, entry)
@@ -665,6 +667,9 @@ func stepOverrideEnvironment(base []string, step Step) []string {
 	}
 	if step.Prompt != "" {
 		env = append(env, "MACHINIST_STEP_PROMPT="+step.Prompt)
+	}
+	if step.Rules != nil {
+		env = append(env, "MACHINIST_RULES="+strings.Join(*step.Rules, ","))
 	}
 	return env
 }

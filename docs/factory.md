@@ -165,6 +165,7 @@ a field for each, and the API takes the same keys as JSON.
 description: Clone the repository, run Claude Code on the prompt and open one pull request.
 timeout: 60m          # all steps together; optional
 runs_on: [macos]      # optional; require runner labels (omit to match any runner)
+rules: [rules, security]  # optional; shared prompts every agent follows (omit for prompts/rules.md)
 
 steps:
   - name: checkout
@@ -332,7 +333,7 @@ steps:
 ```
 
 `machinist agent` adds the step's prompt to the end of the agent's system prompt, under
-`## This step`, after the shared `prompts/rules.md` and the agent's own prompt. The job's prompt,
+`## This step`, after the pipeline's [rules](#rules) and the agent's own prompt. The job's prompt,
 or the step's `task` file, stays the agent's task. On a `run` step, the prompt goes to every
 agent the command runs with `machinist agent`, through `MACHINIST_STEP_PROMPT`. A gate,
 trigger, group or loop has no prompt of its own; give it to a group's branches or a loop's
@@ -525,9 +526,10 @@ harness: agy
 model: gemini-4-neon-high
 ```
 
-`extends` inherits the base pipeline's steps, `timeout`, `harness`, `model`, `runs_on`, `inputs`,
-`on_merge` and (when omitted) `description`. Set `runs_on` on the child pipeline to replace the
-inherited runner labels (or an empty list to clear them and match any runner). Set `on_merge` on
+`extends` inherits the base pipeline's steps, `timeout`, `harness`, `model`, `runs_on`, `rules`,
+`inputs`, `on_merge` and (when omitted) `description`. Set `runs_on` on the child pipeline to
+replace the inherited runner labels (or an empty list to clear them and match any runner). Set
+`rules` to replace the inherited rules (or an empty list for none). Set `on_merge` on
 the child pipeline to replace the inherited merge triggers (or an empty list to clear them).
 Child `inputs` merge with inherited inputs (see [Pipeline inputs](#pipeline-inputs)). You can chain
 `extends` across pipelines, change base steps by name, and insert new steps with `before`
@@ -855,8 +857,8 @@ An agent says which harness runs it, which model to ask for, and what to tell it
 | `prompt` | What the agent is told, such as "Review the change on this branch..." |
 
 `machinist agent <name>` gives the agent a system prompt in three parts: where it is
-working (the repository, the branch and the control directory), then `prompts/rules.md`
-if there is one, then the agent's prompt. The job's prompt is the work. It runs the
+working (the repository, the branch and the control directory), then its pipeline's
+[rules](#rules), then the agent's prompt. The job's prompt is the work. It runs the
 harness headless with every permission, prints its progress as it goes, and records the
 tokens and cost the harness reports. The step fails when the agent exits non-zero.
 
@@ -1082,7 +1084,8 @@ a step runs a script by its name. Each script or prompt must be under 1 MiB, and
 and scripts together under 4 MiB.
 
 `prompts/rules.md` holds the rules for every agent: run headless, record guesses in
-`assumptions.md`, follow the repository's instructions. `scripts/checkout-worktree.sh` checks out
+`assumptions.md`, follow the repository's instructions. A pipeline can follow other prompts
+instead; see [Rules](#rules). `scripts/checkout-worktree.sh` checks out
 the job's branch as a git worktree of a copy of the repository the runner keeps in
 `$MACHINIST_CACHE_DIR`, so each job fetches only what changed instead of cloning. One job at a
 time updates the copy. A sandboxed runner keeps nothing between jobs, so there, and for an empty
@@ -1167,6 +1170,24 @@ The starter set has one pipeline, `default`: `checkout`, `implement`, `publish`,
 and `merge`. Add a pipeline only when a job needs different steps, such as a cross-model review
 step, separate test, approval gate, or deploy step. See [Pipeline recipes](pipelines.md) for
 starter pipelines.
+
+### Rules
+
+Rules are the shared prompts every agent in a pipeline reads before its own prompt. By default
+that is `prompts/rules.md`, if there is one. To choose others, set `rules` on the pipeline (in
+the editor, **Settings → Rules**) to a list of prompt names, which agents read in that order:
+
+```yaml
+rules: [rules, security]   # prompts/rules.md, then prompts/security.md
+```
+
+Add a prompt in **Settings → Pipelines and agents → Prompts**, then tick it under the pipeline's
+rules. An empty list, `rules: []`, gives its agents no rules at all. A pipeline that extends
+another keeps its rules unless it sets its own. Saving a pipeline whose rules name a prompt that
+is not there fails, and a prompt that a pipeline's rules name lists it under **Used by** and
+cannot be deleted or renamed. The rules reach each agent through `MACHINIST_RULES`. Only runners
+with the `rules` feature (0.1.17 and later) take a job whose pipeline sets them, so an older
+runner never runs it with the wrong rules.
 
 ## Automations
 

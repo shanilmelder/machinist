@@ -49,10 +49,13 @@ const (
 	// FeatureStepPrompt is a runner that gives a step's prompt to the
 	// agents it runs, as MACHINIST_STEP_PROMPT.
 	FeatureStepPrompt = "step-prompt"
+	// FeatureRules is a runner whose agents follow the shared prompts a
+	// step names as its rules, as MACHINIST_RULES, instead of prompts/rules.md.
+	FeatureRules = "rules"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules}
 
 // MCPDiscoveryPoll is a runner asking for an MCP server to list the tools
 // of. Env names the environment variables its steps get, never their values,
