@@ -282,7 +282,7 @@ test("an admin makes, edits, reorders, defaults and deletes pipelines, and makes
     { name: "publish", run: "publish.sh" },
     { name: "lint", run: "make lint" },
   ]);
-  await eventually(() => assert.match(card("ship").textContent, /lint/));
+  await eventually(() => assert.ok(card("ship")));
 
   // New pipeline: the form says what is missing before asking the server.
   await click(button("New pipeline"));
@@ -557,6 +557,18 @@ test("the canvas edits a pipeline's steps, and simulates a job", { timeout: 3000
   await eventually(() => assert.equal(document.querySelector(".canvas-sim-end")?.textContent, "The job succeeds."));
   await eventually(() => assert.equal(document.querySelector('.canvas-node[data-result="runs"] .canvas-node-label')?.textContent, "build"));
   assert.equal(document.querySelector(".canvas-palette"), null, "no palette while simulating");
+  await click(button("Build"));
+
+  // Either side panel folds away to give the canvas room, and stays folded next time.
+  await click(document.querySelector('button[aria-label="Hide step palette"]'));
+  assert.equal(document.querySelector(".canvas-palette"), null);
+  await click(document.querySelector('button[aria-label="Hide step settings"]'));
+  assert.equal(document.querySelector(".canvas-inspector"), null);
+  assert.equal(window.localStorage.getItem("machinist-canvas-inspector"), "closed");
+  await click(document.querySelector('button[aria-label="Show step palette"]'));
+  await click(document.querySelector('button[aria-label="Show step settings"]'));
+  assert.ok(document.querySelector(".canvas-palette"));
+  assert.ok(document.querySelector(".canvas-inspector"));
 
   // The list view shows the same steps, and leads back to the canvas.
   await click(button("List view"));

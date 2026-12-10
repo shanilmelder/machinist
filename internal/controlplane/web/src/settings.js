@@ -152,57 +152,6 @@ export function githubLine(settings) {
   return `${how} ${count} ${count === 1 ? "repository needs" : "repositories need"} a look.`;
 }
 
-// stepKind classifies a pipeline step as a group of parallel branches, a
-// gate, a downstream trigger, a direct agent step, a shell script that invokes
-// agents, or a pure shell step.
-export function stepKind(step) {
-  if (step?.loop) return "loop";
-  if (step?.parallel?.length) return "group";
-  if (step?.gate) return "gate";
-  if (step?.trigger) return "trigger";
-  const agents = step?.agents || [];
-  if (!agents.length) return "shell";
-  const run = (step?.run || "").trim();
-  const scripts = step?.scripts || [];
-  if (!scripts.length && agents.length === 1 && (!run || run === `machinist agent ${agents[0].name}`)) {
-    return "agent";
-  }
-  return "script_agent";
-}
-
-export function stepKindLabel(step) {
-  const kind = stepKind(step);
-  if (kind === "group") return `Parallel · ${step.parallel.length} branches`;
-  if (kind === "loop") return `Loop · up to ${step.loop.max} ${step.loop.max === 1 ? "time" : "times"}`;
-  if (kind === "gate") return "Gate";
-  if (kind === "trigger") return "Trigger";
-  if (kind === "agent") return "Agent";
-  if (kind === "script_agent") return "Script · Agent";
-  return "Shell";
-}
-
-// stepShellPreview is the first line of a shell-only step's command, for its
-// compact pipeline node.
-export function stepShellPreview(step) {
-  if (step?.gate || step?.trigger || (step?.agents || []).length > 0) return "";
-  return (step?.run || "").trim().split("\n")[0]?.trim() || "";
-}
-
-// stepNodePreview is the short preview shown inside a compact pipeline node for
-// non-agent steps (gate message, trigger target pipeline, or shell command).
-export function stepNodePreview(step) {
-  const kind = stepKind(step);
-  if (kind === "group") return step.parallel.map(branch => branch.name).join(" · ");
-  if (kind === "loop") return step.loop.steps.map(inner => inner.name).join(" → ");
-  if (kind === "gate") return (step?.gate?.message || "").trim().split("\n")[0]?.trim() || "";
-  if (kind === "trigger") {
-    const target = step?.trigger?.pipeline || step?.trigger?.preset;
-    return target ? `→ ${target}` : "";
-  }
-  if (kind === "shell") return stepShellPreview(step);
-  return "";
-}
-
 // budgetText says what a pipeline's runs may spend, as "$5.00 · 2M tokens".
 export function budgetText(budget) {
   if (!budget) return "";
