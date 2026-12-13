@@ -138,6 +138,10 @@ type Preset struct {
 	// RunsOn names the runner labels a host must advertise to claim jobs of
 	// this preset. Empty matches any runner.
 	RunsOn []string
+	// Rules are the shared prompts every agent of the preset follows as its
+	// rules, by name, in order. None means no rules. Each agent and run step
+	// carries them.
+	Rules []string
 	// Inputs are the named parameters this preset accepts, injected into steps
 	// as MACHINIST_INPUT_<UPPER(NAME)>.
 	Inputs map[string]Input
@@ -480,6 +484,9 @@ func Build(source Source) (*Factory, error) {
 		}
 	}
 	factory.Presets = presets
+	if err := factory.checkRules(); err != nil {
+		return nil, err
+	}
 	if err := factory.checkAgentAccess(); err != nil {
 		return nil, err
 	}
@@ -502,6 +509,42 @@ func checkMCP(factory *Factory) error {
 		for _, server := range factory.Agents[name].MCP {
 			if _, ok := factory.Files[harness.MCPPath(server)]; !ok {
 				return fmt.Errorf("agent: %s: there is no MCP server %s; add %s", name, server, harness.MCPPath(server))
+			}
+		}
+	}
+	return nil
+}
+
+// normalizeRules reads a pipeline's rules: shared prompt names, given as
+// rules or prompts/rules.md, each once, in order.
+func normalizeRules(names []string) ([]string, error) {
+	rules := []string{}
+	for _, name := range names {
+		name = strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(name), "prompts/"), ".md")
+		if !validName.MatchString(name) {
+			return nil, fmt.Errorf("rules: %q is not the name of a prompt", name)
+		}
+		if !slices.Contains(rules, name) {
+			rules = append(rules, name)
+		}
+	}
+	return rules, nil
+}
+
+// presetRules is a preset's rules, or nil for none.
+func presetRules(preset rawPreset) []string {
+	if len(preset.rules) == 0 {
+		return nil
+	}
+	return slices.Clone(preset.rules)
+}
+
+// checkRules refuses a pipeline whose rules name a prompt that is not there.
+func (f *Factory) checkRules() error {
+	for _, name := range slices.Sorted(maps.Keys(f.Presets)) {
+		for _, rule := range f.Presets[name].Rules {
+			if _, ok := f.Files["prompts/"+rule+".md"]; !ok {
+				return fmt.Errorf("pipeline: %s: rules: there is no prompt %s; add prompts/%s.md", name, rule, rule)
 			}
 		}
 	}
@@ -784,6 +827,8 @@ type rawPreset struct {
 	model       string
 	runsOn      []string
 	hasRunsOn   bool
+	rules       []string
+	hasRules    bool
 	inputs      map[string]Input
 	onMerge     []TriggerSpec
 	hasOnMerge  bool
@@ -1196,6 +1241,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		Harness string    `yaml:"harness"`
 		Model   string    `yaml:"model"`
 		RunsOn  *[]string `yaml:"runs_on"`
+		Rules   *[]string `yaml:"rules"`
 		Inputs  map[string]struct {
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
@@ -1219,6 +1265,14 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		runsOn, err = config.NormalizeLabels(*settings.RunsOn)
 		if err != nil {
 			return rawPreset{}, fmt.Errorf("runs_on: %w", err)
+		}
+	}
+	var rules []string
+	hasRules := settings.Rules != nil
+	if hasRules {
+		rules, err = normalizeRules(*settings.Rules)
+		if err != nil {
+			return rawPreset{}, err
 		}
 	}
 	var inputs map[string]Input
@@ -1258,6 +1312,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		model:       strings.TrimSpace(settings.Model),
 		runsOn:      runsOn,
 		hasRunsOn:   hasRunsOn,
+		rules:       rules,
+		hasRules:    hasRules,
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
@@ -1692,6 +1748,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			timeout:     base.timeout,
 			runsOn:      slices.Clone(base.runsOn),
 			hasRunsOn:   base.hasRunsOn,
+			rules:       slices.Clone(base.rules),
+			hasRules:    base.hasRules,
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
@@ -1706,6 +1764,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasRunsOn {
 			merged.runsOn = slices.Clone(current.runsOn)
 			merged.hasRunsOn = true
+		}
+		if current.hasRules {
+			merged.rules = slices.Clone(current.rules)
+			merged.hasRules = true
 		}
 		merged.budgetTokens, merged.budgetCost = base.budgetTokens, base.budgetCost
 		if current.budgetTokens != nil {
@@ -2011,6 +2073,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				Model:             effModel,
 				If:                step.condition,
 				ContinueOnError:   step.continueOnError != nil && *step.continueOnError,
+				Rules:             presetRules(done),
 			}, nil
 		}
 		steps := make([]runner.Step, len(done.steps))
@@ -2121,6 +2184,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			Harness:     done.harness,
 			Model:       done.model,
 			RunsOn:      slices.Clone(done.runsOn),
+			Rules:       presetRules(done),
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
 			Budget:      resolvedBudget(done.budgetTokens, done.budgetCost),

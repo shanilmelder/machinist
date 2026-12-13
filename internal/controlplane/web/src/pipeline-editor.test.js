@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyName, emptyForm, emptyStep, withKind, filePath, fileKind, fileName, formProblems, formToSpec, labels, moveItem, sameForm, specToForm, blockToForm, formToBlock, blockStepNames } from "./pipeline-editor.js";
+import { copyName, emptyForm, emptyStep, withKind, filePath, fileKind, fileName, formProblems, formToSpec, labels, moveItem, sameForm, specToForm, blockToForm, formToBlock, blockStepNames, promptNames, withRule } from "./pipeline-editor.js";
 
 const full = {
   description: "Build, wait, ship.",
@@ -8,6 +8,7 @@ const full = {
   harness: "codex",
   model: "gpt-5-codex",
   runs_on: ["gpu", "linux"],
+  rules: ["security", "rules"],
   inputs: { env: { description: "Where to", default: "staging" }, target: { description: "What" } },
   on_merge: [{ pipeline: "deploy", vars: { env: "prod" } }, { pipeline: "docs" }],
   steps: [
@@ -44,6 +45,21 @@ test("an extending pipeline keeps placements, cleared lists and step changes", (
   assert.equal(alone.runs_on, undefined);
   assert.equal(alone.on_merge, undefined);
   assert.equal(alone.steps[0].after, undefined);
+});
+
+test("a pipeline's rules are chosen in order, and an extending one can clear its base's", () => {
+  const form = specToForm("p", { description: "D.", steps: [] });
+  assert.equal(formToSpec(form).rules, undefined);
+  // An extending pipeline keeps its base's rules, or replaces them, with none too.
+  const child = specToForm("c", { extends: "default", rules: [] });
+  assert.deepEqual(formToSpec(child).rules, []);
+  child.setRules = false;
+  assert.equal(formToSpec(child).rules, undefined);
+  form.rules = withRule(withRule(form.rules, "security", true), "rules", true);
+  assert.deepEqual(form.rules, ["security", "rules"]);
+  assert.deepEqual(formToSpec(form).rules, ["security", "rules"]);
+  assert.deepEqual(withRule(form.rules, "security", false), ["rules"]);
+  assert.deepEqual(promptNames([{ path: "prompts/rules.md" }, { path: "scripts/x.sh" }, { path: "prompts/feature.md" }]), ["feature", "rules"]);
 });
 
 test("switching a step's kind keeps only that kind's fields", () => {

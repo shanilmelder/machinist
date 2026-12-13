@@ -8,6 +8,7 @@
 # ends the job. Scripts in factory/scripts are on PATH.
 description: Clone the repository, have an agent make the change, open a pull request, and run the merge gate. It merges once its checks pass when github.auto_merge is on.
 timeout: 60m
+rules: [rules]
 
 steps:
   # Checks out the job's branch (feature/<title>-<id>, or bug-fix/... for a

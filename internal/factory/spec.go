@@ -16,14 +16,18 @@ import (
 // is not set, which matters to a pipeline that extends another: an unset key
 // keeps the base pipeline's value, and a set but empty one clears it.
 type PipelineSpec struct {
-	Description string               `json:"description,omitempty" yaml:"description,omitempty"`
-	Extends     string               `json:"extends,omitempty" yaml:"extends,omitempty"`
-	Timeout     string               `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Harness     string               `json:"harness,omitempty" yaml:"harness,omitempty"`
-	Model       string               `json:"model,omitempty" yaml:"model,omitempty"`
-	RunsOn      *[]string            `json:"runs_on,omitempty" yaml:"runs_on,omitempty"`
-	Inputs      map[string]InputSpec `json:"inputs,omitempty" yaml:"inputs,omitempty"`
-	OnMerge     *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
+	Description string    `json:"description,omitempty" yaml:"description,omitempty"`
+	Extends     string    `json:"extends,omitempty" yaml:"extends,omitempty"`
+	Timeout     string    `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Harness     string    `json:"harness,omitempty" yaml:"harness,omitempty"`
+	Model       string    `json:"model,omitempty" yaml:"model,omitempty"`
+	RunsOn      *[]string `json:"runs_on,omitempty" yaml:"runs_on,omitempty"`
+	// Rules are the shared prompts the pipeline's agents follow as their
+	// rules, by name, in order. Unset or empty, they follow none; a pipeline
+	// that extends another keeps its rules unless it sets its own.
+	Rules   *[]string            `json:"rules,omitempty" yaml:"rules,omitempty"`
+	Inputs  map[string]InputSpec `json:"inputs,omitempty" yaml:"inputs,omitempty"`
+	OnMerge *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
 	// Budget is what one run may spend on agents.
 	Budget *BudgetSpec `json:"budget,omitempty" yaml:"budget,omitempty"`
 	Steps  []StepSpec  `json:"steps,omitempty" yaml:"steps,omitempty"`

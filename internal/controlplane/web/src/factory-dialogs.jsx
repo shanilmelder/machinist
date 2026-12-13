@@ -413,7 +413,7 @@ export function FileDialog({ file, kind: newKind = "script", onClose, onSaved, o
   return <Dialog
     id="file-dialog-title"
     title={isNew ? (kind === "script" ? "New script" : "New prompt") : `Edit ${file.path}`}
-    meta={<><Icon className="size-3.5" aria-hidden="true" />{kind === "script" ? "Scripts are on the PATH of every step, so a step runs one by its name." : "Every run carries shared prompts; agents and scripts read them from prompts/."}</>}
+    meta={<><Icon className="size-3.5" aria-hidden="true" />{kind === "script" ? "Scripts are on the PATH of every step, so a step runs one by its name." : "Every run carries shared prompts; agents and scripts read them from prompts/. A prompt can also be an issue template, which plan-to-issues names in its template input."}</>}
     busy={busy}
     wide
     onClose={onClose}
