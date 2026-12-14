@@ -116,9 +116,42 @@ func TestLookFailsOnAFailedCheckEvenWhenTheChangeStaysOpen(t *testing.T) {
 func TestLookLeavesAHeldPullRequestOpenOnceChecksPass(t *testing.T) {
 	github := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{passed}}
 	got := look(t, github, Watch{Hold: "auto-merge is off", Since: start}, start)
-	// The run's result already said why, so nothing more is said.
-	if got.Outcome != LeftOpen || got.Message != "" || len(github.merged) != 0 {
+	// The run's result already said why, so nothing more is said. It is
+	// parked at the head a person will review, and watched for conflicts.
+	if got.Outcome != Waiting || !got.Watch.Parked || got.Watch.Head != "sha1" || got.Watch.Hold != "auto-merge is off" || got.Message != "" || len(github.merged) != 0 {
 		t.Fatalf("look = %+v, merged %v", got, github.merged)
+	}
+}
+
+func TestLookWatchesAParkedPullRequestOnlyForConflicts(t *testing.T) {
+	parked := Watch{Hold: "merge gate requires human review", Since: start, Head: "sha1", BaseBranch: "develop", Parked: true}
+
+	// Nothing changed: it stays parked, and its checks are not read again.
+	quiet := &fakeGitHub{views: []PullRequest{open("sha1", "CLEAN")}, checks: [][]Check{{{Name: "test", Bucket: "fail"}}}}
+	got := look(t, quiet, parked, start.Add(time.Hour))
+	if got.Outcome != Waiting || !got.Watch.Parked || got.Watch.Head != "sha1" || got.Steward != nil || got.Message != "" || len(quiet.merged) != 0 || quiet.updates != 0 {
+		t.Fatalf("a quiet look = %+v, merged %v, updates %d", got, quiet.merged, quiet.updates)
+	}
+
+	// Another pull request merged first, and this one now conflicts.
+	conflicting := &fakeGitHub{views: []PullRequest{open("sha1", "DIRTY")}}
+	got = look(t, conflicting, parked, start.Add(time.Hour))
+	if got.Outcome != LeftOpen || got.Steward == nil || got.Steward.Reason != StewardMergeConflict || !strings.Contains(got.Message, `merge conflicts with base branch "develop"`) {
+		t.Fatalf("a conflicting look = %+v", got)
+	}
+
+	// A person pushed to it: PR Steward keeps out, even of a conflict, and
+	// says nothing more.
+	pushed := &fakeGitHub{views: []PullRequest{open("sha2", "DIRTY")}}
+	got = look(t, pushed, parked, start.Add(time.Hour))
+	if got.Outcome != LeftOpen || got.Steward != nil || got.Message != "" {
+		t.Fatalf("a look after a push = %+v", got)
+	}
+
+	// A person merged it.
+	merged := &fakeGitHub{views: []PullRequest{{State: "MERGED"}}}
+	if got = look(t, merged, parked, start.Add(time.Hour)); got.Outcome != Settled {
+		t.Fatalf("a look after the merge = %+v", got)
 	}
 }
 
@@ -492,7 +525,7 @@ func TestLookNeverStewardsHumanCommitsOrNonConflictHolds(t *testing.T) {
 			checks: [][]Check{passed},
 		}
 		got := look(t, github, Watch{Hold: "auto-merge is off", Since: start, Head: "sha1"}, start)
-		if got.Outcome != LeftOpen || got.Steward != nil {
+		if got.Outcome != Waiting || !got.Watch.Parked || got.Steward != nil {
 			t.Fatalf("got = %+v", got)
 		}
 	})

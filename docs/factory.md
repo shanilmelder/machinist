@@ -1060,8 +1060,14 @@ of immediately failing or abandoning it:
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
+- **Pull requests waiting for a person:** a pull request that stays open for review, because
+  the merge gate asked for a person or `github.auto_merge` is off, is still watched once its
+  checks pass, for one thing only: a merge conflict with its base branch, such as after another
+  pull request merges first. PR Steward resolves it the same way, and the pull request goes back
+  to waiting for the person. Machinist never merges or updates such a pull request itself.
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
-  the last run's head commit, or if the pull request was already merged or closed.
+  the last run's head commit, or if the pull request was already merged or closed. A push to a
+  pull request that waits for a person ends the watch for conflicts.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard
   metrics. Once `github.steward_retries` is exhausted, Machinist falls back to marking the job
   `failed` (on CI failure) or leaving the pull request open (on merge conflict) and notifies

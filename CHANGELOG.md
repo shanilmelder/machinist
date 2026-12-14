@@ -41,6 +41,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- PR Steward keeps a pull request that waits for a person mergeable. Once its checks pass, a
+  pull request held by the merge gate or by `github.auto_merge: false` is watched for a merge
+  conflict with its base branch, which PR Steward resolves as it does for one waiting to merge.
+  Machinist still never merges such a pull request. See [PR Steward](docs/factory.md#pr-steward)
 
 - GitHub Issues watches the repositories added on **Settings → Repositories** as well as
   those in `github.repositories`, and reads the list at each poll, so a repository connected or

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -103,11 +104,12 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 
 // needsPerson reports whether ticket is now waiting on a person: paused at an
 // approval gate, failed, or pr_ready with no control-plane auto-merge / check
-// watch still running.
+// watch still running. A parked pull request waits for a person too: its
+// checks passed and it is watched only for merge conflicts.
 func needsPerson(ticket tickets.Ticket) bool {
 	return ticket.State == tickets.StateWaiting ||
 		ticket.State == tickets.StateFailed ||
-		(ticket.State == tickets.StatePRReady && ticket.Shipping == "")
+		(ticket.State == tickets.StatePRReady && (ticket.Shipping == "" || ship.Parked(ticket.Shipping)))
 }
 
 // WebhookNotifier posts one JSON message per qualifying transition to a webhook

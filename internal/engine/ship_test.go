@@ -157,10 +157,83 @@ func TestAHandedOverPullRequestStaysOpenWhenAutoMergeIsOff(t *testing.T) {
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
-	if got.State != tickets.StatePRReady || got.Shipping != "" || len(pull.merged) != 0 {
+	if got.State != tickets.StatePRReady || !ship.Parked(got.Shipping) || len(pull.merged) != 0 {
 		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
 	}
-	// The wait is over, so the pull request is no longer looked at.
+	// It waits for a person, and is looked at only for conflicts: nothing
+	// merges it, however often it is looked at.
+	pull.pr.MergeStateStatus = "BEHIND"
+	checkPRs(t, e)
+	if again := ticketOf(t, e, ticket.ID); again.Shipping != got.Shipping || len(pull.merged) != 0 || pull.updated != 0 {
+		t.Fatalf("ticket = %+v, merged %v, updated %d", again, pull.merged, pull.updated)
+	}
+}
+
+// A pull request held for a person can go stale while it waits: another one
+// merges first and it conflicts. PR Steward resolves that, and the pull
+// request still waits for the person afterwards.
+func TestPRStewardResolvesConflictsOnAPullRequestWaitingForReview(t *testing.T) {
+	held := &protocol.Ship{Verdict: ship.Accepted, Head: "sha1", MergeGateDecision: "human_review", MergeGateRisk: "medium", MergeGateReason: "Touches stored data."}
+	e, pull, ticket := handedOver(t, true, held)
+	notifier := &recordingNotifier{}
+	e.Notify = notifier
+	e.StewardRetries = 2
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+	checkPRs(t, e)
+	parked := ticketOf(t, e, ticket.ID)
+	if parked.State != tickets.StatePRReady || !ship.Parked(parked.Shipping) {
+		t.Fatalf("ticket = %+v", parked)
+	}
+	// The person is told once that it waits for them, not at every look.
+	checkPRs(t, e)
+	if len(notifier.notified) != 1 {
+		t.Fatalf("notified %d times, want once", len(notifier.notified))
+	}
+
+	pull.pr.MergeStateStatus = "DIRTY"
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticket.ID)
+	if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 {
+		t.Fatalf("ticket = %+v", got)
+	}
+	run := assignRun(t, e)
+	if run.Branch != ticket.Branch() || !strings.Contains(run.Prompt, "PR Steward (attempt 1/2): merge conflict") {
+		t.Fatalf("run = %+v", run)
+	}
+
+	// The conflict is resolved, the merge gate holds it again, and it goes
+	// back to waiting for the person: never merged by Machinist.
+	pull.pr.HeadRefOid, pull.pr.MergeStateStatus = "sha2", "CLEAN"
+	completion := succeed(protocol.OutcomeNoChange, "Resolved the conflict: https://github.com/owner/repo/pull/42")
+	resolved := *held
+	resolved.Head = "sha2"
+	completion.Ship = &resolved
+	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
+		t.Fatal(err)
+	}
+	checkPRs(t, e)
+	final := ticketOf(t, e, ticket.ID)
+	if final.State != tickets.StatePRReady || !ship.Parked(final.Shipping) || len(pull.merged) != 0 {
+		t.Fatalf("final = %+v, merged %v", final, pull.merged)
+	}
+}
+
+// A person who pushes to a pull request that waits for them has taken it on.
+func TestPRStewardLeavesAParkedPullRequestAPersonPushedTo(t *testing.T) {
+	e, pull, ticket := handedOver(t, false, &protocol.Ship{Verdict: ship.Accepted, Head: "sha1"})
+	e.StewardRetries = 2
+	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+	checkPRs(t, e)
+	notifier := &recordingNotifier{}
+	e.Notify = notifier
+
+	pull.pr.HeadRefOid, pull.pr.MergeStateStatus = "sha9", "DIRTY"
+	checkPRs(t, e)
+	got := ticketOf(t, e, ticket.ID)
+	if got.State != tickets.StatePRReady || got.Shipping != "" || got.StewardRetries != 0 || len(notifier.notified) != 0 {
+		t.Fatalf("ticket = %+v, notified %d", got, len(notifier.notified))
+	}
+	// The watch is over, so the pull request is no longer looked at.
 	looks := pull.looks
 	checkPRs(t, e)
 	if pull.looks != looks {
@@ -176,11 +249,17 @@ func TestTurningAutoMergeOffStopsAnInFlightPullRequestFromMerging(t *testing.T) 
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
 	got := ticketOf(t, e, ticket.ID)
-	if got.State != tickets.StatePRReady || got.Shipping != "" || len(pull.merged) != 0 {
+	if got.State != tickets.StatePRReady || !ship.Parked(got.Shipping) || !strings.Contains(got.Shipping, `"hold":"auto-merge is off"`) || len(pull.merged) != 0 {
 		t.Fatalf("ticket = %+v, merged %v", got, pull.merged)
 	}
 	if message := lastMessage(t, e, ticket.ID); message != "Left open: auto-merge is off. https://github.com/owner/repo/pull/42" {
 		t.Fatalf("message = %q", message)
+	}
+	// Turning it back on does not merge what a person was told is theirs.
+	e.AutoMerge = true
+	checkPRs(t, e)
+	if len(pull.merged) != 0 {
+		t.Fatalf("merged %v", pull.merged)
 	}
 }
 
