@@ -145,7 +145,7 @@ func newOnMergeTestEnv(t *testing.T) *onMergeTestEnv {
 			copied := *env.pr
 			return &copied, nil
 		},
-		PullRequests: func(string, int) ship.GitHub {
+		PullRequests: func(string, int) ship.PullRequestHost {
 			return env.pull
 		},
 		Trigger: func(ctx context.Context, req engine.TriggerRequest) (tickets.Ticket, bool, error) {

@@ -155,7 +155,7 @@ func TestAssignGivesTheRunATokenForItsRepository(t *testing.T) {
 // configured handle, so its commits never show a person as their author.
 func TestAssignCommitsAsTheAppsBotAccount(t *testing.T) {
 	e := newEngine(t)
-	e.Identity = func(context.Context, string) (string, string, error) {
+	e.Identity = func(context.Context, string, string) (string, string, error) {
 		return "machinistagent[bot]", "1+machinistagent[bot]@users.noreply.github.com", nil
 	}
 	newTicket(t, e, "api")
@@ -166,7 +166,7 @@ func TestAssignCommitsAsTheAppsBotAccount(t *testing.T) {
 
 func TestAssignFailsTheJobWhenTheAppsAccountIsUnknown(t *testing.T) {
 	e := newEngine(t)
-	e.Identity = func(context.Context, string) (string, string, error) {
+	e.Identity = func(context.Context, string, string) (string, string, error) {
 		return "", "", errors.New("GitHub replied 401")
 	}
 	ticket := newTicket(t, e, "api")
@@ -673,7 +673,7 @@ func TestAssignFailureMessagesEndWithOneFullStop(t *testing.T) {
 			}
 		},
 		"identity": func(e *Engine) {
-			e.Identity = func(context.Context, string) (string, string, error) {
+			e.Identity = func(context.Context, string, string) (string, string, error) {
 				return "", "", errors.New(unauthorized)
 			}
 		},

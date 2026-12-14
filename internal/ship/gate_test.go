@@ -177,7 +177,7 @@ func TestMergeStopsCommentingAfterApproval(t *testing.T) {
 	}
 
 	// Simulate an unrelated comment and a PR Steward rebase pushing a new commit.
-	gh.comments = append(gh.comments, prComment{Body: "CI check passed."})
+	gh.comments = append(gh.comments, PullRequestComment{Body: "CI check passed."})
 	gh.head = "e976d43567890"
 	gh.calls = nil
 	writeGate(t, dir, `{"decision":"approve","risk":"low","reason":"Clean merge conflict resolution with tests passing."}`)
@@ -225,7 +225,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 		gh := &stepGH{
 			state: "OPEN",
 			head:  "e976d43",
-			comments: []prComment{{
+			comments: []PullRequestComment{{
 				Body: FormatGateComment(Gate{Decision: GateApprove, Risk: RiskLow, Reason: "Safe."}, "8f5a0ab", true, ""),
 			}},
 		}
@@ -243,7 +243,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 		gh := &stepGH{
 			state: "OPEN",
 			head:  "e976d43",
-			comments: []prComment{{
+			comments: []PullRequestComment{{
 				Body: FormatGateComment(Gate{Decision: GateHumanReview, Risk: RiskHigh, Reason: "Touches auth."}, "8f5a0ab", false, ""),
 			}},
 		}
@@ -271,7 +271,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 		gh := &stepGH{
 			state: "OPEN",
 			head:  "8f5a0ab",
-			comments: []prComment{{
+			comments: []PullRequestComment{{
 				Body: FormatGateComment(Gate{Decision: GateHumanReview, Risk: RiskHigh, Reason: "Touches auth."}, "8f5a0ab", false, ""),
 			}},
 		}
@@ -298,7 +298,7 @@ func TestMergeCommentsWhenOutcomeChangesOrHeldPRUpdates(t *testing.T) {
 		gh := &stepGH{
 			state: "OPEN",
 			head:  "e976d43",
-			comments: []prComment{{
+			comments: []PullRequestComment{{
 				Body:        FormatGateComment(Gate{Decision: GateApprove, Risk: RiskLow, Reason: "Old."}, "8f5a0ab", true, ""),
 				IsMinimized: true,
 			}},

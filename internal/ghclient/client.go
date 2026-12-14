@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/owainlewis/machinist/internal/forge"
 )
 
 const (
@@ -28,9 +30,9 @@ const (
 	maxErrorBytes            = 512
 	maxOutputBytes           = 8 << 20
 
-	StateOpen   = "OPEN"
-	StateClosed = "CLOSED"
-	StateMerged = "MERGED"
+	StateOpen   = forge.StateOpen
+	StateClosed = forge.StateClosed
+	StateMerged = forge.StateMerged
 
 	ReviewChangesRequested = "CHANGES_REQUESTED"
 )
@@ -417,13 +419,7 @@ func (c *Client) FindPR(ctx context.Context, repository, branch string) (*PRRef,
 }
 
 // PullRequest is one pull request as gh pr view reports it.
-type PullRequest struct {
-	Number           int    `json:"number"`
-	URL              string `json:"url"`
-	State            string `json:"state"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	HeadRefOid       string `json:"headRefOid"`
-}
+type PullRequest = forge.PullRequest
 
 // PullRequest reads a pull request's state, whether its branch is behind and
 // its head commit.
@@ -441,11 +437,7 @@ func (c *Client) PullRequest(ctx context.Context, repository string, number int)
 
 // Check is one check on a pull request's head commit. Bucket is pass, fail,
 // pending, skipping or cancel.
-type Check struct {
-	Name   string `json:"name"`
-	Bucket string `json:"bucket"`
-	Link   string `json:"link"`
-}
+type Check = forge.Check
 
 // Checks lists the checks on a pull request's head commit. A pull request
 // with none has an empty list.
@@ -540,11 +532,7 @@ func (c *Client) UpdateBranch(ctx context.Context, repository string, number int
 }
 
 // Review is one submitted review of a PR.
-type Review struct {
-	Login       string
-	Bot         bool
-	SubmittedAt time.Time
-}
+type Review = forge.Review
 
 // Reviews lists a PR's submitted reviews, oldest first. Pending reviews,
 // which only their author can see, are left out.

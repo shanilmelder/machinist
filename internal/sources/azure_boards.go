@@ -1,0 +1,526 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/owainlewis/machinist/internal/azdo"
+)
+
+const (
+	// AzureBoardsName is the Azure Boards tracker's ticket source.
+	AzureBoardsName = "azure-boards"
+	// DefaultAzureBoardsTag is the tag that hands a work item to Machinist.
+	DefaultAzureBoardsTag = "machinist"
+
+	// maxBoardsItems bounds how many work items one read returns.
+	maxBoardsItems = 200
+	// maxBoardsCommentPages bounds one work item's comments in one read.
+	maxBoardsCommentPages = 5
+
+	// boardsSignature ends every comment Machinist posts, so its own comments
+	// are never read as a person's reply, even when Machinist signs in as
+	// that person with their personal access token.
+	boardsSignature = "Posted by Machinist"
+	boardsStart     = "Machinist started a job for this work item. It will comment here with the pull request, or with what it found if no change is needed."
+	boardsFinish    = "Machinist's pull request was merged."
+)
+
+// AzureBoards takes work from Azure Boards: a work item tagged Tag, in one of
+// Projects, by an allowed person, starts a job. Machinist moves the work item
+// along its process's states as the job goes: to the first In Progress state
+// when it starts, back to the first Proposed state when it returns, and to
+// the first Completed state when the pull request merges. It implements
+// Tracker.
+type AzureBoards struct {
+	Client       *azdo.Client
+	Organization string
+	// Projects are the projects to watch.
+	Projects []string
+	// Routes pick each work item's repository.
+	Routes BoardsRoutes
+	// Tag hands a work item to Machinist. Defaults to "machinist".
+	Tag string
+	// InProgressTag, when set, is on a work item while its job runs.
+	InProgressTag string
+
+	mu     sync.Mutex
+	states map[string][]azdo.WorkItemState
+}
+
+var _ Tracker = (*AzureBoards)(nil)
+
+// BoardsRoutes map work items to repositories: by area path, the deepest
+// listed one that holds the work item, and else by project.
+type BoardsRoutes struct {
+	Projects  map[string]string
+	AreaPaths map[string]string
+}
+
+// Route returns the repository for a work item, and the area path that chose
+// it, if one did.
+func (r BoardsRoutes) Route(project, areaPath string) (repository, area string) {
+	best := -1
+	for listed, repo := range r.AreaPaths {
+		if !underArea(areaPath, listed) {
+			continue
+		}
+		if depth := strings.Count(listed, `\`); depth > best {
+			best, repository, area = depth, repo, listed
+		}
+	}
+	if best >= 0 {
+		return repository, area
+	}
+	for listed, repo := range r.Projects {
+		if strings.EqualFold(listed, project) {
+			return repo, ""
+		}
+	}
+	return "", ""
+}
+
+// underArea reports whether path is area or one of its children.
+func underArea(path, area string) bool {
+	path, area = strings.ToLower(strings.Trim(path, `\`)), strings.ToLower(strings.Trim(area, `\`))
+	return path == area || strings.HasPrefix(path, area+`\`)
+}
+
+// Repositories are every repository a route names.
+func (r BoardsRoutes) Repositories() []string {
+	var repositories []string
+	for _, routes := range []map[string]string{r.Projects, r.AreaPaths} {
+		for _, repo := range routes {
+			if !containsFold(repositories, repo) {
+				repositories = append(repositories, repo)
+			}
+		}
+	}
+	sort.Strings(repositories)
+	return repositories
+}
+
+func containsFold(list []string, value string) bool {
+	for _, item := range list {
+		if strings.EqualFold(item, value) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *AzureBoards) Name() string { return AzureBoardsName }
+
+func (b *AzureBoards) tag() string {
+	if tag := strings.TrimSpace(b.Tag); tag != "" {
+		return tag
+	}
+	return DefaultAzureBoardsTag
+}
+
+// boardsIssue is how Machinist names a work item: project/id.
+func boardsIssue(project string, id int) string { return project + "/" + strconv.Itoa(id) }
+
+func parseBoardsIssue(issue string) (string, int, error) {
+	cut := strings.LastIndex(issue, "/")
+	if cut <= 0 {
+		return "", 0, fmt.Errorf("azure boards: %q is not project/id", issue)
+	}
+	id, err := strconv.Atoi(issue[cut+1:])
+	if err != nil || id <= 0 {
+		return "", 0, fmt.Errorf("azure boards: %q is not project/id", issue)
+	}
+	return issue[:cut], id, nil
+}
+
+// taggedQuery finds the work items carrying the tag in a project, changed
+// after since unless since is zero, least recently changed first.
+func (b *AzureBoards) taggedQuery(project string, since time.Time) string {
+	query := "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = " + azdo.QuoteWIQL(project) +
+		" AND [System.Tags] CONTAINS " + azdo.QuoteWIQL(b.tag())
+	if !since.IsZero() {
+		query += " AND [System.ChangedDate] > " + azdo.WIQLTime(since)
+	}
+	return query + " ORDER BY [System.ChangedDate] ASC"
+}
+
+// tagged reads the open work items carrying the tag, in every project.
+func (b *AzureBoards) tagged(ctx context.Context, since time.Time) ([]azdo.WorkItem, error) {
+	var items []azdo.WorkItem
+	for _, project := range b.Projects {
+		ids, err := b.Client.QueryWorkItems(ctx, b.Organization, project, b.taggedQuery(project, since), maxBoardsItems)
+		if err != nil {
+			return nil, err
+		}
+		found, err := b.Client.WorkItems(ctx, b.Organization, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range found {
+			if !azdo.HasTag(item.Fields.TagList(), b.tag()) {
+				continue
+			}
+			category, err := b.category(ctx, item)
+			if err != nil {
+				return nil, err
+			}
+			if isOpenCategory(category) {
+				items = append(items, item)
+			}
+		}
+	}
+	return items, nil
+}
+
+// isOpenCategory reports whether a work item in a state of this category is
+// still to be done.
+func isOpenCategory(category string) bool {
+	return category != azdo.CategoryResolved && category != azdo.CategoryCompleted && category != azdo.CategoryRemoved
+}
+
+// Assignments lists the open work items tagged for Machinist and changed
+// after since, oldest first, each with who tagged it.
+func (b *AzureBoards) Assignments(ctx context.Context, since time.Time) ([]Assignment, error) {
+	items, err := b.tagged(ctx, since)
+	if err != nil {
+		return nil, err
+	}
+	assignments := make([]Assignment, 0, len(items))
+	for _, item := range items {
+		if !item.Fields.ChangedDate.After(since) {
+			continue
+		}
+		actor, givenAt, err := b.tagger(ctx, item.ID)
+		if err != nil {
+			return nil, err
+		}
+		assignment := b.assignment(item)
+		assignment.Actor = actor
+		assignment.GivenAt = givenAt
+		assignments = append(assignments, assignment)
+	}
+	sort.SliceStable(assignments, func(i, j int) bool { return assignments[i].UpdatedAt.Before(assignments[j].UpdatedAt) })
+	return assignments, nil
+}
+
+// assignment is a work item as Machinist starts a job for it, with no actor.
+func (b *AzureBoards) assignment(item azdo.WorkItem) Assignment {
+	fields := item.Fields
+	issue := boardsIssue(fields.Project, item.ID)
+	labels := fields.TagList()
+	if strings.EqualFold(fields.Type, "Bug") && !azdo.HasTag(labels, "bug") {
+		labels = append(labels, "bug")
+	}
+	repository, area := b.Routes.Route(fields.Project, fields.AreaPath)
+	if area == "" {
+		area = fields.AreaPath
+	}
+	identifier := strings.TrimSpace(fields.Type + " " + strconv.Itoa(item.ID))
+	return Assignment{
+		Key:        AzureBoardsName + ":" + issue,
+		Issue:      issue,
+		Identifier: identifier,
+		Ref:        strconv.Itoa(item.ID),
+		Title:      fields.Title,
+		Body:       workItemBody(fields),
+		URL:        azdo.WorkItemURL(b.Organization, fields.Project, item.ID),
+		Project:    fields.Project,
+		Team:       area,
+		Repo:       repository,
+		Labels:     labels,
+		UpdatedAt:  fields.ChangedDate.Time,
+	}
+}
+
+// workItemBody is a work item's text: its description, and its repro steps and
+// acceptance criteria when it has them.
+func workItemBody(fields azdo.WorkItemFields) string {
+	var parts []string
+	if text := azdo.Text(fields.Description); text != "" {
+		parts = append(parts, text)
+	}
+	if text := azdo.Text(fields.ReproSteps); text != "" {
+		parts = append(parts, "Repro steps:\n"+text)
+	}
+	if text := azdo.Text(fields.AcceptanceCriteria); text != "" {
+		parts = append(parts, "Acceptance criteria:\n"+text)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// tagger reads a work item's history for who last added the tag, and when.
+// It fails closed, with no one, when the tag was taken off since, or the
+// history is too long to read whole.
+func (b *AzureBoards) tagger(ctx context.Context, id int) (string, time.Time, error) {
+	updates, err := b.Client.Updates(ctx, b.Organization, id)
+	if errors.Is(err, azdo.ErrLongHistory) {
+		return "", time.Time{}, nil
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var actor string
+	var givenAt time.Time
+	for _, update := range updates {
+		change, ok := update.Fields["System.Tags"]
+		if !ok {
+			continue
+		}
+		before := azdo.HasTag(azdo.SplitTags(fieldText(change.OldValue)), b.tag())
+		after := azdo.HasTag(azdo.SplitTags(fieldText(change.NewValue)), b.tag())
+		switch {
+		case after && !before:
+			actor, givenAt = update.RevisedByName(), update.ChangedAt()
+		case before && !after:
+			actor, givenAt = "", update.ChangedAt()
+		}
+	}
+	return actor, givenAt, nil
+}
+
+func fieldText(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+// category is the state category of a work item's state.
+func (b *AzureBoards) category(ctx context.Context, item azdo.WorkItem) (string, error) {
+	states, err := b.typeStates(ctx, item.Fields.Project, item.Fields.Type)
+	if err != nil {
+		return "", err
+	}
+	for _, state := range states {
+		if strings.EqualFold(state.Name, item.Fields.State) {
+			return state.Category, nil
+		}
+	}
+	return azdo.CategoryInProgress, nil
+}
+
+// typeStates reads a work item type's states once.
+func (b *AzureBoards) typeStates(ctx context.Context, project, workItemType string) ([]azdo.WorkItemState, error) {
+	key := strings.ToLower(project + "\x00" + workItemType)
+	b.mu.Lock()
+	states, ok := b.states[key]
+	b.mu.Unlock()
+	if ok {
+		return states, nil
+	}
+	states, err := b.Client.States(ctx, b.Organization, project, workItemType)
+	if err != nil {
+		return nil, err
+	}
+	b.mu.Lock()
+	if b.states == nil {
+		b.states = map[string][]azdo.WorkItemState{}
+	}
+	b.states[key] = states
+	b.mu.Unlock()
+	return states, nil
+}
+
+// firstState is the first state of a category a work item's type has, or ""
+// when it has none.
+func (b *AzureBoards) firstState(ctx context.Context, item azdo.WorkItem, category string) (string, error) {
+	states, err := b.typeStates(ctx, item.Fields.Project, item.Fields.Type)
+	if err != nil {
+		return "", err
+	}
+	for _, state := range states {
+		if state.Category == category {
+			return state.Name, nil
+		}
+	}
+	return "", nil
+}
+
+// move changes a work item's tags and, when to is a category, moves it to
+// that category's first state if it is in a state of one of from. It reads
+// the work item again and retries once if someone changed it meanwhile.
+func (b *AzureBoards) move(ctx context.Context, issue string, add, remove []string, from []string, to string) error {
+	_, id, err := parseBoardsIssue(issue)
+	if err != nil {
+		return err
+	}
+	for attempt := 0; ; attempt++ {
+		item, err := b.Client.WorkItem(ctx, b.Organization, id)
+		if err != nil {
+			return err
+		}
+		patch, err := b.change(ctx, item, add, remove, from, to)
+		if err != nil || len(patch) == 0 {
+			return err
+		}
+		_, err = b.Client.UpdateWorkItem(ctx, b.Organization, id, item.Rev, patch)
+		var failure *azdo.Error
+		if attempt == 0 && errors.As(err, &failure) && (failure.Status == 409 || failure.Status == 412 || (failure.Status == 400 && strings.Contains(failure.Message, "rev"))) {
+			continue
+		}
+		return err
+	}
+}
+
+func (b *AzureBoards) change(ctx context.Context, item azdo.WorkItem, add, remove []string, from []string, to string) (azdo.JSONPatch, error) {
+	var patch azdo.JSONPatch
+	tags := item.Fields.TagList()
+	kept := make([]string, 0, len(tags)+len(add))
+	for _, tag := range tags {
+		if !azdo.HasTag(remove, tag) {
+			kept = append(kept, tag)
+		}
+	}
+	for _, tag := range add {
+		if tag != "" && !azdo.HasTag(kept, tag) {
+			kept = append(kept, tag)
+		}
+	}
+	if azdo.JoinTags(kept) != azdo.JoinTags(tags) {
+		patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.Tags", Value: azdo.JoinTags(kept)})
+	}
+	if to != "" {
+		category, err := b.category(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		if containsFold(from, category) {
+			state, err := b.firstState(ctx, item, to)
+			if err != nil {
+				return nil, err
+			}
+			if state != "" && !strings.EqualFold(state, item.Fields.State) {
+				patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.State", Value: state})
+			}
+		}
+	}
+	return patch, nil
+}
+
+func (b *AzureBoards) inProgressTags() []string {
+	if tag := strings.TrimSpace(b.InProgressTag); tag != "" {
+		return []string{tag}
+	}
+	return nil
+}
+
+// Start moves a work item to In Progress and says Machinist is on it.
+func (b *AzureBoards) Start(ctx context.Context, issue string) error {
+	if err := b.move(ctx, issue, b.inProgressTags(), nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress); err != nil {
+		return err
+	}
+	return b.Comment(ctx, issue, boardsStart)
+}
+
+// Return moves a work item back out of In Progress, with a comment. The tag
+// stays, so a reply runs the job again.
+func (b *AzureBoards) Return(ctx context.Context, issue, comment string) error {
+	if err := b.move(ctx, issue, nil, b.inProgressTags(), []string{azdo.CategoryInProgress}, azdo.CategoryProposed); err != nil {
+		return err
+	}
+	return b.Comment(ctx, issue, comment)
+}
+
+// Fail moves a work item back out of In Progress and says why.
+func (b *AzureBoards) Fail(ctx context.Context, issue, reason string) error {
+	return b.Return(ctx, issue, "Machinist's job failed: "+reason+"\n\nReply here to tell it what to change, and it will run again.")
+}
+
+// Finish takes the tags off a work item and moves it to its first Completed
+// state, because its pull request merged.
+func (b *AzureBoards) Finish(ctx context.Context, issue string) error {
+	remove := append([]string{b.tag()}, b.inProgressTags()...)
+	from := []string{azdo.CategoryProposed, azdo.CategoryInProgress, azdo.CategoryResolved}
+	if err := b.move(ctx, issue, nil, remove, from, azdo.CategoryCompleted); err != nil {
+		return err
+	}
+	return b.Comment(ctx, issue, boardsFinish)
+}
+
+// Comment posts body on a work item, signed so Machinist knows it later.
+func (b *AzureBoards) Comment(ctx context.Context, issue, body string) error {
+	project, id, err := parseBoardsIssue(issue)
+	if err != nil {
+		return err
+	}
+	return b.Client.AddComment(ctx, b.Organization, project, id, azdo.HTML(body)+"<p><sub>"+boardsSignature+"</sub></p>")
+}
+
+// isMachinists reports whether a comment is one Machinist posted.
+func isMachinists(text string) bool {
+	return strings.HasSuffix(azdo.Text(text), boardsSignature)
+}
+
+// Replies returns the comments people left on the open work items tagged for
+// Machinist, created after since and, unless until is zero, no later than
+// until, oldest first.
+func (b *AzureBoards) Replies(ctx context.Context, since, until time.Time) ([]Reply, error) {
+	items, err := b.tagged(ctx, time.Time{})
+	if err != nil {
+		return nil, err
+	}
+	var replies []Reply
+	for _, item := range items {
+		comments, more, err := b.Client.Comments(ctx, b.Organization, item.Fields.Project, item.ID, maxBoardsCommentPages)
+		if err != nil {
+			return nil, err
+		}
+		if more {
+			return nil, fmt.Errorf("azure boards: work item %d has more comments than Machinist reads at once: %w", item.ID, ErrTooManyReplies)
+		}
+		issue := boardsIssue(item.Fields.Project, item.ID)
+		for _, comment := range comments {
+			at := comment.CreatedDate.Time
+			if comment.IsDeleted || !at.After(since) || (!until.IsZero() && at.After(until)) {
+				continue
+			}
+			body := azdo.Text(comment.Text)
+			if comment.Author() == "" || body == "" || isMachinists(comment.Text) {
+				continue
+			}
+			replies = append(replies, Reply{
+				Key:       AzureBoardsName + ":" + issue,
+				ID:        strconv.Itoa(item.ID) + "-" + strconv.Itoa(comment.ID),
+				Issue:     issue,
+				Author:    comment.Author(),
+				Body:      body,
+				CreatedAt: at,
+			})
+		}
+	}
+	sort.SliceStable(replies, func(i, j int) bool { return replies[i].CreatedAt.Before(replies[j].CreatedAt) })
+	return replies, nil
+}
+
+// States reads whether each work item still carries the tag (Assigned) and is
+// still to be done (Active). A work item that is gone is left out.
+func (b *AzureBoards) States(ctx context.Context, issues []string) (map[string]IssueState, error) {
+	ids := make([]int, 0, len(issues))
+	byID := make(map[int]string, len(issues))
+	for _, issue := range issues {
+		_, id, err := parseBoardsIssue(issue)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+		byID[id] = issue
+	}
+	items, err := b.Client.WorkItems(ctx, b.Organization, ids)
+	if err != nil {
+		return nil, err
+	}
+	states := make(map[string]IssueState, len(items))
+	for _, item := range items {
+		category, err := b.category(ctx, item)
+		if err != nil {
+			return nil, err
+		}
+		// By ID, which a work item keeps when it moves to another project.
+		states[byID[item.ID]] = IssueState{Assigned: azdo.HasTag(item.Fields.TagList(), b.tag()), Active: isOpenCategory(category)}
+	}
+	return states, nil
+}

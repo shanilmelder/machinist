@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 )
 
 const (
@@ -59,8 +59,8 @@ func (e *Engine) Deliver(ctx context.Context) error {
 		if len(body) > maxPostBytes {
 			body = strings.ToValidUTF8(body[:maxPostBytes], "") + "\n[truncated]"
 		}
-		if err := e.Post(ghclient.ForOwner(ctx, message.OwnerUserID), message.Repo, message.Number, body); err != nil {
-			if ghclient.IsPermanentClientError(err) {
+		if err := e.Post(forge.ForOwner(ctx, message.OwnerUserID), message.Repo, message.Number, body); err != nil {
+			if hostClass(err).Permanent {
 				fmt.Fprintf(e.Log, "machinist: drop unpostable message for %s#%d: %v\n", message.Repo, message.Number, err)
 				if markErr := e.Store.MarkPosted(ctx, message.EntryID); markErr != nil {
 					failures = append(failures, markErr)

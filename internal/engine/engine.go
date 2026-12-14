@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -37,18 +37,7 @@ var ErrInvalidCompletion = errors.New("invalid run completion")
 var ErrPermanentTrigger = errors.New("permanent trigger failure")
 
 // PR is a pull request found for a ticket's branch.
-type PR struct {
-	Number int
-	// Closed means closed without merging.
-	Closed bool
-	Merged bool
-	// MergeSHA is the commit SHA landed on the base branch when Merged is true.
-	MergeSHA string
-	// ChangedAt is when it merged or closed, if GitHub said.
-	ChangedAt time.Time
-	// OpenedAt is when it was opened, if GitHub said.
-	OpenedAt time.Time
-}
+type PR = forge.PR
 
 // BotEmail is the commit author email of every agent run.
 func BotEmail(handle string) string { return handle + "@users.noreply.github.com" }
@@ -56,8 +45,8 @@ func BotEmail(handle string) string { return handle + "@users.noreply.github.com
 // PRFinder finds the pull request for a branch, or nil if there is none.
 type PRFinder func(ctx context.Context, repository, branch string) (*PR, error)
 
-// PullRequests returns what watching one pull request needs.
-type PullRequests func(repository string, number int) ship.GitHub
+// PullRequests returns what watching one pull request needs of its host.
+type PullRequests func(repository string, number int) ship.PullRequestHost
 
 // ReviewReader returns the reviews people submitted on a pull request up to
 // until (when non-zero), leaving out bots' and post-merge reviews.
@@ -68,10 +57,11 @@ type ReviewReader func(ctx context.Context, repository string, number int, until
 // when no app serves that owner, and the runner then uses its own GH_TOKEN.
 type TokenMinter func(ctx context.Context, owner, repository string) (string, error)
 
-// IdentityFinder returns the name and email that a job's runs commit as. It
-// returns ErrNoGitHubApp when no app serves the job's owner, and runs then
+// IdentityFinder returns the name and email that a job's runs commit as, for
+// a job owned by owner on repository. It returns ErrNoGitHubApp when nothing
+// names one, such as no GitHub App serving the job's owner, and runs then
 // commit as Handle.
-type IdentityFinder func(ctx context.Context, owner string) (name, email string, err error)
+type IdentityFinder func(ctx context.Context, owner, repository string) (name, email string, err error)
 
 // TriggerRequest describes a linked child job created from a parent run's
 // trigger step (or on_merge rule).
@@ -517,13 +507,14 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		timeoutMillis = *claim.Ticket.RemainingTimeoutMillis
 	}
 	token := ""
+	provider := forge.ProviderOf(claim.Ticket.Repo)
 	if cfg.githubToken != nil {
 		token, err = cfg.githubToken(ctx, claim.Ticket.OwnerUserID, claim.Ticket.Repo)
 		if errors.Is(err, ErrNoGitHubApp) {
 			token, err = "", nil
 		}
 		if err != nil {
-			message := sentence(fmt.Sprintf("Machinist could not get a GitHub token: %v", err))
+			message := sentence(fmt.Sprintf("Machinist could not get %s token: %v", tokenNoun(provider), err))
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
 				return tickets.Transition{State: tickets.StateFailed, Message: message}
 			})
@@ -531,7 +522,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	}
 	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
 	if cfg.identity != nil {
-		name, email, err := cfg.identity(ctx, claim.Ticket.OwnerUserID)
+		name, email, err := cfg.identity(ctx, claim.Ticket.OwnerUserID, claim.Ticket.Repo)
 		if err == nil {
 			gitName, gitEmail = name, email
 		} else if !errors.Is(err, ErrNoGitHubApp) {
@@ -592,6 +583,14 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		Checkpoint:     checkpoint,
 		Budget:         preset.Budget,
 	}, nil
+}
+
+// tokenNoun names the token a run on provider's host needs, after "a".
+func tokenNoun(provider forge.Provider) string {
+	if provider == forge.AzureDevOps {
+		return "an Azure DevOps"
+	}
+	return "a GitHub"
 }
 
 // ErrNoGitHubApp means no GitHub App serves a job: the control plane has no
@@ -1198,7 +1197,7 @@ func reached(report *protocol.Report, pr *PR) *protocol.Report {
 func (e *Engine) firstPR(ticket tickets.Ticket, number int) *tickets.FirstPR {
 	first := &tickets.FirstPR{}
 	if ticket.IssueNumber != 0 {
-		first.Link = fmt.Sprintf("Opened a PR: https://github.com/%s/pull/%d", ticket.Repo, number)
+		first.Link = "Opened a PR: " + forge.PullRequestURL(ticket.Repo, number)
 	}
 	return first
 }
@@ -1220,7 +1219,7 @@ func (e *Engine) findPR(ctx context.Context, runID string) (*PR, error) {
 	if err != nil {
 		return nil, err
 	}
-	pr, err := e.FindPR(ghclient.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, ticket.Branch())
+	pr, err := e.FindPR(forge.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, ticket.Branch())
 	if err != nil || pr == nil {
 		return nil, err
 	}
@@ -1247,7 +1246,7 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := e.Reviews(ghclient.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, number, mergedAt)
+	reviews, err := e.Reviews(forge.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, number, mergedAt)
 	if err != nil {
 		return nil, err
 	}

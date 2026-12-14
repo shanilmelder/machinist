@@ -116,7 +116,7 @@ func newRunnerCommand(options *commandOptions) *cobra.Command {
 			return agentrunner.Check(command.Context(), executor, runnerConfig, repository, options.stdout)
 		},
 	}
-	check.Flags().StringVar(&repository, "repo", "", "repository to reach, as owner/name")
+	check.Flags().StringVar(&repository, "repo", "", "repository to reach: owner/name, or an Azure Repos link (with AZURE_DEVOPS_PAT set)")
 	_ = check.MarkFlagRequired("repo")
 	root.AddCommand(check)
 	return root

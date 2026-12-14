@@ -15,6 +15,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -101,6 +102,9 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 		}
 	}
 	setup.Checks = append(setup.Checks, github)
+	if s.azure != nil {
+		setup.Checks = append(setup.Checks, s.azure.signInCheck(ctx, refresh))
+	}
 
 	runners, _, err := s.store.Fleet(ctx)
 	if err != nil {
@@ -218,17 +222,24 @@ func (s *Server) repositories(ctx context.Context, refresh bool) ([]RepositoryVi
 		}
 		views = append(views, RepositoryView{Repo: repository.Repo, Source: "app", AddedBy: repository.AddedBy})
 	}
-	if app != nil && len(views) > 0 {
-		var wait sync.WaitGroup
-		for index := range views {
+	var wait sync.WaitGroup
+	for index := range views {
+		switch {
+		case forge.ProviderOf(views[index].Repo) == forge.AzureDevOps:
+			if s.azure == nil {
+				views[index].Problem = errNoAzureDevOps.Error()
+				continue
+			}
+			wait.Go(func() { views[index].Problem = s.azure.problem(ctx, views[index].Repo, refresh) })
+		case app != nil:
 			wait.Go(func() {
 				if err := s.appInstalled(ctx, app, views[index].Repo, refresh); err != nil {
 					views[index].Problem = err.Error()
 				}
 			})
 		}
-		wait.Wait()
 	}
+	wait.Wait()
 	return views, nil
 }
 
@@ -249,6 +260,10 @@ func (s *Server) addRepository(w http.ResponseWriter, r *http.Request, tokenName
 		return
 	}
 	repository := strings.TrimSpace(request.Repo)
+	if forge.ProviderOf(repository) == forge.AzureDevOps || strings.HasPrefix(strings.ToLower(repository), "https://dev.azure.com/") {
+		s.addAzureRepository(w, r, tokenName, repository)
+		return
+	}
 	repository = strings.TrimSuffix(strings.TrimPrefix(repository, "https://github.com/"), "/")
 	if !repositoryName.MatchString(repository) {
 		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not a repository name like owner/name", request.Repo))
@@ -273,10 +288,41 @@ func (s *Server) addRepository(w http.ResponseWriter, r *http.Request, tokenName
 	s.getSetup(w, r, tokenName)
 }
 
+// addAzureRepository connects an Azure DevOps repository, once Machinist
+// reaches it as the person adding it.
+func (s *Server) addAzureRepository(w http.ResponseWriter, r *http.Request, tokenName, typed string) {
+	if s.azure == nil {
+		writeError(w, http.StatusBadRequest, errNoAzureDevOps)
+		return
+	}
+	repository, err := config.AzureRepository(s.azure.settings.Organization, typed)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+	ctx := r.Context()
+	if principal, ok := principalFromRequest(r); ok {
+		ctx = forge.ForOwner(ctx, principal.UserID)
+	}
+	if problem := s.azure.problem(ctx, repository, true); problem != "" {
+		writeError(w, http.StatusBadRequest, errors.New(problem))
+		return
+	}
+	if err := s.store.AddRepository(r.Context(), repository, tokenName); err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	s.getSetup(w, r, tokenName)
+}
+
 var errConfigRepository = errors.New("this repository is listed in config.yaml; remove it there")
 
 func (s *Server) removeRepository(w http.ResponseWriter, r *http.Request, tokenName string) {
-	repository := r.PathValue("owner") + "/" + r.PathValue("name")
+	repository := strings.Trim(r.PathValue("repo"), "/")
+	if forge.ProviderOf(repository) != forge.AzureDevOps && !repositoryName.MatchString(repository) {
+		writeError(w, http.StatusNotFound, fmt.Errorf("%q is not a repository", repository))
+		return
+	}
 	if slices.ContainsFunc(s.intake.ConfigRepositories(), func(listed string) bool { return strings.EqualFold(listed, repository) }) {
 		writeError(w, http.StatusConflict, errConfigRepository)
 		return

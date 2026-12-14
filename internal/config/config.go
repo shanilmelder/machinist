@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -436,12 +437,19 @@ type Config struct {
 	Auth         Auth         `yaml:"auth"`
 	GitHub       GitHub       `yaml:"github"`
 	GitHubIssues GitHubIssues `yaml:"github_issues"`
+	AzureDevOps  AzureDevOps  `yaml:"azure_devops"`
 	Linear       Linear       `yaml:"linear"`
 	Notify       Notify       `yaml:"notify"`
 	path         string
 }
 
 func (c Config) Path() string { return c.path }
+
+// Repositories lists every repository config.yaml names: GitHub's, then
+// Azure DevOps'.
+func (c Config) Repositories() []string {
+	return append(slices.Clone(c.GitHub.Repositories), c.AzureDevOps.Repositories...)
+}
 
 func LoadConfig(path string) (Config, error) {
 	if path == "" {
@@ -472,6 +480,10 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	machinistConfig.GitHubIssues, err = applyGitHubIssuesDefaults(machinistConfig.GitHubIssues, machinistConfig.GitHub, os.Getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	machinistConfig.AzureDevOps, err = applyAzureDevOpsDefaults(machinistConfig.AzureDevOps, os.Getenv)
 	if err != nil {
 		return Config{}, err
 	}

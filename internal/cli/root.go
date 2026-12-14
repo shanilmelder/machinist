@@ -66,6 +66,7 @@ func newRootCommand(options *commandOptions) *cobra.Command {
 	root.AddCommand(newAgentLogCommand(options))
 	root.AddCommand(newAgentCommand(options))
 	root.AddCommand(newPushCommand(options))
+	root.AddCommand(newOpenPullRequestCommand(options))
 	root.AddCommand(newMergeCommand(options))
 	root.AddCommand(newFileIssuesCommand(options))
 	root.AddCommand(newIssueTemplateCommand(options))

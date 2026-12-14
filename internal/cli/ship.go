@@ -35,12 +35,17 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			pullRequests, err := runPullRequests()
+			if err != nil {
+				return err
+			}
 			return ship.Merge(command.Context(), ship.MergeOptions{
 				Control:       control,
 				Branch:        os.Getenv("MACHINIST_BRANCH"),
 				AutoMerge:     os.Getenv("MACHINIST_AUTO_MERGE") == "true",
 				WithoutReview: withoutReview,
 				RequireGate:   requireGate,
+				PullRequests:  pullRequests,
 				GH:            runGH,
 				Log:           options.stdout,
 			})

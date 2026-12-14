@@ -80,7 +80,7 @@ func (s *Server) runBackgroundWorkers(ctx context.Context) {
 		return
 	}
 	var wg sync.WaitGroup
-	wg.Add(6)
+	wg.Add(7)
 	go func() {
 		defer wg.Done()
 		s.engine.Run(ctx)
@@ -96,6 +96,10 @@ func (s *Server) runBackgroundWorkers(ctx context.Context) {
 	go func() {
 		defer wg.Done()
 		s.runGitHubIssues(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		s.runBoards(ctx)
 	}()
 	go func() {
 		defer wg.Done()

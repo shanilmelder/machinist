@@ -1,3 +1,4 @@
+import { pullRequestURL } from "./repos.js";
 // The UI speaks in job states, distinguishing waiting gates and pr_ready ("Needs you" or "Waiting for CI") from green Done.
 export const stateLabels = {
   queued: "Queued",
@@ -65,7 +66,7 @@ export function noPullRequest(state) {
 }
 
 export function prLink(ticket) {
-  return ticket?.pr_number ? `https://github.com/${ticket.repo}/pull/${ticket.pr_number}` : "";
+  return ticket?.pr_number ? pullRequestURL(ticket.repo, ticket.pr_number) : "";
 }
 
 // The jobs a runner holds now.
@@ -163,6 +164,7 @@ export const sourceLabels = {
   linear: "Linear",
   jira: "Jira",
   github: "GitHub",
+  "azure-boards": "Azure Boards",
   slack: "Slack",
 };
 
@@ -182,7 +184,7 @@ export function sourceLink(ticket) {
 
 // sourceLinkText names where a job's original lives, for its link: "Open in
 // Linear", "Open in GitHub", or the site's own name.
-const siteNames = { "linear.app": "Linear", "github.com": "GitHub", "atlassian.net": "Jira", "slack.com": "Slack" };
+const siteNames = { "linear.app": "Linear", "github.com": "GitHub", "atlassian.net": "Jira", "slack.com": "Slack", "dev.azure.com": "Azure DevOps" };
 export function sourceLinkText(link) {
   let host;
   try { host = new URL(link).hostname.replace(/^www\./, ""); } catch { return "Open the original"; }

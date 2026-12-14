@@ -310,7 +310,7 @@ func TestWebhookForHandedOverPullRequest(t *testing.T) {
 			pr:     ship.PullRequest{Number: 42, URL: "https://github.com/owner/repo/pull/42", State: "OPEN", MergeStateStatus: "CLEAN", HeadRefOid: "sha1"},
 			checks: []ship.Check{{Name: "test", Bucket: "pending"}},
 		}
-		e.PullRequests = func(string, int) ship.GitHub { return pull }
+		e.PullRequests = func(string, int) ship.PullRequestHost { return pull }
 		ticket := newPrivateTicket(t, e, "Review me")
 		run := assignRun(t, e)
 		completion := succeed(protocol.OutcomeNoChange, "Waiting on checks")

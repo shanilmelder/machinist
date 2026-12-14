@@ -16,7 +16,7 @@ import (
 type stepGH struct {
 	state    string // "" means there is no pull request
 	head     string // defaults to "sha1"
-	comments []prComment
+	comments []PullRequestComment
 	calls    []string
 }
 
@@ -26,14 +26,14 @@ func (f *stepGH) run(_ context.Context, args ...string) ([]byte, string, error) 
 		return nil, "no pull requests found for branch \"machinist/t_1\"", errors.New("exit status 1")
 	}
 	if len(args) >= 4 && args[0] == "pr" && args[1] == "comment" && args[3] == "--body" && len(args) >= 5 {
-		f.comments = append(f.comments, prComment{Body: args[4]})
+		f.comments = append(f.comments, PullRequestComment{Body: args[4]})
 		return nil, "", nil
 	}
 	head := f.head
 	if head == "" {
 		head = "sha1"
 	}
-	body, err := json.Marshal(pullRequest{
+	body, err := json.Marshal(BranchPullRequest{
 		Number:     7,
 		URL:        "https://github.com/o/r/pull/7",
 		State:      f.state,

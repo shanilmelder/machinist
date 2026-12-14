@@ -64,6 +64,11 @@ github:
 #   # poll_seconds: 60
 #   # max_jobs_per_hour: 10
 
+# azure_devops:
+#   organization: contoso
+#   repositories: [Project/repository]
+#   # pat_env: AZURE_DEVOPS_PAT
+
 # notify:
 #   webhook: https://hooks.slack.com/services/...
 ```
@@ -99,6 +104,14 @@ github:
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
 | `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
+| `azure_devops.organization` | The dev.azure.com organization Machinist connects to. Azure DevOps is off until it is set. Changing `azure_devops` needs a restart. See [Azure DevOps](azure-devops.md) |
+| `azure_devops.repositories` | Optional. Azure Repos repositories Machinist works on, as `project/repository` or a clone address. Each is named in full, `dev.azure.com/<organization>/<project>/<repository>`. They can also be added on Settings → Repositories |
+| `azure_devops.pat_env` | The environment variable holding a personal access token with Code read and write scope. Defaults to `AZURE_DEVOPS_PAT`. Set this or `service_principal`, not both. May be left unset with `user_pats` |
+| `azure_devops.user_pats` | Optional. [A token for each person](azure-devops.md#a-token-for-each-person): the environment variable holding it, by the GitHub login they sign in with. Their jobs use their token alone |
+| `azure_devops.boards.*` | Start jobs from work items tagged in [Azure Boards](azure-devops.md#azure-boards): `allowed_users` (sign-in emails), `projects` and `area_paths` (each to a repository), and optional `tag`, `in_progress_tag`, `pipeline`, `poll_seconds` and `max_jobs_per_hour` |
+| `azure_devops.service_principal` | Sign in as an Entra ID app registration: `tenant_id`, `client_id`, and `client_secret_env`, the environment variable holding its client secret. Each run gets a new token |
+| `azure_devops.merge_strategy` | How pull requests complete: `squash` (default), `noFastForward`, `rebase` or `rebaseMerge` |
+| `azure_devops.commit_name`, `commit_email` | Optional. Who Azure DevOps runs commit as. Set both or neither; without them, runs commit as `github.handle` |
 | `linear.*` | Start jobs from Linear issues. Off unless `linear.projects` or `linear.teams` is set. See [Linear](linear.md) |
 | `notify.webhook` | Optional HTTP or HTTPS URL (overridden by `NOTIFY_WEBHOOK_URL`) that gets one JSON `POST` when a job pauses at an approval gate (`waiting`), needs a person on a pull request, or fails. Sends a Slack-compatible `text` field plus `ticket_id`, `title`, `repo`, `state`, `created_by`, and `url` (when `server.public_url` is set). Gate alerts include the pipeline's static `gate.message` and job URL; `gate.details`, prompts, and agent output are never sent |
 
@@ -223,5 +236,5 @@ Every route needs `Authorization: Bearer <token>` or the sign-in cookie, except 
 
 Connected repositories are at `GET /api/v1/repositories`. An admin connects one with
 `POST /api/v1/repositories` and `{"repo": "owner/name"}`, and removes one with
-`DELETE /api/v1/repositories/{owner}/{name}`. Removing a repository that a project works on
+`DELETE /api/v1/repositories/{repo}`, where `{repo}` is `owner/name` or an Azure DevOps repository's full name. Removing a repository that a project works on
 returns `409`: delete the project first. `/api/v1/projects` is for [projects](projects.md).

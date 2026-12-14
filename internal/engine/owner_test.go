@@ -26,7 +26,7 @@ func TestAssignAsksForTheJobOwnersTokenAndIdentity(t *testing.T) {
 		tokenFor = owner
 		return "ghs_alice", nil
 	}
-	e.Identity = func(_ context.Context, owner string) (string, string, error) {
+	e.Identity = func(_ context.Context, owner, _ string) (string, string, error) {
 		identityFor = owner
 		return "alice-machinist[bot]", "2+alice-machinist[bot]@users.noreply.github.com", nil
 	}
@@ -45,7 +45,7 @@ func TestAssignAsksForTheJobOwnersTokenAndIdentity(t *testing.T) {
 func TestAssignFallsBackToTheRunnerWhenNoAppServesTheJob(t *testing.T) {
 	e := newEngine(t)
 	e.GitHubToken = func(context.Context, string, string) (string, error) { return "", ErrNoGitHubApp }
-	e.Identity = func(context.Context, string) (string, string, error) { return "", "", ErrNoGitHubApp }
+	e.Identity = func(context.Context, string, string) (string, string, error) { return "", "", ErrNoGitHubApp }
 	ticket := newTicket(t, e, "api")
 	request := assignRun(t, e)
 	if request.GitHubToken != "" || request.GitName != "machinist-bot" || request.GitEmail != BotEmail("machinist-bot") {

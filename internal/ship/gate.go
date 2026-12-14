@@ -154,11 +154,6 @@ func FormatGateComment(gate Gate, head string, willAutoMerge bool, hold string) 
 	return b.String()
 }
 
-type prComment struct {
-	Body        string `json:"body"`
-	IsMinimized bool   `json:"isMinimized"`
-}
-
 func gateCommentHeading(body string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
 	return strings.TrimSpace(line)
@@ -175,7 +170,7 @@ func isGateApprovalHeading(heading string) bool {
 // outcome (for example, an approval downgraded to human review or a held PR
 // upgraded to approved) still post, while duplicate comments for the same
 // commit and outcome are skipped.
-func shouldCommentGate(comments []prComment, nextComment, head string) bool {
+func shouldCommentGate(comments []PullRequestComment, nextComment, head string) bool {
 	var latestBody, latestHeading string
 	for i := len(comments) - 1; i >= 0; i-- {
 		if comments[i].IsMinimized {

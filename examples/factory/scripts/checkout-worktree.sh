@@ -44,7 +44,11 @@ git_cache() { git --git-dir="$cache" "$@"; }
 update() {
   if ! git_cache rev-parse --git-dir > /dev/null 2>&1; then
     rm -rf "$cache"
-    gh repo clone "$MACHINIST_REPO" "$cache" -- --bare --quiet || return 1
+    if [ "${MACHINIST_FORGE:-}" = azure-devops ]; then
+      git clone --bare --quiet "$MACHINIST_REPO_URL" "$cache" || return 1
+    else
+      gh repo clone "$MACHINIST_REPO" "$cache" -- --bare --quiet || return 1
+    fi
     git_cache config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
     git_cache for-each-ref --format='delete %(refname)' refs/heads | git_cache update-ref --stdin
   fi
