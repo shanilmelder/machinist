@@ -1203,6 +1203,7 @@ type presetView struct {
 	Inputs        map[string]factory.Input `json:"inputs,omitempty"`
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
 	Budget        *runner.Budget           `json:"budget,omitempty"`
+	Keep          []string                 `json:"keep,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 	// Definition is the pipeline as it is edited, when it is in the database.
 	Definition *pipelineDefinition `json:"definition,omitempty"`
@@ -1348,6 +1349,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			Inputs:        inputs,
 			OnMerge:       onMerge,
 			Budget:        preset.Budget,
+			Keep:          slices.Clone(preset.Keep),
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

@@ -9,6 +9,7 @@ const full = {
   model: "gpt-5-codex",
   runs_on: ["gpu", "linux"],
   rules: ["security", "rules"],
+  keep: ["orch", "notes/state.md"],
   inputs: { env: { description: "Where to", default: "staging" }, target: { description: "What" } },
   on_merge: [{ pipeline: "deploy", vars: { env: "prod" } }, { pipeline: "docs" }],
   steps: [
@@ -60,6 +61,31 @@ test("a pipeline's rules are chosen in order, and an extending one can clear its
   assert.deepEqual(formToSpec(form).rules, ["security", "rules"]);
   assert.deepEqual(withRule(form.rules, "security", false), ["rules"]);
   assert.deepEqual(promptNames([{ path: "prompts/rules.md" }, { path: "scripts/x.sh" }, { path: "prompts/feature.md" }]), ["feature", "rules"]);
+});
+
+test("a pipeline keeps control-directory paths, and an extending one can clear its base's", () => {
+  const form = specToForm("p", { description: "D.", steps: [{ name: "a", run: "true" }] });
+  assert.equal(form.keep, "");
+  assert.equal(formToSpec(form).keep, undefined);
+  form.keep = "orch/, briefs\norch";
+  assert.deepEqual(formToSpec(form).keep, ["orch", "briefs"]);
+  assert.deepEqual(formProblems(form), []);
+  const child = specToForm("c", { extends: "default", keep: [] });
+  assert.equal(child.setKeep, true);
+  assert.deepEqual(formToSpec(child).keep, []);
+  child.setKeep = false;
+  assert.equal(formToSpec(child).keep, undefined);
+});
+
+test("the form refuses kept paths the runner would refuse", () => {
+  const form = specToForm("p", { description: "D.", steps: [{ name: "a", run: "true" }] });
+  form.keep = "../x, scripts, steps.json, agents/a.md, my notes";
+  const problems = formProblems(form);
+  for (const path of ["../x", "scripts", "steps.json", "agents/a.md", "my notes"]) {
+    assert.ok(problems.some(problem => problem.includes(`"${path}"`)), `${path}: ${problems}`);
+  }
+  form.keep = "a, b, c, d, e, f, g, h, i";
+  assert.ok(formProblems(form).includes("Keep at most 8 paths."));
 });
 
 test("switching a step's kind keeps only that kind's fields", () => {

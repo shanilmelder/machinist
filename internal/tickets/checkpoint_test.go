@@ -46,6 +46,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 		Patch:        []byte("patch-bytes"),
 		Worktree:     []byte("worktree-bytes"),
 		ControlFiles: map[string]string{"assumptions.md": "note\n", "review.json": `{"verdict":"revision_needed"}`, "spec.md": "# Spec\n"},
+		Kept:         []byte("kept archive"),
 	}
 	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{
 		RunID:      run1.ID,
@@ -75,7 +76,7 @@ func TestCheckpointPersistAndRerunFromStep(t *testing.T) {
 	if err != nil || cpRunID != run1.ID {
 		t.Fatalf("LatestCheckpoint = (%q, %+v, %v)", cpRunID, gotCP, err)
 	}
-	if gotCP.FailedStep != wantCP.FailedStep || gotCP.HeadSHA != wantCP.HeadSHA || gotCP.BaseRef != wantCP.BaseRef || gotCP.BaseSHA != wantCP.BaseSHA || string(gotCP.Patch) != string(wantCP.Patch) || string(gotCP.Worktree) != string(wantCP.Worktree) || gotCP.ControlFiles["assumptions.md"] != "note\n" || gotCP.ControlFiles["spec.md"] != "# Spec\n" {
+	if gotCP.FailedStep != wantCP.FailedStep || gotCP.HeadSHA != wantCP.HeadSHA || gotCP.BaseRef != wantCP.BaseRef || gotCP.BaseSHA != wantCP.BaseSHA || string(gotCP.Patch) != string(wantCP.Patch) || string(gotCP.Worktree) != string(wantCP.Worktree) || gotCP.ControlFiles["assumptions.md"] != "note\n" || gotCP.ControlFiles["spec.md"] != "# Spec\n" || string(gotCP.Kept) != "kept archive" {
 		t.Fatalf("gotCP = %+v, want %+v", gotCP, wantCP)
 	}
 

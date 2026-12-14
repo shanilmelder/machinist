@@ -50,11 +50,12 @@ func stepIndex(steps []Step, name string) int {
 }
 
 // captureCheckpoint snapshots git commits beyond the remote base, uncommitted
-// working tree changes, and $MACHINIST_DIR control files (plus any extra
-// filenames such as a gate's details file). Returns an error if any required
-// file or git snapshot fails, or if the total checkpoint exceeds
+// working tree changes, $MACHINIST_DIR control files (plus any extra
+// filenames such as a gate's details file), and the files under the
+// control-directory paths the pipeline keeps. Returns an error if any
+// required file or git snapshot fails, or if the total checkpoint exceeds
 // protocol.MaxPatchBytes.
-func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep string, extraControlFiles ...string) (*protocol.Checkpoint, error) {
+func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep string, keep []string, extraControlFiles ...string) (*protocol.Checkpoint, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkpointCommandTimeout)
 	defer cancel()
 
@@ -65,6 +66,12 @@ func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep strin
 	}
 	if len(files) > 0 {
 		cp.ControlFiles = files
+	}
+	if cp.Kept, err = packKept(workspace.Control, keep); err != nil {
+		if errors.Is(err, errCheckpointTooLarge) {
+			return nil, fmt.Errorf("%w (the kept paths %s)", errCheckpointTooLarge, strings.Join(keep, ", "))
+		}
+		return nil, err
 	}
 
 	env := checkpointGitEnv(workspace.Environment)
@@ -103,8 +110,8 @@ func captureCheckpoint(workspace Workspace, branch, baseBranch, failedStep strin
 	return cp, nil
 }
 
-// restoreCheckpoint restores control files and applies any saved git commit
-// patch and uncommitted worktree diff into workspace.
+// restoreCheckpoint restores control files, then the kept paths, and applies
+// any saved git commit patch and uncommitted worktree diff into workspace.
 func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *protocol.Checkpoint, log *eventLog) error {
 	if checkpoint == nil {
 		return nil
@@ -120,11 +127,15 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 		}
 		restoredFiles++
 	}
+	keptFiles, err := unpackKept(workspace.Control, checkpoint.Kept)
+	if err != nil {
+		return err
+	}
 
 	needsGit := len(checkpoint.Patch) > 0 || len(checkpoint.Worktree) > 0 || checkpoint.BaseSHA != "" || checkpoint.BaseRef != ""
 	if !needsGit {
-		if log != nil && restoredFiles > 0 {
-			_ = log.append("checkpoint.restored", "", fmt.Sprintf("files=%d", restoredFiles))
+		if log != nil && restoredFiles+keptFiles > 0 {
+			_ = log.append("checkpoint.restored", "", fmt.Sprintf("files=%d kept=%d", restoredFiles, keptFiles))
 		}
 		return nil
 	}
@@ -183,7 +194,7 @@ func restoreCheckpoint(ctx context.Context, workspace Workspace, checkpoint *pro
 	}
 
 	if log != nil {
-		_ = log.append("checkpoint.restored", "", fmt.Sprintf("commits=%t worktree=%t files=%d", appliedCommits, appliedWorktree, restoredFiles))
+		_ = log.append("checkpoint.restored", "", fmt.Sprintf("commits=%t worktree=%t files=%d kept=%d", appliedCommits, appliedWorktree, restoredFiles, keptFiles))
 	}
 	return nil
 }

@@ -30,7 +30,10 @@ type PipelineSpec struct {
 	OnMerge *OnMergeSpec         `json:"on_merge,omitempty" yaml:"on_merge,omitempty"`
 	// Budget is what one run may spend on agents.
 	Budget *BudgetSpec `json:"budget,omitempty" yaml:"budget,omitempty"`
-	Steps  []StepSpec  `json:"steps,omitempty" yaml:"steps,omitempty"`
+	// Keep lists control-directory paths a checkpoint saves and a resumed
+	// run puts back. Set but empty, it clears the base pipeline's.
+	Keep  *[]string  `json:"keep,omitempty" yaml:"keep,omitempty"`
+	Steps []StepSpec `json:"steps,omitempty" yaml:"steps,omitempty"`
 	// Layout is where the web app's canvas draws each step. No job reads it.
 	Layout Layout `json:"layout,omitempty" yaml:"layout,omitempty"`
 }
