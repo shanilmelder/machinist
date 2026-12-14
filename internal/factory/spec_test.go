@@ -343,3 +343,34 @@ func TestBuildRefusesWhatALoadWould(t *testing.T) {
 		})
 	}
 }
+
+func TestAPipelineWhoseAgentsSignInWithOAuthNeedsARunnerThatTakesTokens(t *testing.T) {
+	built, err := Build(Source{
+		Agents: map[string]AgentSpec{
+			"design": {Harness: "claude", MCP: []string{"figma", "linear"}, Prompt: "Build it."},
+			"plain":  {Harness: "claude", Prompt: "Plan it."},
+		},
+		Files: map[string]string{
+			"mcp/figma.json":  `{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {}}`,
+			"mcp/linear.json": `{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}}`,
+		},
+		Pipelines: map[string]PipelineSpec{
+			"design": {Description: "d", Steps: []StepSpec{{Name: "plan", Agent: "plain"}, {Name: "build", Agent: "design"}}},
+			"plan":   {Description: "d", Steps: []StepSpec{{Name: "plan", Agent: "plain"}}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	design, _ := built.Preset("design")
+	if got := built.OAuthServers(design); !slices.Equal(got, []string{"figma"}) {
+		t.Fatalf("OAuthServers = %v", got)
+	}
+	if got := built.RequiredFeatures(design); !slices.Contains(got, protocol.FeatureMCPOAuth) || !slices.Contains(got, protocol.FeatureAgentAccess) {
+		t.Fatalf("RequiredFeatures = %v", got)
+	}
+	plan, _ := built.Preset("plan")
+	if got := built.RequiredFeatures(plan); slices.Contains(got, protocol.FeatureMCPOAuth) || len(built.OAuthServers(plan)) != 0 {
+		t.Fatalf("a pipeline without OAuth servers needs %v", got)
+	}
+}

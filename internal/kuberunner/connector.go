@@ -110,6 +110,9 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if err := c.ready(ctx); err != nil {
 		return failure(err)
 	}
+	if len(request.MCPTokens) > 0 {
+		return failure(errors.New("a Kubernetes runner cannot sign agents in to MCP servers with OAuth yet; run this pipeline on a local or Docker runner"))
+	}
 	timeout := time.Duration(request.TimeoutMillis) * time.Millisecond
 	// The pod cannot ask for a new GitHub token, unlike a local runner between
 	// steps, so the token it starts with must last the whole run.

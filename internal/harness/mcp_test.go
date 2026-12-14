@@ -11,6 +11,8 @@ func TestParseMCPServerChecksEachKind(t *testing.T) {
 	for _, body := range []string{
 		`{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer ${LINEAR_API_KEY}"}}`,
 		`{"type": "sse", "url": "http://localhost:8080/sse"}`,
+		`{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {}}`,
+		`{"type": "http", "url": "https://mcp.example.com/mcp", "oauth": {"client_id": "abc", "scope": "read write", "own_only": true}, "headers": {"X-Team": "${TEAM}"}}`,
 		`{"type": "stdio", "command": "npx", "args": ["-y", "@sentry/mcp-server"], "env": {"SENTRY_TOKEN": "${SENTRY_TOKEN}"}}`,
 	} {
 		if _, err := ParseMCPServer(body); err != nil {
@@ -23,7 +25,10 @@ func TestParseMCPServerChecksEachKind(t *testing.T) {
 		{`{"type": "stdio", "command": "x", "url": "https://x"}`, "not a url or headers"},
 		{`{"type": "http", "url": "file:///etc/passwd"}`, "needs an http or https url"},
 		{`{"type": "http", "url": "https://x", "command": "x"}`, "not a command, args or env"},
-		{`{"type": "http", "url": "https://x", "oauth": true}`, "unknown field"},
+		{`{"type": "http", "url": "https://x", "auth": true}`, "unknown field"},
+		{`{"type": "stdio", "command": "x", "oauth": {}}`, "only an http or sse server signs in with oauth"},
+		{`{"type": "http", "url": "https://x", "oauth": {}, "headers": {"authorization": "Bearer x"}}`, "remove the header"},
+		{`{"type": "http", "url": "https://x", "oauth": {"client_id": "${ID}"}}`, "plain values"},
 		{`{"type": "http", "url": "https://x"} {}`, "more than one JSON value"},
 		{`{"type": "http", "url": "https://x", "headers": {"A": "${not-a-name}"}}`, "${not-a-name} is not"},
 	} {
@@ -72,6 +77,30 @@ func TestMCPConfigIsClaudesForm(t *testing.T) {
 		t.Fatalf("config = %s, err = %v", config, err)
 	}
 	if strings.Contains(string(config), "command") || strings.Contains(string(config), `\u0026`) {
+		t.Fatalf("config = %s", config)
+	}
+}
+
+func TestASignedInServerCarriesItsTokenAndNotItsOAuthSettings(t *testing.T) {
+	server, err := ParseMCPServer(`{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {"scope": "files:read"}, "headers": {"X-Team": "design"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !server.UsesOAuth() {
+		t.Fatal("UsesOAuth() = false")
+	}
+	signed := server.SignedIn("tok-123")
+	if signed.UsesOAuth() || signed.Headers["Authorization"] != "Bearer tok-123" || signed.Headers["X-Team"] != "design" {
+		t.Fatalf("signed in = %+v", signed)
+	}
+	if _, ok := server.Headers["Authorization"]; ok {
+		t.Fatal("SignedIn changed the server it was called on")
+	}
+	config, err := MCPConfig(map[string]MCPServer{"figma": signed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(config), "oauth") || !strings.Contains(string(config), "Bearer tok-123") {
 		t.Fatalf("config = %s", config)
 	}
 }

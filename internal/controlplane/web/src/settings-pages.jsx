@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Blocks, Check, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, FileText, GitFork, LoaderCircle, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Trash2, X, Zap } from "lucide-react";
+import { Blocks, Check, CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, FileText, GitFork, Link2, LoaderCircle, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Trash2, Unlink, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -14,7 +14,7 @@ import { pipelineInputs } from "./new-job.js";
 import { agentFrontMatter, agentOverridden, budgetText, dayLabel, durationShort, githubLine, groupAgents, pollLabel, roleLabel, scopeLabel, sortedEntries, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 import { sentence, SettingsHead } from "./setup-page.jsx";
 import { AgentDialog, ConfirmDialog, FileDialog, McpServerDialog } from "./factory-dialogs.jsx";
-import { bodyVariables, discoveryBusy, discoveryStatus, isMcpPath, mcpName, serverSummary } from "./mcp-servers.js";
+import { accountLine, bodyVariables, connectHref, discoveryBusy, discoveryStatus, isMcpPath, mcpName, mcpNotice, serverSummary, usesOAuth } from "./mcp-servers.js";
 import { PipelineEditor } from "./pipeline-editor-page.jsx";
 import { BlockEditor } from "./block-editor-page.jsx";
 import { copyName, fileKind, newPipelineHref, pipelineEditHref, blockEditHref, newBlockHref } from "./pipeline-editor.js";
@@ -762,12 +762,52 @@ function AgentGroupRow({ group, fileAgentsByName, agentActions = null }) {
   </li>;
 }
 
+// useMcpAccounts loads which accounts are connected to the MCP servers that
+// sign in with OAuth, again whenever trigger changes. It is apart from a
+// page's own data, so the page shows without it when it cannot load.
+export function useMcpAccounts(enabled, trigger, onSignedOut) {
+  const [accounts, setAccounts] = useState(null);
+  const onSignedOutRef = useRef(onSignedOut);
+  onSignedOutRef.current = onSignedOut;
+  useEffect(() => {
+    if (!enabled || !trigger) return undefined;
+    let current = true;
+    api("/api/v1/mcp-accounts").then(found => {
+      if (current) setAccounts(found);
+    }, failure => {
+      if (failure instanceof SignedOutError) onSignedOutRef.current?.();
+    });
+    return () => { current = false; };
+  }, [enabled, trigger]);
+  return accounts;
+}
+
+// McpSharedAccount says which account the jobs of an OAuth server sign in
+// with: the shared one, people's own, or none yet.
+function McpSharedAccount({ name, accounts, available, reason }) {
+  if (!available) return <span className="ticket-meta mcp-account mcp-account-warning"><CircleAlert className="size-3.5" aria-hidden="true" />Signs in with OAuth. {reason}</span>;
+  if (!accounts) return null;
+  const people = accounts.people ? ` ${accounts.people} ${accounts.people === 1 ? "person has" : "people have"} connected their own.` : "";
+  if (accounts.own_only) return <span className="ticket-meta mcp-account">Each job signs in with its owner's own account, connected on My Account.{people}</span>;
+  if (!accounts.shared) return <span className="ticket-meta mcp-account mcp-account-warning"><CircleAlert className="size-3.5" aria-hidden="true" />No shared account. Jobs whose owners have not connected their own fail at agents that use {name}.{people}</span>;
+  return <span className={`ticket-meta mcp-account${accounts.shared.stale ? " mcp-account-warning" : ""}`}>
+    {accounts.shared.stale ? <CircleAlert className="size-3.5" aria-hidden="true" /> : <CheckCircle2 className="size-3.5 mcp-account-ok" aria-hidden="true" />}
+    Shared account. {accountLine(accounts.shared)}{people}
+  </span>;
+}
+
 // PipelinesPage shows the pipelines, agents, scripts and prompts jobs run.
 // Admins make, change and delete them here; everyone else reads them.
 export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
   const paths = isAdmin ? ["/api/v1/pipelines", "/api/v1/agents", "/api/v1/factory-files", "/api/v1/blocks"] : ["/api/v1/pipelines", "/api/v1/agents"];
   const { data, error, refreshing, retrying, retry, reload } = useResource(paths, onSignedOut);
   const [pipelinesRes, agents, filesRes, blocksRes] = data || [];
+  const mcpAccountsRes = useMcpAccounts(isAdmin, data, onSignedOut);
+  const [mcpOutcome, setMcpOutcome] = useState(() => mcpNotice(window.location.hash));
+  useEffect(() => {
+    // The outcome of connecting an account is shown once: keep it out of history.
+    if (mcpOutcome) window.history.replaceState(null, "", window.location.hash.split("?")[0]);
+  }, []);
   const [showPipelineSpecific, setShowPipelineSpecific] = useState(false);
   const [showUnused, setShowUnused] = useState(false);
   const [dialog, setDialog] = useState(null);
@@ -946,6 +986,9 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
           </div>
           <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp" })}><Plus className="size-3.5" aria-hidden="true" />New MCP server</Button>
         </div>
+        {mcpOutcome && <p className={mcpOutcome.ok ? "linked-notice" : "form-error"} role={mcpOutcome.ok ? "status" : "alert"}>
+          {mcpOutcome.ok && <CheckCircle2 className="size-4" aria-hidden="true" />}{mcpOutcome.message}
+        </p>}
         {servers.length
           ? <ul className="list" aria-label="MCP servers">{servers.map(server => {
             const usedBy = server.used_by || [];
@@ -953,6 +996,8 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
             const name = mcpName(server.path);
             const status = discoveryStatus(server.discovery);
             const listing = busy === `discover:${name}` || discoveryBusy(server.discovery);
+            const oauth = usesOAuth(server.body);
+            const accounts = oauth ? (mcpAccountsRes?.servers || []).find(entry => entry.name === name) : null;
             return <li key={server.path} className="factory-file-row">
               <Plug className="size-4 factory-file-icon" aria-hidden="true" />
               <span className="factory-file-main">
@@ -961,6 +1006,7 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
                   {usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}.` : "No agent uses it."}
                   {needs.length > 0 && <> Runners need {needs.map((name, index) => <Fragment key={name}>{index > 0 && ", "}<code>{name}</code></Fragment>)}.</>}
                 </span>
+                {oauth && <McpSharedAccount name={name} accounts={accounts} available={mcpAccountsRes?.available} reason={mcpAccountsRes?.reason} />}
                 <span className={`ticket-meta mcp-discovery discovery-${status.tone}`} role="status">
                   {status.tone === "busy" && <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />}
                   {status.tone === "error" && <CircleAlert className="size-3.5" aria-hidden="true" />}
@@ -968,6 +1014,10 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
                 </span>
               </span>
               <span className="inline-actions">
+                {oauth && mcpAccountsRes?.available && !accounts?.own_only && <Button asChild variant={accounts?.shared && !accounts.shared.stale ? "ghost" : "outline"} size="sm">
+                  <a href={connectHref(name, "shared")} aria-label={`${accounts?.shared ? "Reconnect" : "Connect"} the shared account of ${name}`}><Link2 className="size-3.5" aria-hidden="true" />{accounts?.shared ? "Reconnect" : "Connect"}</a>
+                </Button>}
+                {oauth && accounts?.shared && <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "disconnect-mcp", target: name })} disabled={Boolean(busy)} aria-label={`Disconnect the shared account of ${name}`}><Unlink className="size-3.5" aria-hidden="true" />Disconnect</Button>}
                 <Button type="button" variant="ghost" size="sm" onClick={() => act(`discover:${name}`, () => api(`/api/v1/mcp-servers/${encodeURIComponent(name)}/discover`, { method: "POST" }))} disabled={listing} aria-label={`List the tools of ${name}`}><RefreshCw className="size-3.5" aria-hidden="true" />{server.discovery?.tools_at ? "List again" : "List tools"}</Button>
                 <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp", target: server })} aria-label={`Edit MCP server ${mcpName(server.path)}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-file", target: server })} aria-label={`Delete MCP server ${mcpName(server.path)}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
@@ -1007,6 +1057,9 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
       </section>}
     </>}
     {dialog?.type === "agent" && <AgentDialog agent={dialog.target || null} servers={servers} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
+    {dialog?.type === "disconnect-mcp" && <ConfirmDialog id="disconnect-mcp-title" title={`Disconnect the shared account of ${dialog.target}?`} confirmLabel="Disconnect" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/mcp-accounts/${encodeURIComponent(dialog.target)}/shared`, { method: "DELETE" }); reload(); }}>
+      <p>Machinist forgets its tokens. Jobs whose owners have not connected their own account then fail at agents that use {dialog.target}, until someone connects one again.</p>
+    </ConfirmDialog>}
     {dialog?.type === "mcp" && <McpServerDialog server={dialog.target || null} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
     {dialog?.type === "file" && <FileDialog file={dialog.target || null} kind={dialog.kind} onClose={closeDialog} onSaved={saved} onSignedOut={onSignedOut} />}
     {dialog?.type === "delete-pipeline" && <ConfirmDialog id="delete-pipeline-title" title={`Delete ${dialog.target.name}?`} confirmLabel="Delete pipeline" onClose={closeDialog} onSignedOut={onSignedOut} onConfirm={async () => { await api(`/api/v1/pipelines/${encodeURIComponent(dialog.target.name)}`, { method: "DELETE" }); reload(); }}>

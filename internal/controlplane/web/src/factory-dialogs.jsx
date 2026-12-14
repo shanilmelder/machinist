@@ -7,7 +7,7 @@ import { api, SignedOutError } from "./api.js";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
 import { fileKind, fileName, filePath, namePattern } from "./pipeline-editor.js";
-import { accessHarnesses, bodyVariables, commonTools, discoveryStatus, emptyServerForm, limitedTools, looksLikeSecret, mcpName, mcpPath, mcpToolProblem, mcpTransports, serverBody, serverForm, serverProblems, serverVariables, formServer, splitTools, toolChoices, toolProblem } from "./mcp-servers.js";
+import { accessHarnesses, bodyVariables, commonTools, discoveryStatus, emptyServerForm, limitedTools, looksLikeSecret, mcpName, mcpPath, mcpToolProblem, mcpSignIns, mcpTransports, serverBody, serverForm, serverProblems, serverVariables, formServer, splitTools, toolChoices, toolProblem } from "./mcp-servers.js";
 import { sentence } from "./setup-page.jsx";
 
 // useSave runs one save or delete, and keeps what went wrong to show.
@@ -298,12 +298,13 @@ function PairRows({ label, rows, setRows, keyPlaceholder, valuePlaceholder, busy
         {looksLikeSecret(row.value) && <p className="pair-warning">This looks like a secret. Put it in the runners' environment and write <code>{"${NAME}"}</code> here: everyone who can see pipelines can read this file.</p>}
       </div>)}
     </div>
-    <button type="button" className="link-button" onClick={() => setRows([...rows, { key: "", value: "" }])} disabled={busy}>Add {label === "Headers" ? "a header" : "a variable"}</button>
+    <button type="button" className="link-button" onClick={() => setRows([...rows, { key: "", value: "" }])} disabled={busy}>Add {label.endsWith("eaders") ? "a header" : "a variable"}</button>
   </div>;
 }
 
 // McpServerDialog makes or changes an MCP server that agents may be given. Its
-// secrets stay on the runners, named as ${NAME}.
+// secrets stay on the runners, named as ${NAME}, or it signs in with OAuth
+// through an account someone connects once it is saved.
 export function McpServerDialog({ server, onClose, onSaved, onSignedOut }) {
   const isNew = !server;
   const [form, setForm] = useState(() => server ? serverForm(server.path, server.body) : emptyServerForm());
@@ -311,6 +312,7 @@ export function McpServerDialog({ server, onClose, onSaved, onSignedOut }) {
   const set = (field, value) => setForm(current => ({ ...current, [field]: value }));
   const needs = serverVariables(formServer(form));
   const usedBy = server?.used_by || [];
+  const oauth = form.type !== "stdio" && form.signIn === "oauth";
 
   async function save(event) {
     event.preventDefault();
@@ -334,7 +336,7 @@ export function McpServerDialog({ server, onClose, onSaved, onSignedOut }) {
   return <Dialog
     id="mcp-dialog-title"
     title={isNew ? "New MCP server" : `Edit MCP server ${mcpName(server.path)}`}
-    meta={<><Plug className="size-3.5" aria-hidden="true" />Agents you give it can use its tools. Its secrets stay on your runners.</>}
+    meta={<><Plug className="size-3.5" aria-hidden="true" />{oauth ? "Agents you give it can use its tools, signed in with an account you connect after saving." : "Agents you give it can use its tools. Its secrets stay on your runners."}</>}
     busy={busy}
     wide
     onClose={onClose}
@@ -370,11 +372,36 @@ export function McpServerDialog({ server, onClose, onSaved, onSignedOut }) {
               <label className="field-label" htmlFor="mcp-url">URL</label>
               <input id="mcp-url" className="field-control mono" value={form.url} onChange={event => set("url", event.target.value)} disabled={busy} placeholder="https://mcp.linear.app/mcp" spellCheck={false} />
             </div>
-            <PairRows label="Headers" rows={form.headers} setRows={rows => set("headers", rows)} keyPlaceholder="Authorization" valuePlaceholder="Bearer ${LINEAR_API_KEY}" busy={busy} />
+            <div className="editor-span">
+              <label className="field-label" htmlFor="mcp-sign-in">Sign-in</label>
+              <Select id="mcp-sign-in" value={form.signIn} onChange={value => set("signIn", value)} disabled={busy}>
+                {mcpSignIns.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </Select>
+            </div>
+            {oauth && <>
+              <div>
+                <label className="field-label" htmlFor="mcp-client-id">Client ID <span className="field-optional">optional</span></label>
+                <input id="mcp-client-id" className="field-control mono" value={form.clientId} onChange={event => set("clientId", event.target.value)} disabled={busy} placeholder="Registered by Machinist" autoComplete="off" spellCheck={false} />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="mcp-scope">Scopes <span className="field-optional">optional</span></label>
+                <input id="mcp-scope" className="field-control mono" value={form.scope} onChange={event => set("scope", event.target.value)} disabled={busy} placeholder="The server's own" autoComplete="off" spellCheck={false} />
+              </div>
+              <p className="field-hint editor-span">Leave the client ID empty when the server lets apps register themselves, as most do. Machinist registers itself the first time someone connects an account.</p>
+              <label className="editor-check editor-span">
+                <input type="checkbox" checked={form.ownOnly} onChange={event => set("ownOnly", event.target.checked)} disabled={busy} />
+                Only people's own accounts, never a shared one. A job whose owner has not connected theirs fails.
+              </label>
+            </>}
+            <PairRows label={oauth ? "Other headers" : "Headers"} rows={form.headers} setRows={rows => set("headers", rows)} keyPlaceholder={oauth ? "X-Team" : "Authorization"} valuePlaceholder={oauth ? "design" : "Bearer ${LINEAR_API_KEY}"} busy={busy} />
           </>}
       </div>
       <div className="mcp-needs">
-        {needs.length
+        {oauth
+          ? <p className="field-hint">{form.ownOnly
+            ? "Once it is saved, each person connects their own account on My Account, and their jobs sign in with it."
+            : "Once it is saved, connect the account every job shares under MCP servers. Anyone can connect their own on My Account, which their jobs then use instead."} Machinist keeps the tokens encrypted and gives each run a fresh one.{needs.length > 0 && <> Runners still need {needs.map((name, index) => <React.Fragment key={name}>{index > 0 && ", "}<code>{name}</code></React.Fragment>)} in <code>env</code>.</>}</p>
+          : needs.length
           ? <p className="field-hint">Each runner that runs an agent with this server needs {needs.map((name, index) => <React.Fragment key={name}>{index > 0 && (index === needs.length - 1 ? " and " : ", ")}<code>{name}</code></React.Fragment>)} in <code>env</code> in its <code>runner.yaml</code>. Machinist fills {needs.length === 1 ? "it" : "them"} in when the agent starts.</p>
           : <p className="field-hint">Write a secret as <code>{"${NAME}"}</code>, and set <code>NAME</code> in <code>env</code> in each runner's <code>runner.yaml</code>. Machinist fills it in when the agent starts, so the secret never leaves the runner.</p>}
       </div>

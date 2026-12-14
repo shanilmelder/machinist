@@ -1,6 +1,9 @@
 # Credentials
 
-Credentials live on runners. The control plane never holds a credential a step uses.
+Credentials live on runners. The control plane sends a run only short-lived tokens of its
+own: a GitHub App token, and an access token for each
+[MCP server that signs in with OAuth](factory.md#servers-that-sign-in-with-oauth), whose
+accounts it keeps encrypted.
 
 A credential is a list of environment variable names that a tool already reads, passed
 through unchanged with `env` in `runner.yaml`. So keys, service accounts, federation and

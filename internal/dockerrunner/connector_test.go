@@ -121,6 +121,24 @@ func TestBuildRunArgsHardenedDefaults(t *testing.T) {
 	}
 }
 
+// A run's MCP access tokens reach the container in the docker CLI's
+// environment, never in its arguments.
+func TestBuildRunArgsPassesMCPTokensInTheEnvironment(t *testing.T) {
+	c := Connector{Config: fixtureConfig(), getenv: func(string) string { return "" }, hostEnv: func() []string { return nil }}
+	dirs := RunDirs{Workspace: "/w", Control: "/c", Home: "/h", Tmp: "/t", Exchange: "/e"}
+	args, env := c.buildRunArgs(ContainerName(fixtureRun), dirs, "", `{"figma":"figma-secret"}`, "1001:1001")
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "-e "+protocol.MCPTokensEnv) || strings.Contains(joined, "figma-secret") {
+		t.Fatalf("args = %s", joined)
+	}
+	if !slices.Contains(env, protocol.MCPTokensEnv+`={"figma":"figma-secret"}`) {
+		t.Fatalf("env = %v", env)
+	}
+	if args, _ := c.BuildRunArgs(ContainerName(fixtureRun), dirs, "", "1001:1001"); strings.Contains(strings.Join(args, " "), protocol.MCPTokensEnv) {
+		t.Fatal("a run without MCP tokens passes the variable")
+	}
+}
+
 func TestBuildRunArgsWithGVisorLimitsNetworkAndProxy(t *testing.T) {
 	cfg := config.Docker{
 		Image:     "ghcr.io/owainlewis/machinist-runner:v1",

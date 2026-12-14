@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { bodyVariables, discoveryBusy, discoveryStatus, limitedTools, mcpToolProblem, toolChoices, emptyServerForm, formServer, isMcpPath, looksLikeSecret, mcpName, mcpPath, serverBody, serverForm, serverProblems, serverSummary, serverVariables, splitTools, toolProblem } from "./mcp-servers.js";
+import { accountLine, connectHref, mcpNotice, usesOAuth, bodyVariables, discoveryBusy, discoveryStatus, limitedTools, mcpToolProblem, toolChoices, emptyServerForm, formServer, isMcpPath, looksLikeSecret, mcpName, mcpPath, serverBody, serverForm, serverProblems, serverSummary, serverVariables, splitTools, toolProblem } from "./mcp-servers.js";
 
 const linear = `{"type": "http", "url": "https://mcp.linear.app/mcp", "headers": {"Authorization": "Bearer \${LINEAR_API_KEY}"}}`;
 
@@ -87,4 +87,50 @@ test("an agent limits only the servers it uses, and keeps tools a server no long
   assert.deepEqual(toolChoices(undefined, ["get_issue"]).map(tool => tool.offered), [true]);
   assert.equal(mcpToolProblem(["get-issue", "list_issues"]), "");
   assert.match(mcpToolProblem(["get issue"]), /not an MCP tool's name/);
+});
+
+const figma = `{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {"scope": "files:read", "own_only": true}}`;
+
+test("a server that signs in with OAuth reads into the form and back without change", () => {
+  const form = serverForm("mcp/figma.json", figma);
+  assert.equal(form.signIn, "oauth");
+  assert.equal(form.scope, "files:read");
+  assert.equal(form.ownOnly, true);
+  assert.deepEqual(formServer(form), JSON.parse(figma));
+  assert.equal(usesOAuth(figma), true);
+  assert.equal(usesOAuth(linear), false);
+  assert.equal(serverSummary(figma), "HTTP · https://mcp.figma.com/mcp · OAuth");
+  // Switching back to headers drops the OAuth settings.
+  assert.deepEqual(formServer({ ...form, signIn: "headers" }), { type: "http", url: "https://mcp.figma.com/mcp" });
+  // An empty oauth still signs in with OAuth.
+  assert.deepEqual(formServer({ ...emptyServerForm(), name: "x", url: "https://x/mcp", signIn: "oauth" }), { type: "http", url: "https://x/mcp", oauth: {} });
+});
+
+test("an OAuth server sends its own Authorization header", () => {
+  const form = serverForm("mcp/figma.json", figma);
+  assert.equal(serverProblems(form), "");
+  assert.match(serverProblems({ ...form, headers: [{ key: "authorization", value: "Bearer x" }] }), /Remove yours/);
+  assert.match(serverProblems({ ...form, clientId: "${CLIENT}" }), /plain values/);
+});
+
+test("Machinist lists an OAuth server's tools itself, with no runner", () => {
+  const pending = { state: "pending", oauth: true, needs: [], runners: [], tools: [] };
+  assert.equal(discoveryBusy(pending), true);
+  assert.deepEqual(discoveryStatus(pending), { tone: "busy", text: "Machinist is listing its tools…" });
+});
+
+test("connecting an account comes back to say how it went", () => {
+  assert.equal(connectHref("my server", "own"), "/auth/mcp/my%20server/start?account=own");
+  assert.deepEqual(mcpNotice("#/settings/account?mcp_connected=figma"), { ok: true, message: "figma is connected. Agents that use it sign in with this account from their next run." });
+  assert.deepEqual(mcpNotice("#/settings/pipelines?mcp_error=figma%20did%20not%20connect.&server=figma"), { ok: false, message: "figma did not connect." });
+  assert.equal(mcpNotice("#/settings/account"), null);
+});
+
+test("a connected account says whether it renews itself", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const at = "2026-12-15T09:00:00Z";
+  assert.equal(accountLine({ connected_at: at, connected_by: "Ada", refreshable: true }, now), "Connected by Ada 3 hours ago. Machinist renews its access by itself.");
+  assert.equal(accountLine({ connected_at: at, refreshable: false, expires_at: "2026-12-15T14:00:00Z" }, now), "Connected 3 hours ago. Its access ends in 2 hours and cannot be renewed, so connect it again then.");
+  assert.equal(accountLine({ connected_at: at, refreshable: false, expires_at: "2026-12-15T11:00:00Z" }, now), "Connected 3 hours ago. Its access expired; connect it again.");
+  assert.match(accountLine({ connected_at: at, stale: true }, now), /changed since/);
 });

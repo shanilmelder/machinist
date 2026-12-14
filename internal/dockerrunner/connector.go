@@ -294,6 +294,13 @@ func ContainerName(runID string) string {
 // and proxy URLs with embedded credentials) are passed via process environment
 // with bare "-e NAME" flags so they never appear in argv.
 func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user string) ([]string, []string) {
+	return c.buildRunArgs(containerName, dirs, token, "", user)
+}
+
+// buildRunArgs is BuildRunArgs for a run that may carry MCP access tokens,
+// as the JSON protocol.MCPTokensEnv holds. They go in the process environment
+// like GH_TOKEN, never in argv or on disk.
+func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTokens, user string) ([]string, []string) {
 	cfg := c.Config.WithDefaults()
 	args := []string{
 		"run",
@@ -361,7 +368,11 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 		args = append(args, "-e", "GH_TOKEN")
 		overrides["GH_TOKEN"] = token
 	}
-	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}}
+	if mcpTokens != "" {
+		args = append(args, "-e", protocol.MCPTokensEnv)
+		overrides[protocol.MCPTokensEnv] = mcpTokens
+	}
+	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}, protocol.MCPTokensEnv: {}}
 	for _, name := range c.Env {
 		if _, dup := seenEnv[name]; dup {
 			continue
@@ -451,9 +462,18 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	}
 	defer exchangeRoot.Close()
 
-	// Strip GitHubToken before writing request.json so tokens never touch disk.
+	// Strip the tokens before writing request.json so they never touch disk.
 	storedRequest := request
 	storedRequest.GitHubToken = ""
+	storedRequest.MCPTokens = nil
+	mcpTokens := ""
+	if len(request.MCPTokens) > 0 {
+		body, err := json.Marshal(request.MCPTokens)
+		if err != nil {
+			return failure(fmt.Errorf("encode MCP tokens: %w", err))
+		}
+		mcpTokens = string(body)
+	}
 	requestBody, err := json.Marshal(storedRequest)
 	if err != nil {
 		return failure(fmt.Errorf("encode run request: %w", err))
@@ -482,7 +502,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if strings.TrimSpace(runConnector.RunnerID) == "" && dataDirectory != "" {
 		runConnector.RunnerID = RunnerID(dataDirectory)
 	}
-	args, cmdEnv := runConnector.BuildRunArgs(containerName, dirs, token, user)
+	args, cmdEnv := runConnector.buildRunArgs(containerName, dirs, token, mcpTokens, user)
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")

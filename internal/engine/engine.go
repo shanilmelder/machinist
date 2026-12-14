@@ -63,6 +63,13 @@ type TokenMinter func(ctx context.Context, owner, repository string) (string, er
 // commit as Handle.
 type IdentityFinder func(ctx context.Context, owner, repository string) (name, email string, err error)
 
+// MCPTokenSource returns an OAuth access token for each of servers, for a job
+// owned by owner, which is empty for a job nobody owns: the owner's own
+// account on a server, or else the one shared with everyone, unless the
+// server takes only people's own. It refreshes a token about to expire. An
+// error says which server has no account to use and how to connect one.
+type MCPTokenSource func(ctx context.Context, owner string, servers []string) (map[string]string, error)
+
 // TriggerRequest describes a linked child job created from a parent run's
 // trigger step (or on_merge rule).
 type TriggerRequest struct {
@@ -114,6 +121,9 @@ type Options struct {
 	// With a GitHub App it is the app's bot account, so commits show as the
 	// app's and not a person's.
 	Identity IdentityFinder
+	// MCPTokens, when set, signs a run's agents in to the MCP servers that
+	// use OAuth. Without it, a job whose agents use one fails.
+	MCPTokens MCPTokenSource
 	// PRInterval is the time between checks of open pull requests.
 	PRInterval time.Duration
 	Log        io.Writer
@@ -537,6 +547,20 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	for index, step := range preset.Steps {
 		steps[index] = preset.EffectiveStep(step)
 	}
+	var mcpTokens map[string]string
+	if servers := cfg.factory.OAuthServers(preset); len(servers) > 0 {
+		if e.MCPTokens == nil {
+			err = errors.New("this Machinist keeps no MCP accounts: set MACHINIST_SECRET_KEY on the control plane")
+		} else {
+			mcpTokens, err = e.MCPTokens(ctx, claim.Ticket.OwnerUserID, servers)
+		}
+		if err != nil {
+			message := sentence(fmt.Sprintf("Machinist could not sign the job's agents in to their MCP servers: %v", err))
+			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
+				return tickets.Transition{State: tickets.StateFailed, Message: message}
+			})
+		}
+	}
 	var checkpoint *protocol.Checkpoint
 	if claim.Run.ResumeFromStep != "" {
 		checkpoint, err = e.Store.RunCheckpoint(ctx, claim.Run.CheckpointRunID)
@@ -579,6 +603,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		GitName:        gitName,
 		GitEmail:       gitEmail,
 		GitHubToken:    token,
+		MCPTokens:      mcpTokens,
 		ResumeFromStep: claim.Run.ResumeFromStep,
 		Checkpoint:     checkpoint,
 		Budget:         preset.Budget,
@@ -616,6 +641,40 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 		return "", err
 	}
 	return githubToken(ctx, ticket.OwnerUserID, ticket.Repo)
+}
+
+// RunMCPTokens makes new MCP access tokens for an active run, for those of
+// servers that its pipeline's agents sign in to, so a run can outlast the
+// tokens it started with.
+func (e *Engine) RunMCPTokens(ctx context.Context, runID string, servers []string) (map[string]string, error) {
+	if e.MCPTokens == nil {
+		return map[string]string{}, nil
+	}
+	run, err := e.Store.Run(ctx, runID)
+	if err != nil {
+		return nil, err
+	}
+	if run.Status != tickets.RunRunning {
+		return nil, tickets.ErrRunNotActive
+	}
+	ticket, err := e.Store.Ticket(ctx, run.TicketID)
+	if err != nil {
+		return nil, err
+	}
+	runFactory := e.factoryForRun(runID)
+	if runFactory == nil {
+		return map[string]string{}, nil
+	}
+	preset, ok := runFactory.Preset(ticket.Agent)
+	if !ok {
+		return map[string]string{}, nil
+	}
+	uses := runFactory.OAuthServers(preset)
+	wanted := slices.DeleteFunc(slices.Clone(servers), func(server string) bool { return !slices.Contains(uses, server) })
+	if len(wanted) == 0 {
+		return map[string]string{}, nil
+	}
+	return e.MCPTokens(ctx, ticket.OwnerUserID, wanted)
 }
 
 // Heartbeat renews a run's lease and reports whether the runner should stop it.

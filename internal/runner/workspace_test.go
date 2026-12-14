@@ -593,3 +593,30 @@ func TestMultiStepRunCompletesAfterEarlyStepTriggersOutputTruncation(t *testing.
 		t.Fatalf("run.completed events = %d, want %d", completedSteps, len(stepNames))
 	}
 }
+
+func TestEachStepStartsWithFreshMCPTokens(t *testing.T) {
+	step := `printf '%s\n' "$MACHINIST_MCP_TOKENS" >> "$MACHINIST_DIR/../mcp-tokens"`
+	request := stepsRequest(Step{Name: "one", Run: step}, Step{Name: "two", Run: step}, Step{Name: "three", Run: step})
+	request.MCPTokens = map[string]string{"designs": "first", "tracker": "kept"}
+	calls := 0
+	request.RefreshMCPTokens = func(context.Context) (map[string]string, error) {
+		calls++
+		if calls == 3 {
+			return nil, errors.New("control plane unreachable")
+		}
+		// A server the run has no token for is not added.
+		return map[string]string{"designs": fmt.Sprintf("fresh-%d", calls), "other": "x"}, nil
+	}
+	result, workspace := run(t, request)
+	if result.State != StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	body, err := os.ReadFile(filepath.Join(filepath.Dir(workspace.Control), "mcp-tokens"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"designs":"fresh-1","tracker":"kept"}` + "\n" + `{"designs":"fresh-2","tracker":"kept"}` + "\n" + `{"designs":"fresh-2","tracker":"kept"}` + "\n"
+	if got := string(body); got != want {
+		t.Fatalf("tokens seen by steps:\n%s", got)
+	}
+}

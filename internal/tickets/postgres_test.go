@@ -946,9 +946,9 @@ func TestPostgresMigrationV18KeepsMCPDiscoveries(t *testing.T) {
 }
 
 func TestPostgresMigrationV19KeepsPlannedIssues(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-2]
+	last := postgresMigrations[18]
 	if last.version != 19 {
-		t.Fatalf("postgres migration before the latest = v%d, want v19", last.version)
+		t.Fatalf("postgres migration 19 = v%d, want v19", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -963,9 +963,9 @@ func TestPostgresMigrationV19KeepsPlannedIssues(t *testing.T) {
 }
 
 func TestPostgresMigrationV20LinksAccounts(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[19]
 	if last.version != 20 {
-		t.Fatalf("latest postgres migration = v%d, want v20", last.version)
+		t.Fatalf("postgres migration 20 = v%d, want v20", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -978,6 +978,26 @@ func TestPostgresMigrationV20LinksAccounts(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v20 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV21ConnectsMCPAccounts(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 21 {
+		t.Fatalf("latest postgres migration = v%d, want v21", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CHECK (provider IN ('github', 'microsoft', 'mcp'))`,
+		`ADD COLUMN IF NOT EXISTS mcp_server`,
+		`ADD COLUMN IF NOT EXISTS mcp_account`,
+		`CREATE TABLE IF NOT EXISTS mcp_oauth_clients (`,
+		`CREATE TABLE IF NOT EXISTS mcp_oauth_accounts (`,
+		`PRIMARY KEY (server, user_id)`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v21 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

@@ -159,3 +159,46 @@ test("an email invite asks for a mail server, then emails a fresh link", { timeo
   assert.match(document.querySelector(".team-invite-url").textContent, /#two/);
   assert.ok(calls.includes("PUT /api/v1/settings/email") && calls.includes("POST /api/v1/team/invites/inv_1/regenerate"));
 });
+
+test("a member connects their own account to an OAuth MCP server on My Account", { timeout: 30000 }, async context => {
+  let own = null;
+  const deleted = [];
+  const env = await setupDOM(context, {
+    url: "http://localhost/#/settings/account?mcp_connected=tracker",
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/mcp-accounts") {
+        return reply(200, {
+          available: true,
+          admin: false,
+          servers: [
+            { name: "figma", url: "https://mcp.figma.com/mcp", own_only: false, shared: { connected_by: "Owain", connected_at: "2026-12-14T10:00:00Z", refreshable: true }, own: null, people: 0 },
+            { name: "tracker", url: "https://mcp.example.com/mcp", own_only: true, shared: null, own, people: own ? 1 : 0 },
+          ],
+        });
+      }
+      if (options.method === "DELETE") {
+        deleted.push(url);
+        own = null;
+        return { ok: true, status: 204, json: async () => ({}) };
+      }
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+  own = { connected_at: new Date().toISOString(), refreshable: true };
+  const { McpAccountsPanel } = await env.server.ssrLoadModule("/src/linked-accounts.jsx");
+  await env.render(React.createElement(McpAccountsPanel, { onSignedOut: () => {} }));
+
+  await eventually(() => assert.equal(document.querySelectorAll("#root .linked-item").length, 2));
+  // The notice from coming back says it worked, once.
+  assert.match(document.querySelector(".linked-notice").textContent, /tracker is connected/);
+  assert.equal(window.location.hash, "#/settings/account");
+  const [figma, tracker] = document.querySelectorAll("#root .linked-item");
+  assert.match(figma.textContent, /Your jobs use the shared account/);
+  assert.equal(figma.querySelector("a").getAttribute("href"), "/auth/mcp/figma/start?account=own");
+  assert.match(tracker.textContent, /Connected/);
+  assert.match(tracker.textContent, /renews its access by itself/);
+
+  await act(async () => [...tracker.querySelectorAll("button")].find(element => element.textContent.includes("Disconnect")).click());
+  await eventually(() => assert.match(document.querySelectorAll("#root .linked-item")[1].textContent, /cannot use this server without it/));
+  assert.deepEqual(deleted, ["/api/v1/mcp-accounts/tracker/own"]);
+});

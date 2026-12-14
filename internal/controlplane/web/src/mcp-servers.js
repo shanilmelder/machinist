@@ -8,6 +8,14 @@ export const mcpTransports = [
   ["stdio", "Command (stdio)"],
 ];
 
+// mcpSignIns are how agents sign in to an http or sse server: with headers
+// that name the runners' secrets, or with an account someone connects in a
+// browser, whose tokens Machinist keeps and sends with each run.
+export const mcpSignIns = [
+  ["headers", "Headers with runner secrets"],
+  ["oauth", "OAuth: connect an account in the browser"],
+];
+
 // commonTools are Claude Code's built-in tools offered as choices; an agent
 // may name others.
 export const commonTools = ["Read", "Grep", "Glob", "Edit", "Write", "Bash", "WebFetch", "WebSearch"];
@@ -33,7 +41,7 @@ export function mcpName(path) {
 }
 
 export function emptyServerForm() {
-  return { name: "", type: "http", url: "", headers: [], command: "", args: "", env: [] };
+  return { name: "", type: "http", url: "", headers: [], command: "", args: "", env: [], signIn: "headers", clientId: "", scope: "", ownOnly: false };
 }
 
 function pairs(values) {
@@ -56,6 +64,10 @@ export function serverForm(path, body) {
     command: server.command || "",
     args: (server.args || []).join("\n"),
     env: pairs(server.env),
+    signIn: server.oauth ? "oauth" : "headers",
+    clientId: server.oauth?.client_id || "",
+    scope: server.oauth?.scope || "",
+    ownOnly: Boolean(server.oauth?.own_only),
   };
 }
 
@@ -75,7 +87,22 @@ export function formServer(form) {
     const args = form.args.split("\n").map(arg => arg.trim()).filter(Boolean);
     return { type: "stdio", command: form.command.trim(), ...(args.length ? { args } : {}), ...(pairObject(form.env) ? { env: pairObject(form.env) } : {}) };
   }
-  return { type: form.type, url: form.url.trim(), ...(pairObject(form.headers) ? { headers: pairObject(form.headers) } : {}) };
+  const remote = { type: form.type, url: form.url.trim(), ...(pairObject(form.headers) ? { headers: pairObject(form.headers) } : {}) };
+  if (form.signIn !== "oauth") return remote;
+  const oauth = {};
+  if (form.clientId.trim()) oauth.client_id = form.clientId.trim();
+  if (form.scope.trim()) oauth.scope = form.scope.trim().split(/\s+/).join(" ");
+  if (form.ownOnly) oauth.own_only = true;
+  return { ...remote, oauth };
+}
+
+// usesOAuth says a server's file signs agents in with a connected account.
+export function usesOAuth(body) {
+  try {
+    return Boolean(JSON.parse(body)?.oauth);
+  } catch {
+    return false;
+  }
 }
 
 export function serverBody(form) {
@@ -126,6 +153,10 @@ export function serverProblems(form) {
     }
     if (url.protocol !== "https:" && url.protocol !== "http:") return "The server's URL starts with https:// or http://.";
   }
+  if (form.type !== "stdio" && form.signIn === "oauth") {
+    if (form.headers.some(row => row.key.trim().toLowerCase() === "authorization")) return "With OAuth, Machinist sends the Authorization header itself. Remove yours.";
+    if (/\s/.test(form.clientId.trim()) || `${form.clientId}${form.scope}`.includes("${")) return "The client ID and scopes are plain values, not ${NAME}.";
+  }
   const rows = form.type === "stdio" ? form.env : form.headers;
   const keys = rows.map(row => row.key.trim()).filter(Boolean);
   if (new Set(keys).size !== keys.length) return `Each ${form.type === "stdio" ? "variable" : "header"} is listed once.`;
@@ -147,7 +178,7 @@ export function serverSummary(body) {
     return "";
   }
   if (server.type === "stdio") return ["Command", [server.command, ...(server.args || [])].join(" ")].join(" · ");
-  return [server.type === "sse" ? "SSE" : "HTTP", server.url].join(" · ");
+  return [server.type === "sse" ? "SSE" : "HTTP", server.url, ...(server.oauth ? ["OAuth"] : [])].join(" · ");
 }
 
 // splitTools reads tool names typed with commas or spaces between them.
@@ -171,7 +202,7 @@ export function mcpToolProblem(names) {
 // discoveryBusy says a runner is listing a server's tools, or an online one
 // can, so the page should look again soon.
 export function discoveryBusy(discovery) {
-  return discovery?.state === "running" || (discovery?.state === "pending" && discovery.runners?.length > 0);
+  return discovery?.state === "running" || (discovery?.state === "pending" && (discovery.oauth || discovery.runners?.length > 0));
 }
 
 // discoveryStatus says, in one line, what is known of a server's tools: tone
@@ -182,6 +213,7 @@ export function discoveryStatus(discovery, now = Date.now()) {
   const runners = discovery.runners || [];
   if (discovery.state === "running") return { tone: "busy", text: `${discovery.runner || "A runner"} is listing its tools…` };
   if (discovery.state === "pending") {
+    if (discovery.oauth) return { tone: "busy", text: "Machinist is listing its tools…" };
     if (!runners.length) {
       return { tone: "warning", text: needs.length
         ? `Waiting for an online runner with ${listNames(needs)} in its env.`
@@ -232,4 +264,46 @@ export function toolChoices(discovery, picked = []) {
     ...found.map(tool => ({ ...tool, offered: true })),
     ...picked.filter(name => !names.has(name)).map(name => ({ name, offered: !discovery?.tools_at })),
   ];
+}
+
+// connectHref starts connecting an account to an OAuth server: the member's
+// own, or the shared one every job uses when its owner has none.
+export function connectHref(name, account) {
+  return `/auth/mcp/${encodeURIComponent(name)}/start?account=${account}`;
+}
+
+// mcpNotice reads what connecting an account to a server, such as
+// #/settings/account?mcp_connected=figma, says just happened, or null.
+export function mcpNotice(hash) {
+  const queryIndex = String(hash || "").indexOf("?");
+  if (queryIndex < 0) return null;
+  const params = new URLSearchParams(hash.slice(queryIndex + 1));
+  const connected = params.get("mcp_connected");
+  if (connected) return { ok: true, message: `${connected} is connected. Agents that use it sign in with this account from their next run.` };
+  const error = params.get("mcp_error");
+  if (error) return { ok: false, message: error };
+  return null;
+}
+
+// accountLine says, in one line, who connected an account and whether it
+// keeps working by itself.
+export function accountLine(account, now = Date.now()) {
+  if (!account) return "";
+  if (account.stale) return "The server changed since this account was connected. Connect it again.";
+  const by = account.connected_by ? ` by ${account.connected_by}` : "";
+  const when = `Connected${by} ${ago(account.connected_at, now)}.`;
+  if (account.refreshable) return `${when} Machinist renews its access by itself.`;
+  if (!account.expires_at) return when;
+  const left = Date.parse(account.expires_at) - now;
+  if (left <= 0) return `${when} Its access expired; connect it again.`;
+  return `${when} Its access ends ${until(left)} and cannot be renewed, so connect it again then.`;
+}
+
+// until says how far off a time left milliseconds away is.
+function until(left) {
+  const minutes = Math.max(1, Math.round(left / 60000));
+  if (minutes < 60) return `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `in ${hours} ${hours === 1 ? "hour" : "hours"}`;
+  return `in ${Math.round(hours / 24)} days`;
 }

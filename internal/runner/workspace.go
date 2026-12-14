@@ -187,7 +187,28 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		}
 		environment = append(environment, host...)
 	}
+	if len(request.MCPTokens) > 0 {
+		entry, err := mcpTokensEntry(request.MCPTokens)
+		if err != nil {
+			return nil, err
+		}
+		environment = append(environment, entry)
+	}
 	return environment, nil
+}
+
+// mcpTokensEntry is the step variable that carries a run's MCP access tokens.
+func mcpTokensEntry(tokens map[string]string) (string, error) {
+	for server, token := range tokens {
+		if token == "" || strings.ContainsAny(server+token, "\x00\r\n") {
+			return "", fmt.Errorf("invalid MCP token for server %q", server)
+		}
+	}
+	body, err := json.Marshal(tokens)
+	if err != nil {
+		return "", err
+	}
+	return protocol.MCPTokensEnv + "=" + string(body), nil
 }
 
 // RunSteps runs the steps of a request in order in a prepared workspace. Each
@@ -625,6 +646,7 @@ func readControlFile(directory, name string) (string, error) {
 // run's token came from the control plane and it can make another. If it
 // cannot, the step keeps the token it had, which may still be valid.
 func freshToken(ctx context.Context, request RunRequest, environment []string) []string {
+	environment = freshMCPTokens(ctx, request, environment)
 	if request.GitHubToken == "" || request.RefreshToken == nil {
 		return environment
 	}
@@ -643,6 +665,36 @@ func freshToken(ctx context.Context, request RunRequest, environment []string) [
 		fresh[index] = entry
 	}
 	return fresh
+}
+
+// freshMCPTokens swaps new MCP access tokens into the step environment, when
+// the run has some and the control plane can make more. A server it gives no
+// new token for keeps the one it had, which may still be valid.
+func freshMCPTokens(ctx context.Context, request RunRequest, environment []string) []string {
+	if len(request.MCPTokens) == 0 || request.RefreshMCPTokens == nil {
+		return environment
+	}
+	fresh, err := request.RefreshMCPTokens(ctx)
+	if err != nil || len(fresh) == 0 {
+		return environment
+	}
+	tokens := maps.Clone(request.MCPTokens)
+	for server, token := range fresh {
+		if _, ok := tokens[server]; ok && token != "" {
+			tokens[server] = token
+		}
+	}
+	entry, err := mcpTokensEntry(tokens)
+	if err != nil {
+		return environment
+	}
+	updated := make([]string, 0, len(environment))
+	for _, existing := range environment {
+		if !strings.HasPrefix(existing, protocol.MCPTokensEnv+"=") {
+			updated = append(updated, existing)
+		}
+	}
+	return append(updated, entry)
 }
 
 // stepOverrideEnvironment builds a step's environment from the workspace base,

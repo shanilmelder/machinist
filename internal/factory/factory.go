@@ -572,17 +572,41 @@ func (f *Factory) checkAgentAccess() error {
 // and agent access when an agent it runs sets tools or MCP servers.
 func (f *Factory) RequiredFeatures(preset Preset) []string {
 	features := preset.RequiredFeatures()
-	if slices.Contains(features, protocol.FeatureAgentAccess) {
-		return features
-	}
-	for _, step := range preset.Steps {
-		for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
-			if agent.Limited() {
-				return append(features, protocol.FeatureAgentAccess)
+	if !slices.Contains(features, protocol.FeatureAgentAccess) {
+	limited:
+		for _, step := range preset.Steps {
+			for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+				if agent.Limited() {
+					features = append(features, protocol.FeatureAgentAccess)
+					break limited
+				}
 			}
 		}
 	}
+	if len(f.OAuthServers(preset)) > 0 && !slices.Contains(features, protocol.FeatureMCPOAuth) {
+		features = append(features, protocol.FeatureMCPOAuth)
+	}
 	return features
+}
+
+// OAuthServers are the MCP servers that sign in with OAuth which the preset's
+// agents use, sorted: the ones a run of it needs access tokens for.
+func (f *Factory) OAuthServers(preset Preset) []string {
+	var servers []string
+	for _, step := range preset.Steps {
+		for _, agent := range f.stepResolvedAgents(preset.EffectiveStep(step)) {
+			for _, name := range agent.MCP {
+				if slices.Contains(servers, name) {
+					continue
+				}
+				if server, err := harness.ParseMCPServer(f.Files[harness.MCPPath(name)]); err == nil && server.UsesOAuth() {
+					servers = append(servers, name)
+				}
+			}
+		}
+	}
+	slices.Sort(servers)
+	return servers
 }
 
 // RunFiles are the files a run carries to a runner with features. A runner

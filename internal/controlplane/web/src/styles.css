@@ -1514,6 +1514,20 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .mcp-row-title > code {
   flex-shrink: 0;
 }
+.mcp-account {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.mcp-account svg {
+  flex-shrink: 0;
+}
+.mcp-account-ok {
+  color: var(--success, #15803d);
+}
+.mcp-account-warning {
+  color: var(--warning, #b45309);
+}
 .server-tools-count {
   margin-left: auto;
 }

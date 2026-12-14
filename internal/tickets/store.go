@@ -189,13 +189,15 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_id, revoked_at);
 CREATE TABLE IF NOT EXISTS oauth_transactions (
   id_hash TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft')),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'mcp')),
   state TEXT NOT NULL,
   pkce_verifier TEXT NOT NULL,
   return_to TEXT NOT NULL DEFAULT '/',
   invite_id TEXT REFERENCES invites(id),
   link_user_id TEXT NOT NULL DEFAULT '',
   nonce TEXT NOT NULL DEFAULT '',
+  mcp_server TEXT NOT NULL DEFAULT '',
+  mcp_account TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS linked_accounts (
@@ -295,7 +297,25 @@ CREATE TABLE IF NOT EXISTS planned_issues (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (repo, number));
-CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state);`
+CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state);
+CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+  server TEXT PRIMARY KEY,
+  client_key TEXT NOT NULL,
+  metadata TEXT NOT NULL,
+  client TEXT NOT NULL,
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mcp_oauth_accounts (
+  server TEXT NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  client_key TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  refresh_token TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  scope TEXT NOT NULL DEFAULT '',
+  connected_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (server, user_id));`
 
 type Store struct {
 	db      *sql.DB
@@ -621,8 +641,8 @@ func renameRepositoryList(db *sql.DB) error {
 }
 
 // renewOAuthTransactions drops a sign-in handshakes table made before
-// Microsoft sign-in, which only accepts GitHub, for the schema to make again.
-// Its rows are handshakes minutes from expiring, so none worth keeping.
+// connecting MCP servers, which lacks their columns, for the schema to make
+// again. Its rows are handshakes minutes from expiring, so none worth keeping.
 func renewOAuthTransactions(db *sql.DB) error {
 	var definition string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'oauth_transactions'`).Scan(&definition)
@@ -632,7 +652,7 @@ func renewOAuthTransactions(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(definition, "'microsoft'") {
+	if strings.Contains(definition, "mcp_account") {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE oauth_transactions`)

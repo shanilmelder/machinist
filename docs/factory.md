@@ -959,7 +959,8 @@ list: not the user's, not a plugin's and not one the repository's `.mcp.json` na
 
 An MCP server is made in Settings → Pipelines and agents → MCP servers, and stored as
 `mcp/<name>.json` in Claude Code's form for one server: `http` or `sse` with a `url` and
-optional `headers`, or `stdio` with a `command`, `args` and `env`.
+optional `headers`, or `stdio` with a `command`, `args` and `env`. An `http` or `sse` server
+may [sign in with OAuth](#servers-that-sign-in-with-oauth) instead.
 
 ```json
 {
@@ -983,6 +984,57 @@ runner's user can read, and deletes it when the agent exits. A variable the runn
 have fails the step before the agent starts:
 `MCP server linear: LINEAR_API_KEY is not set on this runner; add it to env in runner.yaml`.
 A `stdio` server runs on the runner, so the runner needs its program.
+
+#### Servers that sign in with OAuth
+
+Some servers, such as Figma's, Linear's or Atlassian's, sign people in in a browser instead of
+taking a key. Give such a server `oauth` in place of an `Authorization` header (in the dialog,
+**Sign-in → OAuth**):
+
+```json
+{
+  "type": "http",
+  "url": "https://mcp.example.com/mcp",
+  "oauth": {}
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `client_id` | Optional. A client already registered for Machinist with the server's authorization server. Without it, Machinist registers itself, which most servers allow |
+| `scope` | Optional. The scopes to ask for, space-separated. The server's own otherwise |
+| `own_only` | Optional. Jobs use only their owner's own account, never a shared one |
+
+Once the server is saved, connect an account to it:
+
+- **The shared account:** an admin chooses **Connect** on the server in Settings → Pipelines and
+  agents → MCP servers. Every job uses it unless its owner connected their own, including jobs
+  nobody owns, such as scheduled ones.
+- **Your own account:** anyone chooses **Connect** on the server under **MCP server accounts**
+  on My Account. Your jobs sign in as you.
+
+Connecting follows the MCP authorization spec. Machinist asks the server where its
+authorization server is, registers itself there, and sends the browser to sign in with
+PKCE. The redirect address is `<server.public_url>/auth/mcp/callback`. Machinist keeps the
+tokens encrypted with `MACHINIST_SECRET_KEY`, which must be set. When a run starts,
+the control plane gives it an access token for each OAuth server its agents use, refreshing
+the token first if it expires within 10 minutes. A local runner asks for fresh tokens before
+each step. The refresh token never leaves the control plane. A job with no account to use
+fails before the run starts, and says which server needs one.
+
+`machinist agent` puts the token in the server's `Authorization` header in the agent's MCP
+config, and takes it out of the environment the agent and its commands get. The control
+plane lists an OAuth server's tools itself, with the account of whoever asks, since runners
+never hold its tokens.
+
+Some limits apply:
+
+- A Docker run gets its tokens once, when it starts. A step that starts after its token
+  expires cannot reach the server. Most access tokens last an hour or more.
+- A Kubernetes runner does not take jobs whose agents use OAuth servers.
+- A server that only accepts clients it approved does not work this way, unless you
+  register Machinist there yourself and set `client_id`. Machinist registers itself as a public
+  client and keeps no client secret.
 
 #### Some of a server's tools
 

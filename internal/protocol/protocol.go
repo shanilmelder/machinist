@@ -52,10 +52,25 @@ const (
 	// FeatureRules is a runner whose agents follow the shared prompts a
 	// step names as its rules, as MACHINIST_RULES, and no others.
 	FeatureRules = "rules"
+	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
+	// MCP servers and gives each to the agents that use its server.
+	FeatureMCPOAuth = "mcp-oauth"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureMCPOAuth}
+
+// MCPTokensEnv is the step variable that holds a run's OAuth access tokens
+// for MCP servers, as a JSON object from server name to token. machinist
+// agent reads it; nothing else should.
+const MCPTokensEnv = "MACHINIST_MCP_TOKENS"
+
+// MCPTokens is a run's fresh OAuth access tokens for MCP servers, by server.
+// A runner asks for them by naming the servers it has tokens for.
+type MCPTokens struct {
+	Servers []string          `json:"servers,omitempty"`
+	Tokens  map[string]string `json:"tokens,omitempty"`
+}
 
 // MCPDiscoveryPoll is a runner asking for an MCP server to list the tools
 // of. Env names the environment variables its steps get, never their values,
