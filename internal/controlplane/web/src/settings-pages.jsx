@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useRef, useState } from "react";
-import { Blocks, Check, CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, FileText, GitFork, Link2, LoaderCircle, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Trash2, Unlink, X, Zap } from "lucide-react";
+import { Blocks, Check, CheckCircle2, ChevronRight, CircleAlert, Copy, ExternalLink, FileCode2, FileText, GitFork, Link2, LoaderCircle, Pencil, Plug, Plus, RefreshCw, ShieldCheck, ShieldOff, Star, Trash2, Unlink, Users, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -784,15 +784,25 @@ export function useMcpAccounts(enabled, trigger, onSignedOut) {
 
 // McpSharedAccount says which account the jobs of an OAuth server sign in
 // with: the shared one, people's own, or none yet.
-function McpSharedAccount({ name, accounts, available, reason }) {
-  if (!available) return <span className="ticket-meta mcp-account mcp-account-warning"><CircleAlert className="size-3.5" aria-hidden="true" />Signs in with OAuth. {reason}</span>;
+function McpSharedAccount({ name, accounts, available, reason, busy, onDisconnect }) {
+  if (!available) return <span className="ticket-meta mcp-account mcp-account-warning"><CircleAlert className="size-3.5" aria-hidden="true" /><span>Signs in with OAuth. {reason}</span></span>;
   if (!accounts) return null;
   const people = accounts.people ? ` ${accounts.people} ${accounts.people === 1 ? "person has" : "people have"} connected their own.` : "";
-  if (accounts.own_only) return <span className="ticket-meta mcp-account">Each job signs in with its owner's own account, connected on My Account.{people}</span>;
-  if (!accounts.shared) return <span className="ticket-meta mcp-account mcp-account-warning"><CircleAlert className="size-3.5" aria-hidden="true" />No shared account. Jobs whose owners have not connected their own fail at agents that use {name}.{people}</span>;
-  return <span className={`ticket-meta mcp-account${accounts.shared.stale ? " mcp-account-warning" : ""}`}>
-    {accounts.shared.stale ? <CircleAlert className="size-3.5" aria-hidden="true" /> : <CheckCircle2 className="size-3.5 mcp-account-ok" aria-hidden="true" />}
-    Shared account. {accountLine(accounts.shared)}{people}
+  if (accounts.own_only) return <span className="ticket-meta mcp-account"><Users className="size-3.5" aria-hidden="true" /><span>Each job signs in with its owner's own account, connected on My Account.{people}</span></span>;
+  const shared = accounts.shared;
+  const connect = <a className="mcp-account-action" href={connectHref(name, "shared")} aria-label={`${shared ? "Reconnect" : "Connect"} the shared account of ${name}`}>
+    <Link2 className="size-3.5" aria-hidden="true" />{shared ? "Reconnect" : "Connect a shared account"}
+  </a>;
+  if (!shared) return <span className="ticket-meta mcp-account mcp-account-warning">
+    <CircleAlert className="size-3.5" aria-hidden="true" />
+    <span>No shared account. Jobs whose owners have not connected their own fail at agents that use {name}.{people}<span className="mcp-account-actions">{connect}</span></span>
+  </span>;
+  return <span className={`ticket-meta mcp-account${shared.stale ? " mcp-account-warning" : ""}`}>
+    {shared.stale ? <CircleAlert className="size-3.5" aria-hidden="true" /> : <CheckCircle2 className="size-3.5 mcp-account-ok" aria-hidden="true" />}
+    <span>
+      Shared account. {accountLine(shared)}{people}
+      <span className="mcp-account-actions">{connect}<button type="button" className="mcp-account-action" onClick={onDisconnect} disabled={busy} aria-label={`Disconnect the shared account of ${name}`}><Unlink className="size-3.5" aria-hidden="true" />Disconnect</button></span>
+    </span>
   </span>;
 }
 
@@ -1006,7 +1016,7 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
                   {usedBy.length ? `Used by ${usedBy.slice(0, 3).join(", ")}${usedBy.length > 3 ? ` and ${usedBy.length - 3} more` : ""}.` : "No agent uses it."}
                   {needs.length > 0 && <> Runners need {needs.map((name, index) => <Fragment key={name}>{index > 0 && ", "}<code>{name}</code></Fragment>)}.</>}
                 </span>
-                {oauth && <McpSharedAccount name={name} accounts={accounts} available={mcpAccountsRes?.available} reason={mcpAccountsRes?.reason} />}
+                {oauth && <McpSharedAccount name={name} accounts={accounts} available={mcpAccountsRes?.available} reason={mcpAccountsRes?.reason} busy={Boolean(busy)} onDisconnect={() => setDialog({ type: "disconnect-mcp", target: name })} />}
                 <span className={`ticket-meta mcp-discovery discovery-${status.tone}`} role="status">
                   {status.tone === "busy" && <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />}
                   {status.tone === "error" && <CircleAlert className="size-3.5" aria-hidden="true" />}
@@ -1014,10 +1024,6 @@ export function PipelinesPage({ item = null, isAdmin = false, onSignedOut }) {
                 </span>
               </span>
               <span className="inline-actions">
-                {oauth && mcpAccountsRes?.available && !accounts?.own_only && <Button asChild variant={accounts?.shared && !accounts.shared.stale ? "ghost" : "outline"} size="sm">
-                  <a href={connectHref(name, "shared")} aria-label={`${accounts?.shared ? "Reconnect" : "Connect"} the shared account of ${name}`}><Link2 className="size-3.5" aria-hidden="true" />{accounts?.shared ? "Reconnect" : "Connect"}</a>
-                </Button>}
-                {oauth && accounts?.shared && <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "disconnect-mcp", target: name })} disabled={Boolean(busy)} aria-label={`Disconnect the shared account of ${name}`}><Unlink className="size-3.5" aria-hidden="true" />Disconnect</Button>}
                 <Button type="button" variant="ghost" size="sm" onClick={() => act(`discover:${name}`, () => api(`/api/v1/mcp-servers/${encodeURIComponent(name)}/discover`, { method: "POST" }))} disabled={listing} aria-label={`List the tools of ${name}`}><RefreshCw className="size-3.5" aria-hidden="true" />{server.discovery?.tools_at ? "List again" : "List tools"}</Button>
                 <Button type="button" variant="outline" size="sm" onClick={() => setDialog({ type: "mcp", target: server })} aria-label={`Edit MCP server ${mcpName(server.path)}`}><Pencil className="size-3.5" aria-hidden="true" />Edit</Button>
                 <Button type="button" variant="ghost" size="sm" onClick={() => setDialog({ type: "delete-file", target: server })} aria-label={`Delete MCP server ${mcpName(server.path)}`}><Trash2 className="size-3.5" aria-hidden="true" />Delete</Button>
