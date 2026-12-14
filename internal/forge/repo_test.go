@@ -51,6 +51,30 @@ func TestParseRepoReadsGitHubAndAzureDevOps(t *testing.T) {
 	}
 }
 
+func TestParseRepoReadsTheOlderVisualStudioAddresses(t *testing.T) {
+	for address, want := range map[string]string{
+		"https://shanilmelder.visualstudio.com/Platform/_git/api":                       "dev.azure.com/shanilmelder/Platform/api",
+		"https://shanilmelder.visualstudio.com/DefaultCollection/My%20Project/_git/web": "dev.azure.com/shanilmelder/My Project/web",
+		"https://me@Shanilmelder.VisualStudio.com/Platform/_git/api.git/":               "dev.azure.com/Shanilmelder/Platform/api",
+		"https://shanilmelder.visualstudio.com/_git/Platform":                           "dev.azure.com/shanilmelder/Platform/Platform",
+		"https://dev.azure.com/contoso/_git/Platform":                                   "dev.azure.com/contoso/Platform/Platform",
+	} {
+		repo, err := ParseRepo(address)
+		if err != nil || repo.String() != want {
+			t.Errorf("%s: repo = %q, %v, want %q", address, repo.String(), err, want)
+		}
+	}
+	for _, bad := range []string{
+		"https://visualstudio.com/Platform/_git/api",
+		"https://shanilmelder.visualstudio.com/Platform/api",
+		"https://shanilmelder.visualstudio.com/Platform/_git/api/extra",
+	} {
+		if _, err := ParseRepo(bad); err == nil {
+			t.Errorf("%s was accepted", bad)
+		}
+	}
+}
+
 func TestParseRepoRefusesWhatItCannotPlace(t *testing.T) {
 	for _, input := range []string{
 		"",

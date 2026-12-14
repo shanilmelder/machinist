@@ -57,8 +57,10 @@ func ProviderOf(repository string) Provider {
 
 // ParseRepo reads a repository as Machinist writes it: owner/name on GitHub,
 // or dev.azure.com/organization/project/name on Azure DevOps. An Azure Repos
-// clone or web address (https://dev.azure.com/organization/project/_git/name)
-// is accepted too and read as the same repository.
+// clone or web address is accepted too and read as the same repository, on
+// either of the addresses Azure DevOps gives an organization:
+// https://dev.azure.com/organization/project/_git/name, or the older
+// https://organization.visualstudio.com/project/_git/name.
 func ParseRepo(repository string) (Repo, error) {
 	trimmed := strings.TrimSpace(repository)
 	if rest, ok := cutPrefixFold(trimmed, "https://"); ok {
@@ -106,18 +108,41 @@ func parseAzure(trimmed, original string) (Repo, error) {
 	return azureRepo(parts[1], parts[2], parts[3], original)
 }
 
-// parseAzureURL reads https://dev.azure.com/organization/project/_git/name,
-// with or without a user before the host and a trailing slash or .git.
+// visualStudioHost ends the older address of an organization,
+// organization.visualstudio.com, which reaches the same organization as
+// dev.azure.com/organization.
+const visualStudioHost = ".visualstudio.com"
+
+// parseAzureURL reads an Azure Repos address: https://dev.azure.com/
+// organization/project/_git/name or https://organization.visualstudio.com/
+// project/_git/name, with or without a user before the host, a trailing slash
+// or .git, and the older addresses' DefaultCollection. A repository named for
+// its project may leave the project out: .../_git/name.
 func parseAzureURL(rest, original string) (Repo, error) {
 	if at := strings.LastIndex(rest, "@"); at >= 0 && at < strings.Index(rest+"/", "/") {
 		rest = rest[at+1:]
 	}
 	rest = strings.TrimSuffix(strings.TrimSuffix(rest, "/"), ".git")
 	parts := strings.Split(rest, "/")
-	if len(parts) != 5 || !strings.EqualFold(parts[0], azureDevOpsHost) || parts[3] != "_git" {
-		return Repo{}, fmt.Errorf("invalid repository address %q: only https://dev.azure.com/organization/project/_git/repository addresses are understood", original)
+	host := strings.ToLower(parts[0])
+	var organization string
+	var path []string
+	switch {
+	case host == azureDevOpsHost && len(parts) > 1:
+		organization, path = parts[1], parts[2:]
+	case strings.HasSuffix(host, visualStudioHost) && len(host) > len(visualStudioHost):
+		organization, path = parts[0][:len(host)-len(visualStudioHost)], parts[1:]
+		if len(path) > 0 && strings.EqualFold(path[0], "DefaultCollection") {
+			path = path[1:]
+		}
 	}
-	return azureRepo(parts[1], unescape(parts[2]), unescape(parts[4]), original)
+	switch {
+	case len(path) == 3 && path[1] == "_git":
+		return azureRepo(organization, unescape(path[0]), unescape(path[2]), original)
+	case len(path) == 2 && path[0] == "_git":
+		return azureRepo(organization, unescape(path[1]), unescape(path[1]), original)
+	}
+	return Repo{}, fmt.Errorf("invalid repository address %q: write an Azure Repos address as https://dev.azure.com/organization/project/_git/repository or https://organization.visualstudio.com/project/_git/repository", original)
 }
 
 func azureRepo(organization, project, name, original string) (Repo, error) {

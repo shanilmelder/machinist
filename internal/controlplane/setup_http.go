@@ -260,7 +260,7 @@ func (s *Server) addRepository(w http.ResponseWriter, r *http.Request, tokenName
 		return
 	}
 	repository := strings.TrimSpace(request.Repo)
-	if forge.ProviderOf(repository) == forge.AzureDevOps || strings.HasPrefix(strings.ToLower(repository), "https://dev.azure.com/") {
+	if isAzureAddress(repository) {
 		s.addAzureRepository(w, r, tokenName, repository)
 		return
 	}
@@ -286,6 +286,18 @@ func (s *Server) addRepository(w http.ResponseWriter, r *http.Request, tokenName
 		s.githubCache.invalidateRepo(repository)
 	}
 	s.getSetup(w, r, tokenName)
+}
+
+// isAzureAddress reports whether what someone typed names an Azure DevOps
+// repository: its full name, or an address on dev.azure.com or an older
+// organization.visualstudio.com.
+func isAzureAddress(typed string) bool {
+	lower := strings.ToLower(typed)
+	host, _, _ := strings.Cut(strings.TrimPrefix(lower, "https://"), "/")
+	if at := strings.LastIndex(host, "@"); at >= 0 {
+		host = host[at+1:]
+	}
+	return forge.ProviderOf(typed) == forge.AzureDevOps || strings.HasPrefix(lower, "https://") && (host == "dev.azure.com" || strings.HasSuffix(host, ".visualstudio.com"))
 }
 
 // addAzureRepository connects an Azure DevOps repository, once Machinist

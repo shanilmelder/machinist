@@ -28,10 +28,18 @@ export function repoName(text) {
 // returns null for text that is not about Azure DevOps at all, and "" for an
 // Azure DevOps address that names no repository.
 function azureRepoName(value) {
-  const match = /^(?:https:\/\/(?:[^@/]+@)?)?dev\.azure\.com\/(.*)$/i.exec(value);
-  if (!match) return null;
-  let parts = match[1].split("/");
+  let parts;
+  const devAzure = /^(?:https:\/\/(?:[^@/]+@)?)?dev\.azure\.com\/(.*)$/i.exec(value);
+  const visualStudio = /^https:\/\/(?:[^@/]+@)?([^./@]+)\.visualstudio\.com\/(.*)$/i.exec(value);
+  if (devAzure) parts = devAzure[1].split("/");
+  else if (visualStudio) {
+    // The older address of an organization: organization.visualstudio.com.
+    parts = [visualStudio[1], ...visualStudio[2].split("/")];
+    if (parts.length > 1 && parts[1].toLowerCase() === "defaultcollection") parts.splice(1, 1);
+  } else return null;
   if (parts.length === 4 && parts[2] === "_git") parts = [parts[0], parts[1], parts[3]];
+  // A repository named for its project may leave the project out.
+  else if (parts.length === 3 && parts[1] === "_git") parts = [parts[0], parts[2], parts[2]];
   if (parts.length !== 3) return "";
   try {
     parts = parts.map(part => decodeURIComponent(part).trim());

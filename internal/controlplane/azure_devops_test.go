@@ -180,6 +180,10 @@ func TestAzureDevOpsRepositoriesAreAddedAndRemovedOnTheSettingsPage(t *testing.T
 			t.Fatalf("%s: status = %d, want 400", repo, status)
 		}
 	}
+	// The older address of the organization reaches the same repository.
+	if status, setup := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "https://contoso.visualstudio.com/DefaultCollection/My%20Project/_git/api"}); status != http.StatusOK || len(setup.Repositories) != 1 {
+		t.Fatalf("visualstudio.com address: status = %d, setup = %+v", status, setup)
+	}
 	if status, setup := f.setup(t, http.MethodDelete, "/api/v1/repositories/dev.azure.com/contoso/My%20Project/api", nil); status != http.StatusOK || len(setup.Repositories) != 0 {
 		t.Fatalf("remove: status = %d, setup = %+v", status, setup)
 	}
