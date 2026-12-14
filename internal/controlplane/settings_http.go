@@ -26,7 +26,9 @@ type GitHubSettings struct {
 	// Handle is github.handle, the login commits and comments are made under.
 	Handle string `json:"handle"`
 	// App is the GitHub App, or nil when runs use the runner's own GH_TOKEN.
-	App          *AppView             `json:"app,omitempty"`
+	App *AppView `json:"app,omitempty"`
+	// UserApps are the apps people brought for their own jobs.
+	UserApps     []UserAppView        `json:"user_apps"`
 	AutoMerge    bool                 `json:"auto_merge"`
 	GitHubIssues GitHubIssuesSettings `json:"github_issues"`
 	Repositories []RepositoryAccess   `json:"repositories"`
@@ -54,6 +56,13 @@ type AppView struct {
 	InstallURL string `json:"install_url,omitempty"`
 	// Error says why Machinist cannot reach the app, if it can't.
 	Error string `json:"error,omitempty"`
+}
+
+// UserAppView is a GitHub App a person brought for their own jobs, from
+// github.user_apps.
+type UserAppView struct {
+	Login string `json:"login"`
+	AppView
 }
 
 // RepositoryAccess is one project's default branch and what is wrong with it.
@@ -121,6 +130,7 @@ func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string
 			}
 		}
 	}
+	settings.UserApps = s.userAppViews(r.Context(), st.userApps)
 	projects, err := s.repositories(r.Context(), refresh)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -553,4 +563,27 @@ func orNoLimits(limits map[string][]string) map[string][]string {
 		return map[string][]string{}
 	}
 	return limits
+}
+
+// userAppViews describes the apps in github.user_apps. An app caches its
+// identity once GitHub gives it, so only an app that cannot be reached asks
+// GitHub again.
+func (s *Server) userAppViews(ctx context.Context, apps []*userApp) []UserAppView {
+	views := make([]UserAppView, len(apps))
+	for index, person := range apps {
+		views[index] = UserAppView{Login: person.login, AppView: AppView{ID: person.id}}
+		release, err := s.acquireGitHubSlot(ctx)
+		if err != nil {
+			views[index].Error = err.Error()
+			continue
+		}
+		identity, err := person.app.Identity(ctx)
+		release()
+		if err != nil {
+			views[index].Error = err.Error()
+			continue
+		}
+		views[index].Name, views[index].InstallURL = identity.Name, identity.InstallURL()
+	}
+	return views
 }

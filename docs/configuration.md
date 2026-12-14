@@ -90,6 +90,7 @@ github:
 | `github.steward_retries` | Maximum automatic **PR Steward** retries per job when an open pull request fails CI or hits a merge conflict (`DIRTY` or a conflicting branch update). Defaults to `2`; `0` disables; max `5`. Never runs if a person pushed commits after the review |
 | `github.app.id` | The [GitHub App](github-app.md)'s App ID. Gives each run a short-lived token |
 | `github.app.private_key_file` | The app's private key file. Keep it out of git |
+| `github.user_apps` | Optional. A [GitHub App for each person](github-app.md#an-app-for-each-person), by the GitHub login they sign in with, each with `id` and `private_key_file`. Their jobs use their app alone |
 | `github_issues.label` | Optional trigger label on open GitHub issues that queues a job. Defaults to `machinist`. See [GitHub Issues](github-issues.md) |
 | `github_issues.allowed_users` | Required non-empty list of GitHub logins when `github_issues` is configured. Machinist inspects each issue's timeline (`labeled` events) and only starts jobs for issues labeled by an allowed user (failing closed when the actor is unknown). Comments by allowed users after job start trigger follow-up runs |
 | `github_issues.repositories` | Optional subset of `github.repositories` to poll for labeled issues. Defaults to all repositories in `github.repositories` |

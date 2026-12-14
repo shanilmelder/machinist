@@ -104,6 +104,10 @@ func (c *Client) environment(ctx context.Context, repository string) ([]string, 
 	if err != nil {
 		return nil, &Error{Kind: ErrorAuth, Operation: "get a token for " + repository, Detail: sanitize([]byte(err.Error())), Err: err}
 	}
+	if token == "" {
+		// No token for this call: use the process's own GH_TOKEN.
+		return nil, nil
+	}
 	environment := []string{}
 	for _, entry := range os.Environ() {
 		if !strings.HasPrefix(entry, "GH_TOKEN=") && !strings.HasPrefix(entry, "GITHUB_TOKEN=") {

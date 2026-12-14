@@ -173,6 +173,10 @@ type GitHub struct {
 	// App, when set, gives each run a short-lived token for its repository
 	// alone, in place of a token on the runner.
 	App *GitHubApp `yaml:"app"`
+	// UserApps are GitHub Apps people bring for their own jobs, by the GitHub
+	// login they sign in to Machinist with. A job whose owner is listed gets
+	// its tokens from, and commits and comments as, that person's app alone.
+	UserApps map[string]*GitHubApp `yaml:"user_apps"`
 	// AutoMerge lets the publish step merge a pull request once its checks
 	// pass and its review is clean. It is on unless set to false.
 	AutoMerge *bool `yaml:"auto_merge"`
@@ -845,18 +849,56 @@ func applyGitHubDefaults(github GitHub, base string) error {
 			return fmt.Errorf("github.steward_retries must be between 0 and %d", MaxStewardRetries)
 		}
 	}
-	return applyAppDefaults(github.App, base)
+	if err := applyAppDefaults(github.App, "github.app", base); err != nil {
+		return err
+	}
+	seen := map[string]string{}
+	for login, app := range github.UserApps {
+		field := "github.user_apps." + login
+		if !githubLogin.MatchString(login) {
+			return fmt.Errorf("%s: %q is not a GitHub login", field, login)
+		}
+		if other, ok := seen[strings.ToLower(login)]; ok {
+			return fmt.Errorf("github.user_apps lists %s and %s, which are the same GitHub login", other, login)
+		}
+		seen[strings.ToLower(login)] = login
+		if app == nil {
+			return fmt.Errorf("%s needs id and private_key_file", field)
+		}
+		if err := applyAppDefaults(app, field, base); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func applyAppDefaults(app *GitHubApp, base string) error {
+// githubLogin is a GitHub user name: letters, digits and single dashes, up to
+// 39 characters, not starting or ending with a dash.
+var githubLogin = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$`)
+
+// UserApp returns the GitHub App the person with login brought, or nil.
+// GitHub logins are not case-sensitive.
+func (g GitHub) UserApp(login string) *GitHubApp {
+	if login == "" {
+		return nil
+	}
+	for listed, app := range g.UserApps {
+		if strings.EqualFold(listed, login) {
+			return app
+		}
+	}
+	return nil
+}
+
+func applyAppDefaults(app *GitHubApp, field, base string) error {
 	if app == nil {
 		return nil
 	}
 	if app.ID <= 0 {
-		return errors.New("github.app.id is required: the App ID from the app's settings page")
+		return fmt.Errorf("%s.id is required: the App ID from the app's settings page", field)
 	}
 	if app.PrivateKeyFile == "" {
-		return errors.New("github.app.private_key_file is required: the path to the app's private key")
+		return fmt.Errorf("%s.private_key_file is required: the path to the app's private key", field)
 	}
 	path, err := resolveConfigPath(app.PrivateKeyFile, base)
 	if err != nil {

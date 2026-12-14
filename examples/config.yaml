@@ -30,6 +30,12 @@ github:
   # app:
   #   id: 123456
   #   private_key_file: .machinist/github-app.pem
+  # A GitHub App of a person's own, by the GitHub login they sign in with. Their
+  # jobs use it alone. See docs/github-app.md#an-app-for-each-person.
+  # user_apps:
+  #   alice:
+  #     id: 234567
+  #     private_key_file: .machinist/alice-app.pem
 
 # Start jobs from GitHub Issues by applying a label. Off until allowed_users is
 # set. Uses github.app installation tokens when configured, or GH_TOKEN. See

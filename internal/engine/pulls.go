@@ -138,6 +138,7 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 }
 
 func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
+	ctx = ghclient.ForOwner(ctx, listed.OwnerUserID)
 	pr, err := e.FindPR(ctx, listed.Repo, listed.Branch())
 	if err != nil {
 		return fmt.Errorf("job %s (%s): %w", listed.ID, listed.Repo, err)
@@ -212,6 +213,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if e.PullRequests == nil || ticket.State != tickets.StatePRReady {
 		return nil
 	}
+	ctx = ghclient.ForOwner(ctx, ticket.OwnerUserID)
 	var watch ship.Watch
 	if err := json.Unmarshal([]byte(ticket.Shipping), &watch); err != nil {
 		// What an older Machinist kept cannot be read, so leave the pull

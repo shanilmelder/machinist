@@ -2775,12 +2775,14 @@ type Outbound struct {
 	Repo    string
 	Number  int
 	Body    string
+	// OwnerUserID is the person the message's job belongs to; empty for none.
+	OwnerUserID string
 }
 
 // UnpostedMessages lists messages to post on GitHub, oldest first. Only jobs
 // that came from an issue post comments to GitHub.
 func (s *Store) UnpostedMessages(ctx context.Context) ([]Outbound, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT e.id,t.repo,t.issue_number,e.body FROM ticket_entries e JOIN tickets t ON t.id=e.ticket_id WHERE e.kind=? AND e.posted_at IS NULL AND t.issue_number IS NOT NULL ORDER BY e.id`, EntryMessage)
+	rows, err := s.q().QueryContext(ctx, `SELECT e.id,t.repo,t.issue_number,e.body,t.owner_user_id FROM ticket_entries e JOIN tickets t ON t.id=e.ticket_id WHERE e.kind=? AND e.posted_at IS NULL AND t.issue_number IS NOT NULL ORDER BY e.id`, EntryMessage)
 	if err != nil {
 		return nil, err
 	}
@@ -2788,7 +2790,7 @@ func (s *Store) UnpostedMessages(ctx context.Context) ([]Outbound, error) {
 	messages := []Outbound{}
 	for rows.Next() {
 		var message Outbound
-		if err := rows.Scan(&message.EntryID, &message.Repo, &message.Number, &message.Body); err != nil {
+		if err := rows.Scan(&message.EntryID, &message.Repo, &message.Number, &message.Body, &message.OwnerUserID); err != nil {
 			return nil, err
 		}
 		messages = append(messages, message)

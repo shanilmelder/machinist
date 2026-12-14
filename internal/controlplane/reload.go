@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/config"
-	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/runner"
@@ -77,6 +76,9 @@ func (s *Server) Reload(ctx context.Context) (ReloadResult, error) {
 		return ReloadResult{}, err
 	}
 	changed := diffReload(prev.config, prev.appKeyHash, prev.factory, effectiveConfig, next.appKeyHash, prev.factory)
+	if userAppDiff := diffUserApps(prev.userApps, next.userApps); userAppDiff != "" {
+		changed = append(changed, userAppDiff)
+	}
 	s.commit(next)
 	return ReloadResult{Changed: changed, RestartNeeded: restartNeeded}, nil
 }
@@ -120,6 +122,7 @@ type candidate struct {
 	factory             *factory.Factory
 	app                 *githubapp.App
 	appKeyHash          [32]byte
+	userApps            []*userApp
 	linear              *sources.Poller
 	githubIssues        *sources.Poller
 	linearChanged       bool
@@ -135,6 +138,10 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 		return candidate{}, invalidReload(err)
 	}
 	nextApp, nextAppKeyHash, err := loadAppWithHash(nextConfig, nextFactory)
+	if err != nil {
+		return candidate{}, invalidReload(err)
+	}
+	nextUserApps, err := loadUserApps(nextConfig)
 	if err != nil {
 		return candidate{}, invalidReload(err)
 	}
@@ -165,6 +172,7 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 		factory:             nextFactory,
 		app:                 nextApp,
 		appKeyHash:          nextAppKeyHash,
+		userApps:            nextUserApps,
 		linear:              nextLinear,
 		githubIssues:        nextGitHubIssues,
 		linearChanged:       linearPollerChanged(prev.config, prev.linear != nil, nextConfig, nextLinear != nil),
@@ -176,19 +184,7 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 // commit swaps in a prepared configuration and factory. Callers hold
 // reloadMu.
 func (s *Server) commit(next candidate) {
-	var tokens engine.TokenMinter
-	var identity engine.IdentityFinder
-	if next.app != nil {
-		app := next.app
-		s.client.WithToken(app.CachedToken)
-		tokens = app.Token
-		identity = func(ctx context.Context) (string, string, error) {
-			found, err := app.Identity(ctx)
-			return found.Name, found.Email, err
-		}
-	} else {
-		s.client.WithToken(nil)
-	}
+	tokens, identity := wireGitHubApps(s.client, newGitHubApps(next.app, next.userApps, s.store))
 
 	s.engine.Reload(
 		next.queued,
@@ -213,6 +209,7 @@ func (s *Server) commit(next candidate) {
 	s.factory = next.factory
 	s.presets = nextPresets
 	s.appKeyHash = next.appKeyHash
+	s.userApps = next.userApps
 	if next.app != nil {
 		s.app = next.app
 	} else {

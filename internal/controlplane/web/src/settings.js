@@ -146,7 +146,10 @@ export function githubWarnings(settings) {
 
 // githubLine says how runs reach GitHub, and how many repositories need a look.
 export function githubLine(settings) {
-  const how = settings.app ? "Runs use short-lived tokens from the GitHub App." : "Runs use each runner's own GH_TOKEN.";
+  const personal = settings.user_apps?.length > 0;
+  const how = settings.app
+    ? personal ? "Runs use short-lived tokens from their owner's GitHub App, else the shared one." : "Runs use short-lived tokens from the GitHub App."
+    : personal ? "Runs use short-lived tokens from their owner's GitHub App, else the runner's own GH_TOKEN." : "Runs use each runner's own GH_TOKEN.";
   const count = githubWarnings(settings);
   if (!count) return how;
   return `${how} ${count} ${count === 1 ? "repository needs" : "repositories need"} a look.`;
