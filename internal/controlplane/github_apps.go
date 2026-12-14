@@ -121,7 +121,7 @@ func (a *githubApps) token(ctx context.Context, owner, repository string) (strin
 }
 
 // identity is the bot account a job's runs commit as, as engine.IdentityFinder.
-func (a *githubApps) identity(ctx context.Context, owner string) (string, string, error) {
+func (a *githubApps) identity(ctx context.Context, owner, _ string) (string, string, error) {
 	app, login, err := a.forOwner(ctx, owner)
 	if err != nil {
 		return "", "", err

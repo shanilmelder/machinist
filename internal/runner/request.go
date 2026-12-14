@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -164,8 +165,11 @@ type RunRequest struct {
 	TimeoutMillis int64             `json:"timeout_millis"`
 	GitName       string            `json:"git_name"`
 	GitEmail      string            `json:"git_email"`
-	// GitHubToken is a short-lived token for Repository alone, when the
-	// control plane has a GitHub App. Without it, the runner uses GH_TOKEN.
+	// GitHubToken is a short-lived token for Repository alone: from a GitHub
+	// App, or for Azure DevOps a personal access token or Entra ID access
+	// token. Without it, a GitHub run uses the runner's GH_TOKEN. The JSON
+	// name stays github_token so runners and control planes of different
+	// versions still understand each other.
 	GitHubToken string `json:"github_token,omitempty"`
 	// RefreshToken, when set, asks the control plane for a new GitHubToken.
 	// A local runner sets it, and each step starts with a fresh token, so no
@@ -217,11 +221,18 @@ func ValidRunID(value string) bool {
 // GH_TOKEN to fall back on.
 var ErrNoGitHubToken = errors.New("no GitHub token: give the control plane a GitHub App (github.app), or set GH_TOKEN on the runner")
 
+// ErrNoAzureDevOpsToken means a run on Azure DevOps came without a token.
+// The control plane gives every such run one; runners have no fallback.
+var ErrNoAzureDevOpsToken = errors.New("no Azure DevOps token: configure azure_devops on the control plane")
+
 // RunToken is the token a run's steps use: the run's own, or else fallback,
-// the runner's GH_TOKEN.
+// the runner's GH_TOKEN, which only serves GitHub repositories.
 func RunToken(request RunRequest, fallback string) (string, error) {
 	if request.GitHubToken != "" {
 		return request.GitHubToken, nil
+	}
+	if forge.ProviderOf(request.Repository) != forge.GitHub {
+		return "", ErrNoAzureDevOpsToken
 	}
 	if fallback != "" {
 		return fallback, nil

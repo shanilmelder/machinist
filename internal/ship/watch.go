@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -22,42 +23,30 @@ const StartGrace = 150 * time.Second
 // the pull request is left for a person.
 const maxBranchUpdates = 3
 
-// PullRequest is a pull request as GitHub reports it.
-type PullRequest struct {
-	Number           int    `json:"number"`
-	URL              string `json:"url"`
-	State            string `json:"state"`
-	MergeStateStatus string `json:"mergeStateStatus"`
-	HeadRefOid       string `json:"headRefOid"`
-}
+// PullRequest is a pull request as its code host reports it.
+type PullRequest = forge.PullRequest
 
-// Check is one check on a pull request's head commit. Bucket is gh's: pass,
-// fail, pending, skipping or cancel.
-type Check struct {
-	Name   string `json:"name"`
-	Bucket string `json:"bucket"`
-	Link   string `json:"link"`
-}
+// Check is one check on a pull request's head commit. Bucket is pass, fail,
+// pending, skipping or cancel.
+type Check = forge.Check
 
-// GitHub is what watching one pull request needs. A non-transient error from
-// Merge or UpdateBranch is GitHub's refusal, which the person is told; a
-// TransientError (or context deadline/cancellation) is returned so the watcher
-// keeps waiting and retries on a later look.
-type GitHub interface {
+// PullRequestHost is what watching one pull request needs of the code host
+// that holds it. A non-transient error from Merge or UpdateBranch is the
+// host's refusal, which the person is told; a TransientError (or context
+// deadline/cancellation) is returned so the watcher keeps waiting and retries
+// on a later look.
+type PullRequestHost interface {
 	PullRequest(ctx context.Context) (PullRequest, error)
 	Checks(ctx context.Context) ([]Check, error)
 	// Merge merges the pull request only if its head is still head and returns
-	// the merge commit SHA landed on the base branch when GitHub reports it.
+	// the merge commit SHA landed on the base branch when the host reports it.
 	Merge(ctx context.Context, head string) (string, error)
 	UpdateBranch(ctx context.Context) error
 }
 
-// TransientError marks a temporary GitHub failure from Merge or UpdateBranch
-// so LookOnce returns it instead of permanently leaving the pull request open.
-type TransientError struct{ Err error }
-
-func (e *TransientError) Error() string { return e.Err.Error() }
-func (e *TransientError) Unwrap() error { return e.Err }
+// TransientError marks a temporary failure from Merge or UpdateBranch so
+// LookOnce returns it instead of permanently leaving the pull request open.
+type TransientError = forge.TransientError
 
 func isTransient(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
@@ -175,7 +164,7 @@ type Look struct {
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
-func LookOnce(ctx context.Context, github GitHub, watch Watch, now time.Time) (Look, error) {
+func LookOnce(ctx context.Context, github PullRequestHost, watch Watch, now time.Time) (Look, error) {
 	pr, err := github.PullRequest(ctx)
 	if err != nil {
 		return Look{}, err

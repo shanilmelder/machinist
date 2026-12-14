@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/flow"
-	"github.com/owainlewis/machinist/internal/githubauth"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
@@ -182,11 +181,11 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 		environment = append(environment, "MACHINIST_INPUT_"+strings.ToUpper(name)+"="+value)
 	}
 	if request.Repository != "" {
-		github, err := githubauth.GitHubEnvironment(options.GitHubToken, request.Repository)
+		host, err := hostEnvironment(options.GitHubToken, request.Repository)
 		if err != nil {
 			return nil, err
 		}
-		environment = append(environment, github...)
+		environment = append(environment, host...)
 	}
 	return environment, nil
 }

@@ -1,0 +1,180 @@
+package config
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/owainlewis/machinist/internal/azdo"
+)
+
+func env(values map[string]string) func(string) string {
+	return func(name string) string { return values[name] }
+}
+
+func TestAzureDevOpsIsOffUntilItNamesAnOrganization(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{}, env(nil))
+	if err != nil || azure.Enabled() {
+		t.Fatalf("azure = %+v, err = %v", azure, err)
+	}
+	if _, err := applyAzureDevOpsDefaults(AzureDevOps{Repositories: []string{"P/r"}}, env(nil)); err == nil || !strings.Contains(err.Error(), "organization") {
+		t.Fatalf("repositories with no organization: err = %v", err)
+	}
+	// Repositories may all be added on Settings → Repositories.
+	azure, err = applyAzureDevOpsDefaults(AzureDevOps{Organization: "contoso"}, env(map[string]string{"AZURE_DEVOPS_PAT": "pat"}))
+	if err != nil || !azure.Enabled() || len(azure.Repositories) != 0 {
+		t.Fatalf("azure = %+v, err = %v", azure, err)
+	}
+}
+
+func TestAzureDevOpsReadsEachPersonsOwnToken(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "contoso",
+		UserPATs:     map[string]string{"Alice": "ALICE_PAT", "bob": "BOB_PAT"},
+	}, env(map[string]string{"ALICE_PAT": "a", "BOB_PAT": "b"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if azure.UserTokens["Alice"] != "a" || azure.UserTokens["bob"] != "b" {
+		t.Fatalf("tokens = %v", azure.UserTokens)
+	}
+	// With people's own tokens, Machinist may have none of its own.
+	if azure.HasSharedSignIn() || azure.Credentials() != nil {
+		t.Fatalf("shared sign-in = %v", azure.Credentials())
+	}
+	for name, test := range map[string]struct {
+		azure AzureDevOps
+		want  string
+	}{
+		"token not set":       {AzureDevOps{Organization: "contoso", UserPATs: map[string]string{"alice": "MISSING"}}, "MISSING"},
+		"not a login":         {AzureDevOps{Organization: "contoso", UserPATs: map[string]string{"al ice": "ALICE_PAT"}}, "GitHub login"},
+		"same login twice":    {AzureDevOps{Organization: "contoso", UserPATs: map[string]string{"alice": "ALICE_PAT", "ALICE": "BOB_PAT"}}, "same GitHub login"},
+		"named shared unset":  {AzureDevOps{Organization: "contoso", PATEnv: "SHARED", UserPATs: map[string]string{"alice": "ALICE_PAT"}}, "SHARED"},
+		"boards need shared":  {AzureDevOps{Organization: "contoso", UserPATs: map[string]string{"alice": "ALICE_PAT"}, Boards: &AzureBoards{AllowedUsers: []string{"a@contoso.com"}, Projects: map[string]string{"P": "owner/repo"}}}, "boards"},
+		"variable not a name": {AzureDevOps{Organization: "contoso", UserPATs: map[string]string{"alice": "not a name"}}, "environment variable"},
+	} {
+		_, err := applyAzureDevOpsDefaults(test.azure, env(map[string]string{"ALICE_PAT": "a", "BOB_PAT": "b"}))
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, test.want)
+		}
+	}
+}
+
+func TestAzureBoardsMapsWorkToRepositories(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "contoso",
+		Boards: &AzureBoards{
+			AllowedUsers: []string{" alice@contoso.com "},
+			Projects:     map[string]string{"Platform": "https://dev.azure.com/contoso/Platform/_git/api"},
+			AreaPaths:    map[string]string{`Web\Front end\`: "owner/web"},
+		},
+	}, env(map[string]string{"AZURE_DEVOPS_PAT": "pat"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	boards := azure.Boards
+	if boards.Tag != "machinist" || boards.PollSeconds != 60 || boards.MaxJobsPerHour != 10 || boards.AllowedUsers[0] != "alice@contoso.com" {
+		t.Fatalf("boards = %+v", boards)
+	}
+	if boards.Projects["Platform"] != "dev.azure.com/contoso/Platform/api" || boards.AreaPaths[`Web\Front end`] != "owner/web" {
+		t.Fatalf("routes = %v, %v", boards.Projects, boards.AreaPaths)
+	}
+	if got := strings.Join(boards.WatchedProjects(), ","); got != "Platform,Web" {
+		t.Fatalf("watched projects = %s", got)
+	}
+	base := func() *AzureBoards {
+		return &AzureBoards{AllowedUsers: []string{"a@contoso.com"}, Projects: map[string]string{"P": "owner/repo"}}
+	}
+	for name, change := range map[string]func(*AzureBoards){
+		"no one allowed":      func(b *AzureBoards) { b.AllowedUsers = nil },
+		"nothing mapped":      func(b *AzureBoards) { b.Projects = nil },
+		"other organization":  func(b *AzureBoards) { b.Projects = map[string]string{"P": "dev.azure.com/fabrikam/P/r"} },
+		"not a repository":    func(b *AzureBoards) { b.Projects = map[string]string{"P": "nope"} },
+		"same tags":           func(b *AzureBoards) { b.InProgressTag = "Machinist" },
+		"tag with semicolon":  func(b *AzureBoards) { b.Tag = "a;b" },
+		"polls too often":     func(b *AzureBoards) { b.PollSeconds = 5 },
+		"area path with sash": func(b *AzureBoards) { b.AreaPaths = map[string]string{"P/Team": "owner/repo"} },
+	} {
+		boards := base()
+		change(boards)
+		if _, err := applyAzureDevOpsDefaults(AzureDevOps{Organization: "contoso", Boards: boards}, env(map[string]string{"AZURE_DEVOPS_PAT": "pat"})); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestAzureDevOpsWritesEachRepositoryInFull(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "contoso",
+		Repositories: []string{"Platform/api", "dev.azure.com/Contoso/My Project/web", "https://dev.azure.com/contoso/Ops/_git/infra"},
+	}, env(map[string]string{"AZURE_DEVOPS_PAT": "pat"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"dev.azure.com/contoso/Platform/api", "dev.azure.com/contoso/My Project/web", "dev.azure.com/contoso/Ops/infra"}
+	if strings.Join(azure.Repositories, ",") != strings.Join(want, ",") {
+		t.Fatalf("repositories = %q, want %q", azure.Repositories, want)
+	}
+	if azure.PAT != "pat" || azure.PATEnv != DefaultAzureDevOpsPATEnv || azure.EffectiveMergeStrategy() != azdo.MergeSquash {
+		t.Fatalf("azure = %+v", azure)
+	}
+	if _, ok := azure.Credentials().(azdo.PAT); !ok {
+		t.Fatalf("credentials = %T, want a PAT", azure.Credentials())
+	}
+}
+
+func TestAzureDevOpsSignsInAsAServicePrincipal(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "contoso",
+		Repositories: []string{"Platform/api"},
+		ServicePrincipal: &AzureServicePrincipal{
+			TenantID:        "11111111-2222-3333-4444-555555555555",
+			ClientID:        "66666666-7777-8888-9999-000000000000",
+			ClientSecretEnv: "MACHINIST_AZURE_SECRET",
+		},
+	}, env(map[string]string{"MACHINIST_AZURE_SECRET": "secret"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, ok := azure.Credentials().(*azdo.ServicePrincipal)
+	if !ok || principal.ClientSecret != "secret" || principal.TenantID != "11111111-2222-3333-4444-555555555555" {
+		t.Fatalf("credentials = %#v", azure.Credentials())
+	}
+}
+
+func TestAzureDevOpsRefusesWhatItCannotUse(t *testing.T) {
+	principal := func() *AzureServicePrincipal {
+		return &AzureServicePrincipal{TenantID: "11111111-2222-3333-4444-555555555555", ClientID: "66666666-7777-8888-9999-000000000000", ClientSecretEnv: "SECRET"}
+	}
+	withSecrets := env(map[string]string{"AZURE_DEVOPS_PAT": "pat", "SECRET": "s", "OTHER": "o"})
+	for name, test := range map[string]struct {
+		azure AzureDevOps
+		env   func(string) string
+		want  string
+	}{
+		"bad repository":        {AzureDevOps{Organization: "contoso", Repositories: []string{"just-a-name"}}, withSecrets, "project/repository"},
+		"other organization":    {AzureDevOps{Organization: "contoso", Repositories: []string{"dev.azure.com/fabrikam/P/r"}}, withSecrets, "fabrikam"},
+		"GitHub repository":     {AzureDevOps{Organization: "contoso", Repositories: []string{"https://github.com/o/r"}}, withSecrets, "repository"},
+		"listed twice":          {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r", "p/R"}}, withSecrets, "twice"},
+		"unknown merge":         {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, MergeStrategy: "octopus"}, withSecrets, "merge_strategy"},
+		"no PAT":                {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}}, env(nil), "AZURE_DEVOPS_PAT"},
+		"both sign-ins":         {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, PATEnv: "OTHER", ServicePrincipal: principal()}, withSecrets, "not both"},
+		"no client secret":      {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, ServicePrincipal: principal()}, env(nil), "SECRET"},
+		"commit name alone":     {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, CommitName: "Machinist"}, withSecrets, "together"},
+		"commit email not mail": {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, CommitName: "M", CommitEmail: "nope"}, withSecrets, "commit_email"},
+		"tenant not a GUID": {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, ServicePrincipal: &AzureServicePrincipal{
+			TenantID: "contoso.onmicrosoft.com", ClientID: "66666666-7777-8888-9999-000000000000", ClientSecretEnv: "SECRET",
+		}}, withSecrets, "tenant_id"},
+	} {
+		_, err := applyAzureDevOpsDefaults(test.azure, test.env)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, test.want)
+		}
+	}
+}
+
+func TestConfigRepositoriesListsGitHubThenAzureDevOps(t *testing.T) {
+	cfg := Config{GitHub: GitHub{Repositories: []string{"owner/repo"}}, AzureDevOps: AzureDevOps{Repositories: []string{"dev.azure.com/contoso/P/r"}}}
+	if got := strings.Join(cfg.Repositories(), ","); got != "owner/repo,dev.azure.com/contoso/P/r" {
+		t.Fatalf("repositories = %s", got)
+	}
+}

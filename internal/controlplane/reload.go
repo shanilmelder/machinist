@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -109,6 +110,7 @@ func (s *Server) readReloadConfig() (config.Config, []string, error) {
 	effectiveConfig.Server.TLSKey = prev.config.Server.TLSKey
 	effectiveConfig.Auth = prev.config.Auth
 	effectiveConfig.Notify = prev.config.Notify
+	effectiveConfig.AzureDevOps = prev.config.AzureDevOps
 	// The factory and its default pipeline come from the database.
 	effectiveConfig.Server.Factory = prev.config.Server.Factory
 	effectiveConfig.Server.DefaultPipeline = prev.config.Server.EffectiveDefaultPipeline()
@@ -134,7 +136,7 @@ type candidate struct {
 // changing anything. Callers hold reloadMu.
 func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFactory *factory.Factory) (candidate, error) {
 	prev := s.state()
-	if err := nextFactory.Validate(nextConfig.Server.EffectiveDefaultPipeline(), nextConfig.GitHub.Repositories); err != nil {
+	if err := nextFactory.Validate(nextConfig.Server.EffectiveDefaultPipeline(), nextConfig.Repositories()); err != nil {
 		return candidate{}, invalidReload(err)
 	}
 	nextApp, nextAppKeyHash, err := loadAppWithHash(nextConfig, nextFactory)
@@ -145,7 +147,7 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 	if err != nil {
 		return candidate{}, invalidReload(err)
 	}
-	candidateIntake := &sources.Intake{Store: s.store, Repositories: nextConfig.GitHub.Repositories}
+	candidateIntake := &sources.Intake{Store: s.store, Repositories: nextConfig.Repositories()}
 	nextLinear, err := linearPoller(ctx, nextConfig, nextFactory, candidateIntake, s.store, s.log)
 	if err != nil {
 		return candidate{}, invalidReload(err)
@@ -185,6 +187,7 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 // reloadMu.
 func (s *Server) commit(next candidate) {
 	tokens, identity := wireGitHubApps(s.client, newGitHubApps(next.app, next.userApps, s.store))
+	tokens, identity = runTokens(tokens, s.azure), runIdentities(identity, s.azure)
 
 	s.engine.Reload(
 		next.queued,
@@ -198,7 +201,7 @@ func (s *Server) commit(next candidate) {
 	)
 	s.intake.Update(
 		next.config.Server.EffectiveDefaultPipeline(),
-		next.config.GitHub.Repositories,
+		next.config.Repositories(),
 		next.factory.Preset,
 	)
 	s.schedule.SetAutomations(next.factory.Automations)
@@ -269,6 +272,9 @@ func restartSettingsDiff(prev, next config.Config) []string {
 	}
 	if next.Notify.Webhook != prev.Notify.Webhook {
 		needed = append(needed, "notify.webhook")
+	}
+	if !reflect.DeepEqual(next.AzureDevOps, prev.AzureDevOps) {
+		needed = append(needed, "azure_devops")
 	}
 	return needed
 }

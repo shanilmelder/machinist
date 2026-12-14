@@ -42,6 +42,20 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- Azure DevOps: Machinist works on Azure Repos in dev.azure.com organizations, beside GitHub.
+  It signs in with a personal access token or an Entra ID service principal, opens pull
+  requests, waits for their build and status policies, and completes them as it merges on
+  GitHub. Configure `azure_devops` in `config.yaml`. Factories imported before this need the
+  new `scripts/checkout.sh`, `scripts/checkout-worktree.sh`, `scripts/publish.sh` and
+  `agents/publish-azure-devops.md`. See [Azure DevOps](docs/azure-devops.md)
+- Azure Boards starts jobs: a work item an allowed person tags `machinist` runs in the
+  repository its area path or project maps to, and moves along its process as the job goes.
+  Configure `azure_devops.boards`
+- `azure_devops.user_pats` gives each person's Azure DevOps jobs their own personal access
+  token, and nothing else
+- Settings → Repositories connects Azure DevOps repositories from their Azure Repos link, and
+  `machinist runner check` reaches them with `AZURE_DEVOPS_PAT`
+- `machinist open-pull-request` opens an Azure DevOps job's pull request from inside a step
 - A `plan-to-issues` recipe breaks a goal too large for one pull request into small tasks,
   waits for a person to approve the plan, then files each task as a GitHub issue with
   `machinist file-issues`, linked to the issues that block it, with a checklist on the issue

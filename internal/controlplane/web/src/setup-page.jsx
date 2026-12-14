@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { api, SignedOutError } from "./api.js";
 import { checkLink } from "./settings.js";
-import { repoName, setupLine } from "./setup.js";
+import { azureConnected, repoName, setupLine } from "./setup.js";
 
 const refreshMillis = 10_000;
 
@@ -258,6 +258,7 @@ export function RepositoriesPage({ setup: initialSetup = null, onSignedOut, onCh
   const count = setup?.repositories.length || 0;
   const loading = !setup && !loadError;
   const adding = busyAction === "add";
+  const azure = azureConnected(setup);
 
   return <>
     <SettingsHead
@@ -275,7 +276,7 @@ export function RepositoriesPage({ setup: initialSetup = null, onSignedOut, onCh
       <form className="repository-add" onSubmit={add}>
         <label className="field-label" htmlFor="repository-repo">Repository</label>
         <div className="repository-add-row">
-          <input id="repository-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder="owner/name or a GitHub link" autoComplete="off" disabled={busy} />
+          <input id="repository-repo" className="field-control" value={repo} onChange={event => setRepo(event.target.value)} placeholder={azure ? "owner/name, or a GitHub or Azure Repos link" : "owner/name or a GitHub link"} autoComplete="off" disabled={busy} />
           <Button type="submit" disabled={!name || busy} aria-busy={adding || undefined}>
             {adding
               ? <LoaderCircle className="size-4 state-working" aria-hidden="true" />
@@ -283,7 +284,9 @@ export function RepositoriesPage({ setup: initialSetup = null, onSignedOut, onCh
             {adding ? "Connecting" : "Connect"}
           </Button>
         </div>
-        {repo && !name && <p className="field-hint">Type it as owner/name, such as octocat/hello-world.</p>}
+        {repo && !name && <p className="field-hint">{azure
+          ? "Type a GitHub repository as owner/name, such as octocat/hello-world, or paste an Azure Repos link, such as https://dev.azure.com/contoso/Platform/_git/api."
+          : "Type it as owner/name, such as octocat/hello-world."}</p>}
       </form>
       {actionError && <ErrorBanner message={actionError} />}
       {count > 0

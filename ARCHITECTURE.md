@@ -257,7 +257,8 @@ internal/tickets       jobs (tickets), runs, automations, users, sessions, invit
 internal/engine        job state machine, run queue, leases, PR Steward, webhooks and posted messages
 internal/ship          merge-gate evaluation, check watcher, branch updates and merge handoff
 internal/sources       schedules, Linear poller and the single intake path
-internal/ghclient      gh CLI wrapper, with no shell
+internal/forge         what Machinist needs of a code host: repository names, pull requests, checks, reviews, comments, and a router by host
+internal/ghclient      gh CLI wrapper, with no shell, and GitHub as a forge
 internal/githubapp     short-lived, one-repository tokens and bot identity from a GitHub App
 internal/githubauth    process-scoped GitHub credential environment for runners
 internal/factory       pipeline and agent specs, building and checking them, and reading a factory folder for the first import

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Push the branch, then have agents/publish.md open the pull request. A push
+# Push the branch, then have agents/publish.md open the pull request, or
+# agents/publish-azure-devops.md on Azure DevOps, which has no gh. A push
 # GitHub rejects fails the step with GitHub's answer, so the job fails and the
 # merge step never runs. A branch with no commits beyond the base branch
 # needed no change, so nothing is pushed.
@@ -11,4 +12,8 @@ if [ "$ahead" = 0 ]; then
   exit 0
 fi
 machinist push
-machinist agent publish
+if [ "${MACHINIST_FORGE:-}" = azure-devops ]; then
+  machinist agent publish-azure-devops
+else
+  machinist agent publish
+fi

@@ -63,6 +63,27 @@ github:
 #   poll_interval: 60s
 #   max_jobs_per_hour: 20
 
+# Work on Azure Repos in a dev.azure.com organization too. Off until organization
+# is set. Signs in with a personal access token from AZURE_DEVOPS_PAT, or an
+# Entra ID service principal. See docs/azure-devops.md.
+# azure_devops:
+#   organization: <your organization>
+#   repositories: [<project>/<repository>]
+#   # pat_env: AZURE_DEVOPS_PAT
+#   # user_pats:                  # a token for each person, by GitHub login
+#   #   <login>: AZURE_DEVOPS_PAT_<NAME>
+#   # service_principal:
+#   #   tenant_id: <tenant ID>
+#   #   client_id: <client ID>
+#   #   client_secret_env: AZURE_DEVOPS_CLIENT_SECRET
+#   # merge_strategy: squash
+#   # commit_name: Machinist
+#   # commit_email: <email>
+#   # boards:                     # start jobs from work items tagged machinist
+#   #   allowed_users: [<your sign-in email>]
+#   #   projects:
+#   #     <project>: dev.azure.com/<organization>/<project>/<repository>
+
 # Post one JSON message to a webhook (such as a Slack incoming webhook) when a
 # job opens a pull request that waits for a person, or fails.
 # notify:

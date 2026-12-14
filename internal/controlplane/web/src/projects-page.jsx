@@ -10,6 +10,7 @@ import { JobsPage } from "./jobs-page.jsx";
 import { NewJobDialog } from "./new-job-dialog.jsx";
 import { activeJobsLabel, freeRepositories, maxProjectNameLength, projectBody, projectHref, projectProblem, projectsHref, suggestedName } from "./projects.js";
 import { useProjects } from "./projects-data.js";
+import { repoURL } from "./repos.js";
 import { settingsHref } from "./routes.js";
 
 // ProjectDialog makes a project, or renames one and changes its description.
@@ -323,7 +324,7 @@ export function ProjectPage({ projectID, runners = [], role = "admin", onSignedO
         <div className="page-head-main">
           <h1>{project.name}</h1>
           <p className="page-sub project-meta">
-            <span className="project-meta-repo"><FolderGit2 className="size-3.5" aria-hidden="true" /><a href={`https://github.com/${project.repo}`} target="_blank" rel="noreferrer">{project.repo}</a></span>
+            <span className="project-meta-repo"><FolderGit2 className="size-3.5" aria-hidden="true" /><a href={repoURL(project.repo)} target="_blank" rel="noreferrer">{project.repo}</a></span>
             {project.created_by && project.created_by !== "upgrade" && <span>Made by {project.created_by} {relativeTime(project.created_at)}</span>}
             {project.created_by === "upgrade" && <span>Made for jobs from before projects</span>}
           </p>

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/owainlewis/machinist/internal/ghclient"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -16,10 +16,10 @@ import (
 
 var errShippingStopped = errors.New("job is no longer shipping")
 
-// guardedPull wraps ship.GitHub so Merge and UpdateBranch re-verify that the
+// guardedPull wraps ship.PullRequestHost so Merge and UpdateBranch re-verify that the
 // job is still waiting to ship on the same generation before mutating GitHub.
 type guardedPull struct {
-	inner   ship.GitHub
+	inner   ship.PullRequestHost
 	store   *tickets.Store
 	ticket  tickets.Ticket
 	stopped bool
@@ -129,7 +129,7 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 	for _, listed := range open {
 		if err := e.checkPR(ctx, listed); err != nil {
 			failures = append(failures, err)
-			if ghclient.IsRateLimit(err) || ctx.Err() != nil {
+			if hostClass(err).RateLimit || ctx.Err() != nil {
 				break
 			}
 		}
@@ -138,7 +138,7 @@ func (e *Engine) CheckPRs(ctx context.Context) error {
 }
 
 func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
-	ctx = ghclient.ForOwner(ctx, listed.OwnerUserID)
+	ctx = forge.ForOwner(ctx, listed.OwnerUserID)
 	pr, err := e.FindPR(ctx, listed.Repo, listed.Branch())
 	if err != nil {
 		return fmt.Errorf("job %s (%s): %w", listed.ID, listed.Repo, err)
@@ -213,7 +213,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if e.PullRequests == nil || ticket.State != tickets.StatePRReady {
 		return nil
 	}
-	ctx = ghclient.ForOwner(ctx, ticket.OwnerUserID)
+	ctx = forge.ForOwner(ctx, ticket.OwnerUserID)
 	var watch ship.Watch
 	if err := json.Unmarshal([]byte(ticket.Shipping), &watch); err != nil {
 		// What an older Machinist kept cannot be read, so leave the pull
@@ -305,7 +305,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		shipped.Shipping = string(body)
 	case ship.LeftOpen:
 		if autoMergeTurnedOff && shipped.Message == "" {
-			shipped.Message = fmt.Sprintf("Left open: auto-merge is off. https://github.com/%s/pull/%d", ticket.Repo, number)
+			shipped.Message = "Left open: auto-merge is off. " + forge.PullRequestURL(ticket.Repo, number)
 		}
 	case ship.Merged:
 		shipped.Merged = true
@@ -387,7 +387,7 @@ func stewardSummary(number, attempt, maxRetries int, baseBranch string, s *ship.
 func stewardPrompt(repo string, number, attempt, maxRetries int, baseBranch string, s *ship.Steward) string {
 	prURL := s.PRURL
 	if prURL == "" {
-		prURL = fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+		prURL = forge.PullRequestURL(repo, number)
 	}
 	baseRef := protocol.BaseRef(baseBranch)
 	mergeStep := fmt.Sprintf("1. Fetch the latest default branch (`git fetch origin`) and merge `%s` into this branch (prefer merging over rebasing published commits so the pipeline's non-force push stays fast-forward).\n", baseRef)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -663,9 +664,13 @@ func (p *Poller) unrouted(ctx context.Context, assignment Assignment, reason str
 	}
 	comment := "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
 		"Add the repository to Machinist's config, then hand the issue to Machinist again."
-	if name == "linear" {
+	switch name {
+	case "linear":
 		comment = "Machinist cannot start a job for this issue: its " + reason + " to a repository.\n\n" +
 			"Map the project in `linear.projects` or the team in `linear.teams` in Machinist's config, then hand the issue to Machinist again."
+	case AzureBoardsName:
+		comment = "Machinist cannot start a job for this work item: neither its project, " + assignment.Project + ", nor its area path, " + assignment.Team + ", maps to a repository.\n\n" +
+			"Map one in `azure_devops.boards.projects` or `azure_devops.boards.area_paths` in Machinist's config, then tag the work item again."
 	}
 	if err := p.Tracker.Comment(ctx, assignment.Issue, comment); err != nil {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s: comment failed: %v\n", name, assignment.Identifier, err)
@@ -759,7 +764,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 	}
 	if job.PRNumber > 0 {
-		link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+		link := forge.PullRequestURL(job.Repo, job.PRNumber)
 		if err := report(tickets.ReportPR, func() error { return p.Tracker.Comment(ctx, issue, "Machinist opened a pull request: "+link) }); err != nil {
 			return fmt.Errorf("comment the pull request: %w", err)
 		}
@@ -770,7 +775,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 			return fmt.Errorf("move to Done: %w", err)
 		}
 	case tickets.PRClosed:
-		link := fmt.Sprintf("https://github.com/%s/pull/%d", job.Repo, job.PRNumber)
+		link := forge.PullRequestURL(job.Repo, job.PRNumber)
 		if err := report(tickets.ReportClosed, func() error {
 			return p.Tracker.Comment(ctx, issue, "Machinist's pull request was closed without merging: "+link)
 		}); err != nil {

@@ -105,7 +105,7 @@ func TestAJobNoAppServesUsesTheRunnersToken(t *testing.T) {
 	if _, err := apps.token(t.Context(), "user-bob", "org/repo"); !errors.Is(err, engine.ErrNoGitHubApp) {
 		t.Fatalf("err = %v", err)
 	}
-	if _, _, err := apps.identity(t.Context(), "user-bob"); !errors.Is(err, engine.ErrNoGitHubApp) {
+	if _, _, err := apps.identity(t.Context(), "user-bob", "org/repo"); !errors.Is(err, engine.ErrNoGitHubApp) {
 		t.Fatalf("identity err = %v", err)
 	}
 	if token, err := apps.cachedToken(t.Context(), "org/repo"); token != "" || err != nil {

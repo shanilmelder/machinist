@@ -25,6 +25,15 @@ test("a pasted GitHub link becomes owner/name", () => {
   assert.equal(repoName("owner/repo.git"), "owner/repo");
   assert.equal(repoName("owner/my.repo"), "owner/my.repo");
   for (const bad of ["", "owner", "owner/", "a/b/c", "owner/re po"]) assert.equal(repoName(bad), "", bad);
+  assert.equal(repoName("https://dev.azure.com/contoso/My%20Project/_git/api"), "dev.azure.com/contoso/My Project/api");
+  assert.equal(repoName("https://contoso@dev.azure.com/contoso/Platform/_git/api.git"), "dev.azure.com/contoso/Platform/api");
+  assert.equal(repoName("dev.azure.com/contoso/Platform/api"), "dev.azure.com/contoso/Platform/api");
+  assert.equal(repoName("https://shanilmelder.visualstudio.com/Platform/_git/api"), "dev.azure.com/shanilmelder/Platform/api");
+  assert.equal(repoName("https://shanilmelder.visualstudio.com/DefaultCollection/My%20Project/_git/web"), "dev.azure.com/shanilmelder/My Project/web");
+  assert.equal(repoName("https://shanilmelder.visualstudio.com/_git/Platform"), "dev.azure.com/shanilmelder/Platform/Platform");
+  for (const bad of ["https://dev.azure.com/contoso", "https://dev.azure.com/contoso/Platform/_git", "dev.azure.com/-bad/P/r", "https://dev.azure.com/contoso/P/_apis/r"]) {
+    assert.equal(repoName(bad), "", bad);
+  }
 });
 
 test("a new install opens on setup, but a deep link stays where it points", () => {

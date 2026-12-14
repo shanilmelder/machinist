@@ -208,3 +208,52 @@ func TestCheckoutUsesAnotherJobsFirstCommitOnAnEmptyRepository(t *testing.T) {
 		t.Fatalf("commits beyond origin/HEAD = %s, want 0", got)
 	}
 }
+
+func TestCheckoutClonesAnAzureDevOpsRepositoryWithGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	root := t.TempDir()
+	bare := filepath.Join(root, "remote.git")
+	seed := filepath.Join(root, "seed")
+	work := filepath.Join(root, "work")
+	binDir := filepath.Join(root, "bin")
+	for _, dir := range []string{seed, work, binDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gitRun(t, root, "init", "--quiet", "--bare", "--initial-branch=trunk", bare)
+	gitRun(t, seed, "init", "--quiet", "--initial-branch=trunk")
+	gitRun(t, seed, "-c", "user.name=S", "-c", "user.email=s@example.com", "commit", "--quiet", "--allow-empty", "-m", "Seed")
+	gitRun(t, seed, "push", "--quiet", bare, "HEAD:refs/heads/trunk")
+	// Azure DevOps jobs have no gh: any use of it fails the test.
+	if err := os.WriteFile(filepath.Join(binDir, "gh"), []byte("#!/bin/sh\necho gh was called >&2\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	scriptPath, err := filepath.Abs(filepath.Join("factory", "scripts", "checkout.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", scriptPath)
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(),
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"MACHINIST_FORGE=azure-devops",
+		"MACHINIST_REPO=dev.azure.com/contoso/P/api",
+		"MACHINIST_REPO_URL="+bare,
+		"MACHINIST_BRANCH=feature/t_1",
+		"MACHINIST_CLONE_RETRY_DELAY=0",
+		"GIT_CONFIG_GLOBAL=/dev/null",
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("checkout.sh failed: %v\noutput:\n%s", err, output)
+	}
+	if got := gitRun(t, work, "branch", "--show-current"); got != "feature/t_1" {
+		t.Fatalf("branch = %q, want feature/t_1", got)
+	}
+	if got := gitRun(t, work, "log", "--format=%s", "HEAD"); got != "Seed" {
+		t.Fatalf("history = %q, want the repository's", got)
+	}
+}
