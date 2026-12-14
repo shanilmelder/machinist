@@ -24,7 +24,7 @@ type authenticatedHandler func(w http.ResponseWriter, r *http.Request, tokenName
 // Principal describes the authenticated caller attached to a request context.
 type Principal struct {
 	Kind        string // "user" or "token"
-	AuthMethod  string // "github" or "token"
+	AuthMethod  string // "github" for a person, however they signed in, or "token"
 	UserID      string
 	TokenID     string
 	SessionID   string
@@ -70,7 +70,7 @@ func sessionCookieName(cfg config.Config, r *http.Request) string {
 // publicAuthActive reports whether public-instance hardening rules (such as
 // rejecting legacy RoleAll tokens) are active.
 func publicAuthActive(cfg config.Config) bool {
-	return cfg.Auth.GitHub.Enabled || isPublicNonLoopback(cfg.Server.PublicURL)
+	return cfg.Auth.PeopleSignIn() || isPublicNonLoopback(cfg.Server.PublicURL)
 }
 
 // hasBearerHeader reports whether the request carries an Authorization: Bearer

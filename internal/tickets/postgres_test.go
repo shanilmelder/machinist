@@ -946,9 +946,9 @@ func TestPostgresMigrationV18KeepsMCPDiscoveries(t *testing.T) {
 }
 
 func TestPostgresMigrationV19KeepsPlannedIssues(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
+	last := postgresMigrations[len(postgresMigrations)-2]
 	if last.version != 19 {
-		t.Fatalf("latest postgres migration = v%d, want v19", last.version)
+		t.Fatalf("postgres migration before the latest = v%d, want v19", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -958,6 +958,26 @@ func TestPostgresMigrationV19KeepsPlannedIssues(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v19 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV20LinksAccounts(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 20 {
+		t.Fatalf("latest postgres migration = v%d, want v20", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CHECK (provider IN ('github', 'microsoft'))`,
+		`ADD COLUMN IF NOT EXISTS link_user_id`,
+		`ADD COLUMN IF NOT EXISTS nonce`,
+		`CREATE TABLE IF NOT EXISTS linked_accounts (`,
+		`UNIQUE (provider, subject)`,
+		`CREATE TABLE IF NOT EXISTS app_settings (`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v20 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

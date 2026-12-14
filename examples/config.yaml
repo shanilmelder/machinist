@@ -70,6 +70,8 @@ github:
 #   organization: <your organization>
 #   repositories: [<project>/<repository>]
 #   # pat_env: AZURE_DEVOPS_PAT
+#   # own_tokens_only: true       # no shared token: each job uses its owner's,
+#   #                             # linked on My Account (needs MACHINIST_SECRET_KEY)
 #   # user_pats:                  # a token for each person, by GitHub login
 #   #   <login>: AZURE_DEVOPS_PAT_<NAME>
 #   # service_principal:
@@ -83,6 +85,22 @@ github:
 #   #   allowed_users: [<your sign-in email>]
 #   #   projects:
 #   #     <project>: dev.azure.com/<organization>/<project>/<repository>
+
+# Let people sign in with Microsoft (work or personal accounts), beside GitHub.
+# Needs MICROSOFT_OAUTH_CLIENT_ID and MICROSOFT_OAUTH_CLIENT_SECRET. See
+# docs/sign-in.md.
+# auth:
+#   microsoft:
+#     enabled: true
+#     tenants: [<your company's tenant ID>]   # optional
+
+# Send invite links by email. The password goes in MACHINIST_SMTP_PASSWORD. Without
+# this, Settings → Team asks for a mail server the first time it is needed.
+# email:
+#   smtp_host: smtp.office365.com
+#   smtp_port: 587
+#   from: "Machinist <machinist@example.com>"
+#   username: machinist@example.com
 
 # Post one JSON message to a webhook (such as a Slack incoming webhook) when a
 # job opens a pull request that waits for a person, or fails.

@@ -6,6 +6,7 @@ import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
 import { createStatusLoader } from "@/status-loader";
+import { memberName } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { AutomationsPage } from "./automations-view.jsx";
 import { DashboardPage } from "./dashboard-page.jsx";
@@ -217,7 +218,7 @@ function App() {
   if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
   const active = route.view === "job" || route.view === "project" ? "projects" : route.view;
   const user = session.me?.user;
-  const handle = user ? `@${user.github_login}` : session.me?.token_name;
+  const handle = user ? (user.github_login ? `@${user.github_login}` : memberName(user)) : session.me?.token_name;
 
   return <div className="app-shell">
     <aside className="app-sidebar">

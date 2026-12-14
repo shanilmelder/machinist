@@ -490,6 +490,32 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state)`,
 		},
 	},
+	{
+		// Signing in with Microsoft, and accounts people link to theirs.
+		version: 20,
+		statements: []string{
+			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
+			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft'))`,
+			`ALTER TABLE oauth_transactions ADD COLUMN IF NOT EXISTS link_user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE oauth_transactions ADD COLUMN IF NOT EXISTS nonce TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS linked_accounts (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  provider TEXT NOT NULL CHECK (provider IN ('microsoft', 'azure_devops')),
+  subject TEXT NOT NULL CHECK (subject != ''),
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  secret TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, provider),
+  UNIQUE (provider, subject))`,
+			`CREATE INDEX IF NOT EXISTS idx_linked_accounts_email ON linked_accounts(provider, email)`,
+			`CREATE TABLE IF NOT EXISTS app_settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

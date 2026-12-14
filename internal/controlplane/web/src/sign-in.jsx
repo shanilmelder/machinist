@@ -3,13 +3,16 @@ import { LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
+import { signInMethods } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 
 const oauthErrorMessages = {
   disabled: "Your account has been disabled. Contact an administrator to regain access.",
-  not_invited: "Your GitHub account is not invited to this Machinist instance. Ask an admin for an invite link.",
-  oauth_denied: "GitHub sign-in was cancelled.",
-  oauth_failed: "GitHub sign-in could not be completed. Please try again.",
+  not_invited: "That account is not invited to this Machinist instance. Ask an admin for an invite link, then open it to sign in.",
+  oauth_denied: "Sign-in was cancelled.",
+  oauth_failed: "Sign-in could not be completed. Please try again.",
+  tenant: "Your Microsoft account's organization is not allowed to sign in to this Machinist instance.",
+  microsoft_refused: "Microsoft did not let you sign in. Your organization may need an admin to approve Machinist first.",
 };
 
 function parseHashError(hash) {
@@ -25,11 +28,28 @@ function parseInviteSecret(hash) {
   return hash.slice("#/invite#".length).trim();
 }
 
-function buildOAuthStartURL(startUrl, hash) {
-  const base = startUrl || "/auth/github/start";
+function buildOAuthStartURL(base, hash) {
   if (!hash || hash.startsWith("#/sign-in") || hash.startsWith("#/invite")) return base;
   const sep = base.includes("?") ? "&" : "?";
   return `${base}${sep}return_to=${encodeURIComponent("/" + hash)}`;
+}
+
+// ProviderMark is a provider's logo, drawn small beside its name.
+export function ProviderMark({ provider, className = "size-4" }) {
+  if (provider === "microsoft") {
+    return <svg className={className} viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="0" y="0" width="7.5" height="7.5" fill="#F25022" />
+      <rect x="8.5" y="0" width="7.5" height="7.5" fill="#7FBA00" />
+      <rect x="0" y="8.5" width="7.5" height="7.5" fill="#00A4EF" />
+      <rect x="8.5" y="8.5" width="7.5" height="7.5" fill="#FFB900" />
+    </svg>;
+  }
+  if (provider === "github") {
+    return <svg className={className} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+    </svg>;
+  }
+  return null;
 }
 
 export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn }) {
@@ -41,7 +61,6 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const [preparingInvite, setPreparingInvite] = useState(false);
   const [pending, setPending] = useState(false);
 
-  const githubEnabled = Array.isArray(authStatus.methods) && authStatus.methods.includes("github");
   const tokenEnabled = Boolean(authStatus.token_signin_enabled);
 
   // Re-sync the banner only when the boot error prop itself changes. Local
@@ -107,20 +126,25 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
     }
   }
 
-  const startHref = buildOAuthStartURL(invite?.start_url, window.location.hash);
+  const methods = signInMethods(authStatus, invite);
+  const accountsEnabled = methods.length > 0;
 
   return <main className="sign-in">
     <div className="sign-in-card">
       <Brand />
       {preparingInvite && <p className="sign-in-invite">Checking invite link…</p>}
       {invite && <p className="sign-in-invite" role="status">
-        You have been invited as <strong>{invite.role}</strong>. Continue with GitHub to accept.
+        You have been invited as <strong>{invite.role}</strong>. Sign in to accept{methods.length > 1 ? ", with whichever account you like" : ""}.
       </p>}
-      {githubEnabled && <a className="sign-in-oauth-btn" href={startHref}>Continue with GitHub</a>}
-      {githubEnabled && tokenEnabled && <div className="sign-in-divider"><span>or sign in with a token</span></div>}
+      {accountsEnabled && <div className="sign-in-accounts">
+        {methods.map(({ method, label, start }) => <a key={method} className={`sign-in-oauth-btn sign-in-oauth-${method}`} href={buildOAuthStartURL(start, window.location.hash)}>
+          <ProviderMark provider={method} />{label}
+        </a>)}
+      </div>}
+      {accountsEnabled && tokenEnabled && <div className="sign-in-divider"><span>or sign in with a token</span></div>}
       {tokenEnabled && <form onSubmit={submit}>
         <label className="field-label" htmlFor="token">Token</label>
-        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!githubEnabled} aria-describedby="token-hint" value={token} onChange={event => setToken(event.target.value)} disabled={pending} />
+        <input id="token" className="field-control" type="password" autoComplete="current-password" autoFocus={!accountsEnabled} aria-describedby="token-hint" value={token} onChange={event => setToken(event.target.value)} disabled={pending} />
         <p id="token-hint" className="field-hint sign-in-hint">Create a token with <code>machinist token create &lt;name&gt;</code>.</p>
         <Button type="submit" disabled={pending || !token.trim()} aria-busy={pending || undefined}>
           {pending && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}

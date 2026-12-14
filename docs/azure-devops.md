@@ -48,9 +48,14 @@ Machinist to its repositories.
 ### A token for each person
 
 People can bring their own personal access tokens, so their jobs' pull requests and comments
-appear as them, and reach only what they can reach. Each person makes a token as above, and
-it goes in the control plane's environment. List them by the GitHub login each person signs in
-to Machinist with:
+appear as them, and reach only what they can reach. The easiest way: each person adds their
+token on **My Account → Linked accounts** (see [Linked accounts](sign-in.md#linked-accounts)).
+Machinist checks it with Azure DevOps and keeps it encrypted, which needs
+`MACHINIST_SECRET_KEY` on the control plane.
+
+An admin can also put people's tokens in the control plane's environment instead, listed by
+the GitHub login each person signs in to Machinist with. A token linked on My Account wins over
+one here:
 
 ```yaml
 azure_devops:
@@ -63,8 +68,17 @@ azure_devops:
 A job Alice owns uses her token alone, for everything: its clone and push, its pull request,
 its checks and its merge. Where her token cannot reach the repository, the job fails; it
 never borrows Machinist's own sign-in. Jobs owned by anyone else, and jobs that belong to no
-one, such as automations and Azure Boards jobs, use Machinist's own sign-in. With
-`user_pats`, that may be left out: those jobs then fail, saying so, and Azure Boards needs it.
+one, such as automations, use Machinist's own sign-in.
+
+Machinist's own sign-in may be left out when people bring tokens: with `user_pats`, or with
+`own_tokens_only: true` for tokens linked on My Account. Jobs that no one with a token owns
+then fail, saying so. Azure Boards still needs Machinist's own sign-in.
+
+```yaml
+azure_devops:
+  organization: contoso
+  own_tokens_only: true   # no pat_env: every job signs in as its owner
+```
 
 The setup page tries each person's token and names the ones Azure DevOps refuses. A token
 expires on the date its owner chose: they make a new one, and it replaces the old one under the
@@ -185,8 +199,11 @@ edit work items in the projects it reads. Each repository must be connected.
 - **Stopping**: taking the tag off, or moving the work item to a Resolved, Completed or Removed
   state, cancels a running job.
 
-Jobs from Azure Boards belong to no one, since Azure DevOps sign-ins do not match Machinist's
-GitHub accounts: they use Machinist's own sign-in and the shared runners.
+A job from Azure Boards belongs to the member who tagged the work item, when that member has
+linked that Azure DevOps account, with its token, on **My Account** (see [Linked accounts](sign-in.md#linked-accounts)). It then uses their token
+and their runner, as their other jobs do. A work item tagged by someone with no linked
+account starts a job that belongs to no one, which uses Machinist's own sign-in and the
+shared runners.
 
 ## Agents and MCP
 

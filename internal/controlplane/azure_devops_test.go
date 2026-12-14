@@ -144,7 +144,11 @@ func fakeAzureDevOps(t *testing.T, people map[string]string, repositories ...str
 		}
 		switch {
 		case r.URL.Path == "/contoso/_apis/connectionData":
-			_ = json.NewEncoder(w).Encode(map[string]any{"authenticatedUser": map[string]string{"id": "1", "providerDisplayName": name}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"authenticatedUser": map[string]any{
+				"id":                  "id-" + name,
+				"providerDisplayName": name,
+				"properties":          map[string]any{"Account": map[string]string{"$type": "System.String", "$value": strings.ReplaceAll(name, " ", ".") + "@Contoso.com"}},
+			}})
 		case strings.Contains(r.URL.Path, "/_apis/git/repositories/"):
 			for _, repository := range repositories {
 				if r.URL.Path == repository {

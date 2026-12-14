@@ -295,26 +295,52 @@ func (c *Client) States(ctx context.Context, organization, project, workItemType
 	return reply.Value, err
 }
 
+// Identity is who a set of credentials signs in to Azure DevOps as.
+type Identity struct {
+	// ID is the identity's lasting ID in the organization.
+	ID string
+	// Name is their display name.
+	Name string
+	// Email is their sign-in name, as work item history names them.
+	Email string
+}
+
 // SignedIn reads who the credentials sign in as, which also proves they work.
 func (c *Client) SignedIn(ctx context.Context, organization string) (string, error) {
+	identity, err := c.Identity(ctx, organization)
+	if err != nil {
+		return "", err
+	}
+	if identity.Name != "" {
+		return identity.Name, nil
+	}
+	return identity.ID, nil
+}
+
+// Identity reads who the credentials sign in as.
+func (c *Client) Identity(ctx context.Context, organization string) (Identity, error) {
 	var reply struct {
 		AuthenticatedUser struct {
 			ProviderDisplayName string `json:"providerDisplayName"`
 			CustomDisplayName   string `json:"customDisplayName"`
 			ID                  string `json:"id"`
+			Properties          struct {
+				Account struct {
+					Value string `json:"$value"`
+				} `json:"Account"`
+			} `json:"properties"`
 		} `json:"authenticatedUser"`
 	}
 	if err := c.do(ctx, "sign in", http.MethodGet, orgPath(organization)+"/_apis/connectionData", nil, connectionVersion, nil, &reply); err != nil {
-		return "", err
+		return Identity{}, err
 	}
 	user := reply.AuthenticatedUser
-	switch {
-	case user.CustomDisplayName != "":
-		return user.CustomDisplayName, nil
-	case user.ProviderDisplayName != "":
-		return user.ProviderDisplayName, nil
-	case user.ID == "":
-		return "", fmt.Errorf("azure devops: sign in: %s did not accept the credentials", organization)
+	if user.ID == "" {
+		return Identity{}, fmt.Errorf("azure devops: sign in: %s did not accept the credentials", organization)
 	}
-	return user.ID, nil
+	name := user.CustomDisplayName
+	if name == "" {
+		name = user.ProviderDisplayName
+	}
+	return Identity{ID: user.ID, Name: name, Email: strings.ToLower(strings.TrimSpace(user.Properties.Account.Value))}, nil
 }

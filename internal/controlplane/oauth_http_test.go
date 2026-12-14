@@ -303,11 +303,12 @@ func TestGitHubOAuthBootstrapInvitesRenameAndSecurity(t *testing.T) {
 		t.Fatal("prepare invite did not set oauth cookie")
 	}
 
-	// Wrong user (unverified email only) trying to redeem alice's invite is rejected!
+	// Without the link, an invite is matched by verified email alone: a
+	// claim to alice's address, unverified, is rejected.
 	of.gh.setIdentity(202, "bob", "Bob", "https://avatars.githubusercontent.com/u/202", []map[string]any{
 		{"email": "alice@team.example", "primary": true, "verified": false},
 	})
-	resp, bobCookie := of.doOAuthLogin(t, "/", prepCookie)
+	resp, bobCookie := of.doOAuthLogin(t, "/", nil)
 	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/#/sign-in?error=not_invited" || bobCookie != nil {
 		t.Fatalf("unverified email redeem = %d loc=%q cookie=%+v", resp.StatusCode, resp.Header.Get("Location"), bobCookie)
 	}

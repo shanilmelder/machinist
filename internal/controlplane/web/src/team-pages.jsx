@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, LoaderCircle, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
+import { Check, Copy, LoaderCircle, Mail, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { copyText } from "@/lib/clipboard";
+import { memberHandle, memberName } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
+import { EmailSetupForm, LinkedAccountsPanel } from "./linked-accounts.jsx";
 import { dayLabel } from "./settings.js";
 import { useResource } from "./settings-pages.jsx";
 import { SettingsHead } from "./setup-page.jsx";
@@ -105,12 +107,12 @@ export function AccountPage({ me, onSignedOut }) {
   }
 
   const user = me?.user;
-  const label = user ? (user.name || user.github_login) : (me?.token_name || "Signed-in session");
+  const label = user ? memberName(user) : (me?.token_name || "Signed-in session");
 
   return <>
     <SettingsHead
       title="My Account"
-      sub="Your profile, role, and active browser sessions."
+      sub="Your profile, the accounts you sign in and work with, and your browser sessions."
       refreshing={Boolean(sessions && refreshing)}
     />
 
@@ -123,11 +125,13 @@ export function AccountPage({ me, onSignedOut }) {
             <strong>{label}</strong>
             <span className={roleBadgeClass(me?.role)}>{displayRole(me?.role)}</span>
           </div>
-          {user && <p className="ticket-meta">@{user.github_login}{user.email ? ` · ${user.email}` : ""}</p>}
+          {user && <p className="ticket-meta">{memberHandle(user)}</p>}
           {!user && <p className="ticket-meta">Signed in with workspace operator token <code>{me?.token_name}</code></p>}
         </div>
       </div>
     </section>
+
+    {user && <LinkedAccountsPanel onSignedOut={onSignedOut} />}
 
     <section className="panel" aria-labelledby="account-sessions-heading">
       <h2 id="account-sessions-heading" className="label">Active sessions</h2>
@@ -161,6 +165,17 @@ export function AccountPage({ me, onSignedOut }) {
       </ul>}
     </section>
   </>;
+}
+
+// inviteResult is what the invite banner shows for a new invite link.
+function inviteResult(reply) {
+  return {
+    url: reply.invite_url,
+    invite: reply.invite,
+    emailed: reply.emailed === true,
+    emailError: reply.email_error || "",
+    setupNeeded: reply.email_setup_needed === true,
+  };
 }
 
 export function TeamPage({ onSignedOut }) {
@@ -217,7 +232,7 @@ export function TeamPage({ onSignedOut }) {
         ? { role: inviteRole, github_login: val }
         : { role: inviteRole, email: val };
       const created = await api("/api/v1/team/invites", { method: "POST", body });
-      setInviteBanner({ url: created.invite_url, invite: created.invite });
+      setInviteBanner(inviteResult(created));
       setTargetValue("");
       await reload();
     } catch (failure) {
@@ -237,7 +252,7 @@ export function TeamPage({ onSignedOut }) {
     setCopyError("");
     try {
       const regen = await api(`/api/v1/team/invites/${encodeURIComponent(id)}/regenerate`, { method: "POST" });
-      setInviteBanner({ url: regen.invite_url, invite: regen.invite });
+      setInviteBanner(inviteResult(regen));
       await reload();
     } catch (failure) {
       if (failure instanceof SignedOutError) onSignedOut?.();
@@ -245,6 +260,18 @@ export function TeamPage({ onSignedOut }) {
     } finally {
       setBusyAction(null);
     }
+  }
+
+  // emailInvite sends a fresh link for the invite in the banner, once an
+  // admin has given Machinist a mail server.
+  async function emailInvite() {
+    const id = inviteBanner?.invite?.id;
+    if (!id) return;
+    window.clearTimeout(copyTimer.current);
+    setCopied(false);
+    const regen = await api(`/api/v1/team/invites/${encodeURIComponent(id)}/regenerate`, { method: "POST" });
+    setInviteBanner(inviteResult(regen));
+    await reload();
   }
 
   async function revokeInvite(id) {
@@ -318,7 +345,9 @@ export function TeamPage({ onSignedOut }) {
         </div>
       </form>
       {inviteBanner && <div className="team-invite-banner" role="status">
-        <p><strong>One-time invite link</strong> — share this directly with the teammate. It will not be shown again.</p>
+        {inviteBanner.emailed
+          ? <p className="team-invite-emailed"><Mail className="size-3.5" aria-hidden="true" /><span><strong>Invite emailed to {inviteBanner.invite?.email}.</strong> The link works once; you can also copy it here, but it will not be shown again.</span></p>
+          : <p><strong>One-time invite link</strong> — share this directly with the teammate. It will not be shown again.</p>}
         <div className="team-invite-url-row">
           <code className="team-invite-url">{inviteBanner.url}</code>
           <Button type="button" variant="outline" size="sm" onClick={copyInviteURL}>
@@ -327,6 +356,12 @@ export function TeamPage({ onSignedOut }) {
           </Button>
         </div>
         {copyError && <p className="form-error" role="alert">{copyError}</p>}
+        {inviteBanner.emailError && <p className="form-error" role="alert">{inviteBanner.emailError}</p>}
+        {inviteBanner.setupNeeded && <EmailSetupForm
+          onSaved={emailInvite}
+          onCancel={() => setInviteBanner(current => ({ ...current, setupNeeded: false }))}
+          onSignedOut={onSignedOut}
+        />}
       </div>}
     </section>
 
@@ -351,15 +386,15 @@ export function TeamPage({ onSignedOut }) {
                   <div className="team-member-cell">
                     {member.avatar_url && <img className="team-avatar" src={member.avatar_url} alt="" width="24" height="24" />}
                     <div>
-                      <strong>{member.name || member.github_login}</strong>
-                      <div className="ticket-meta">@{member.github_login}{member.email ? ` · ${member.email}` : ""}</div>
+                      <strong>{memberName(member)}</strong>
+                      <div className="ticket-meta">{memberHandle(member)}</div>
                     </div>
                   </div>
                 </td>
                 <td>
                   <div className="team-role-cell">
                     <Select
-                      aria-label={`Role for ${member.github_login || member.id}`}
+                      aria-label={`Role for ${member.github_login || member.email || member.id}`}
                       aria-busy={updatingRole || undefined}
                       className="role-select"
                       value={member.role}

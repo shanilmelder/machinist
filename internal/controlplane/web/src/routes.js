@@ -9,7 +9,9 @@ const settingsPageNames = new Set(settingsPages.map(([page]) => page));
 // runners and #/settings/<page> shows one page of settings. An admin edits a
 // pipeline at #/settings/pipelines/edit/<name>.
 export function routeFromHash(hash, role = "admin") {
-  const value = hash.replace(/^#\//, "");
+  // A query, as in #/settings/account?linked=github, tells the page what just
+  // happened; it does not change where the route goes.
+  const value = hash.replace(/^#\//, "").split("?")[0];
   if (value.startsWith("projects/") && value.slice(9)) {
     try {
       return { view: "project", jobID: "", projectID: decodeURIComponent(value.slice(9)) };
@@ -56,7 +58,9 @@ export function redirectFor(hash, role = "admin") {
   const route = routeFromHash(hash, role);
   if (route.view === "settings") {
     const canonical = route.item ? pipelineItemHref(route.item) : settingsHref(route.page);
-    if (hash !== canonical) return canonical;
+    const [path, query] = hash.split("?");
+    if (path !== canonical) return canonical;
+    if (query !== undefined && !query) return canonical;
   }
   return "";
 }

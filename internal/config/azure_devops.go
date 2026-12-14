@@ -40,6 +40,10 @@ type AzureDevOps struct {
 	// are set together; without them, runs commit as github.handle.
 	CommitName  string `yaml:"commit_name"`
 	CommitEmail string `yaml:"commit_email"`
+	// OwnTokensOnly means Machinist has no Azure DevOps sign-in of its own:
+	// each job signs in with its owner's token, linked on My Account or in
+	// user_pats, and a job no one with a token owns fails.
+	OwnTokensOnly bool `yaml:"own_tokens_only"`
 	// UserPATs are personal access tokens people bring for their own jobs:
 	// the environment variable holding each, by the GitHub login they sign in
 	// to Machinist with. Their jobs use their token alone.
@@ -235,8 +239,14 @@ func (azure *AzureDevOps) readSharedSignIn(getenv func(string) string) error {
 		return fmt.Errorf("azure_devops.pat_env: %q is not an environment variable name", azure.PATEnv)
 	}
 	azure.PAT = strings.TrimSpace(getenv(azure.PATEnv))
-	if azure.PAT == "" && (named || len(azure.UserTokens) == 0) {
-		return fmt.Errorf("azure_devops: set %s in the environment to a personal access token, or configure azure_devops.service_principal", azure.PATEnv)
+	if azure.OwnTokensOnly {
+		if named {
+			return errors.New("azure_devops: own_tokens_only means Machinist has no token of its own; remove pat_env")
+		}
+		azure.PAT = ""
+	}
+	if azure.PAT == "" && (named || (len(azure.UserTokens) == 0 && !azure.OwnTokensOnly)) {
+		return fmt.Errorf("azure_devops: set %s in the environment to a personal access token, configure azure_devops.service_principal, or set own_tokens_only for each person to link their own token", azure.PATEnv)
 	}
 	if azure.PAT == "" && azure.Boards != nil {
 		return fmt.Errorf("azure_devops.boards: Machinist reads Azure Boards as itself; set %s in the environment, or configure azure_devops.service_principal", azure.PATEnv)

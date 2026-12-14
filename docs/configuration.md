@@ -90,6 +90,9 @@ github:
 | `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when `auth.github.enabled` is `true`, and `false` otherwise |
 | `auth.allow_token_only_public` | Allow token-only sign-in when `public_url` is not loopback. Defaults to `false` |
 | `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
+| `auth.microsoft.enabled` | Turn on [Microsoft sign-in](sign-in.md#sign-in-with-microsoft) for people. Needs `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in the environment. People join through an email invite's link |
+| `auth.microsoft.tenants` | Optional. The tenant IDs whose accounts may sign in with Microsoft. `9188040d-6c67-4c5b-b112-36a304b66dad` stands for personal Microsoft accounts. Empty lets any account try |
+| `email.smtp_host`, `email.smtp_port`, `email.from`, `email.username` | Optional. The mail server [invite links](sign-in.md#invite-emails) are sent through. Port `587` (the default) needs STARTTLS; `465` speaks TLS. The password goes in `MACHINIST_SMTP_PASSWORD`. Without this, an admin can set up a mail server on Settings → Team |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
 | `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Repositories, with no restart. Automations and `linear.projects` / `linear.teams` can use repositories listed here or added on Settings → Repositories. A job also needs a [project](projects.md) for its repository |
 | `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass, `review` accepted the change, and `merge-gate` approved them as `low` risk. Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |
@@ -107,6 +110,7 @@ github:
 | `azure_devops.organization` | The dev.azure.com organization Machinist connects to. Azure DevOps is off until it is set. Changing `azure_devops` needs a restart. See [Azure DevOps](azure-devops.md) |
 | `azure_devops.repositories` | Optional. Azure Repos repositories Machinist works on, as `project/repository` or a clone address. Each is named in full, `dev.azure.com/<organization>/<project>/<repository>`. They can also be added on Settings → Repositories |
 | `azure_devops.pat_env` | The environment variable holding a personal access token with Code read and write scope. Defaults to `AZURE_DEVOPS_PAT`. Set this or `service_principal`, not both. May be left unset with `user_pats` |
+| `azure_devops.own_tokens_only` | Optional. Machinist has no Azure DevOps sign-in of its own: each job signs in with its owner's token, linked on My Account or in `user_pats`. Needs `MACHINIST_SECRET_KEY` unless `user_pats` is set |
 | `azure_devops.user_pats` | Optional. [A token for each person](azure-devops.md#a-token-for-each-person): the environment variable holding it, by the GitHub login they sign in with. Their jobs use their token alone |
 | `azure_devops.boards.*` | Start jobs from work items tagged in [Azure Boards](azure-devops.md#azure-boards): `allowed_users` (sign-in emails), `projects` and `area_paths` (each to a repository), and optional `tag`, `in_progress_tag`, `pipeline`, `poll_seconds` and `max_jobs_per_hour` |
 | `azure_devops.service_principal` | Sign in as an Entra ID app registration: `tenant_id`, `client_id`, and `client_secret_env`, the environment variable holding its client secret. Each run gets a new token |
@@ -146,12 +150,19 @@ reload, `machinist reload` names them and does not apply them):
 - `server.tls_cert`
 - `server.tls_key`
 - `auth.*`
+- `email.*`
 - `notify.webhook`
 
 Environment variables read by the control plane process (`DATABASE_URL`, `GH_TOKEN`,
-`GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `MACHINIST_BOOTSTRAP_ADMIN`,
-`NOTIFY_WEBHOOK_URL`, `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`, `LINEAR_API_TOKEN`) also
-need a restart when changed.
+`GITHUB_OAUTH_CLIENT_ID`, `GITHUB_OAUTH_CLIENT_SECRET`, `MICROSOFT_OAUTH_CLIENT_ID`,
+`MICROSOFT_OAUTH_CLIENT_SECRET`, `MACHINIST_SECRET_KEY`, `MACHINIST_SMTP_PASSWORD`,
+`MACHINIST_BOOTSTRAP_ADMIN`, `NOTIFY_WEBHOOK_URL`, `LINEAR_CLIENT_ID`, `LINEAR_CLIENT_SECRET`,
+`LINEAR_API_TOKEN`) also need a restart when changed.
+
+`MACHINIST_SECRET_KEY` (32 random bytes in base64 or hex, such as from
+`openssl rand -base64 32`) encrypts the Azure DevOps tokens people link on My Account and a
+mail password saved in the web app. Keep it: without it, Machinist cannot open what it
+encrypted.
 
 ### Merge gate, observe mode and per-repository policy
 
@@ -205,7 +216,9 @@ machinist token list
 machinist token revoke <name>
 ```
 
-When using GitHub OAuth sign-in, manage team invites and users with:
+Admins invite people and manage roles on **Settings → Team**, which can email invite links
+(see [Signing in, linked accounts and invites](sign-in.md)). When using GitHub or Microsoft
+sign-in, the CLI manages team invites and users too:
 
 ```sh
 machinist invite create --github <login> --role member   # admin, member, or viewer
@@ -231,8 +244,22 @@ and can do both; replace it with one of each.
 
 Every route needs `Authorization: Bearer <token>` or the sign-in cookie, except `GET /healthz`,
 `GET /api/v1/auth/status`, `GET /auth/github/start`, `GET /auth/github/callback`,
-`POST /api/v1/invites/prepare`, `POST /api/v1/session`, and static assets. See the
-[design](designs/machinist-redesign.md#access) for the routes.
+`GET /auth/microsoft/start`, `GET /auth/microsoft/callback`, `POST /api/v1/invites/prepare`,
+`POST /api/v1/session`, and static assets. See the [design](designs/machinist-redesign.md#access)
+for the routes.
+
+A signed-in person reads their linked accounts at `GET /api/v1/me/linked-accounts`, links an
+Azure DevOps token with `POST /api/v1/me/linked-accounts/azure-devops` and `{"token": "..."}`,
+and unlinks one with `DELETE /api/v1/me/linked-accounts/{github|microsoft|azure-devops}`.
+`GET /auth/github/start?link=1` and `GET /auth/microsoft/start?link=1` link a GitHub or
+Microsoft account to the signed-in person.
+
+An admin reads the mail server invites go through at `GET /api/v1/settings/email`, sets it
+with `PUT /api/v1/settings/email` and `{"smtp_host", "smtp_port", "from", "username",
+"password"}` (a blank password keeps the saved one), removes it with
+`DELETE /api/v1/settings/email`, and sends a test with `POST /api/v1/settings/email/test` and
+`{"to": "..."}`. Making an email invite answers with `emailed`, and `email_setup_needed` when
+there is no mail server.
 
 Connected repositories are at `GET /api/v1/repositories`. An admin connects one with
 `POST /api/v1/repositories` and `{"repo": "owner/name"}`, and removes one with

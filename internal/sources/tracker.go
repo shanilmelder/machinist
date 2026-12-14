@@ -860,11 +860,25 @@ func (p *Poller) cancelMoved(ctx context.Context, watched map[string]tickets.Tra
 }
 
 // owner is the Machinist user behind an assignment, whose runner runs its job:
-// for GitHub issues, the person with the GitHub login that added the label.
-// Linear names a Linear user, who has no Machinist account to match, so a
-// Linear job, like a job whose labeler has no account, belongs to no one.
+// for GitHub issues, the person with the GitHub login that added the label;
+// for Azure Boards, the member who linked the Azure DevOps account that
+// added the tag. Linear names a Linear user, who has no
+// Machinist account to match, so a Linear job, like a job whose labeler has
+// no account, belongs to no one.
 func (p *Poller) owner(ctx context.Context, assignment Assignment) string {
-	if p.Tracker.Name() != "github" || strings.TrimSpace(assignment.Actor) == "" {
+	if strings.TrimSpace(assignment.Actor) == "" {
+		return ""
+	}
+	if p.Tracker.Name() == AzureBoardsName {
+		// Only an Azure DevOps identity is proven, by the token it came from:
+		// Microsoft does not vouch for a sign-in email, so it names no owner.
+		id, err := p.Store.UserByLinkedEmail(ctx, assignment.Actor, tickets.ProviderAzureDevOps)
+		if err != nil {
+			return ""
+		}
+		return id
+	}
+	if p.Tracker.Name() != "github" {
 		return ""
 	}
 	user, err := p.Store.FindUserByIDOrLogin(ctx, assignment.Actor)

@@ -189,13 +189,31 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_id, revoked_at);
 CREATE TABLE IF NOT EXISTS oauth_transactions (
   id_hash TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK (provider IN ('github')),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft')),
   state TEXT NOT NULL,
   pkce_verifier TEXT NOT NULL,
   return_to TEXT NOT NULL DEFAULT '/',
   invite_id TEXT REFERENCES invites(id),
+  link_user_id TEXT NOT NULL DEFAULT '',
+  nonce TEXT NOT NULL DEFAULT '',
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS linked_accounts (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  provider TEXT NOT NULL CHECK (provider IN ('microsoft', 'azure_devops')),
+  subject TEXT NOT NULL CHECK (subject != ''),
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  secret TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, provider),
+  UNIQUE (provider, subject));
+CREATE INDEX IF NOT EXISTS idx_linked_accounts_email ON linked_accounts(provider, email);
+CREATE TABLE IF NOT EXISTS app_settings (
+  name TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
   applied_at TEXT NOT NULL);
@@ -602,6 +620,25 @@ func renameRepositoryList(db *sql.DB) error {
 	return nil
 }
 
+// renewOAuthTransactions drops a sign-in handshakes table made before
+// Microsoft sign-in, which only accepts GitHub, for the schema to make again.
+// Its rows are handshakes minutes from expiring, so none worth keeping.
+func renewOAuthTransactions(db *sql.DB) error {
+	var definition string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'oauth_transactions'`).Scan(&definition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.Contains(definition, "'microsoft'") {
+		return nil
+	}
+	_, err = db.Exec(`DROP TABLE oauth_transactions`)
+	return err
+}
+
 func openSQLite(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -617,6 +654,10 @@ func openSQLite(path string) (*Store, error) {
 	if err = renameRepositoryList(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("rename the repository list: %w", err)
+	}
+	if err = renewOAuthTransactions(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("renew the sign-in handshakes table: %w", err)
 	}
 	if _, err = db.Exec(schema); err != nil {
 		db.Close()
