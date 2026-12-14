@@ -384,7 +384,42 @@ const (
 	GitHubOAuthClientIDEnv     = "GITHUB_OAUTH_CLIENT_ID"
 	GitHubOAuthClientSecretEnv = "GITHUB_OAUTH_CLIENT_SECRET"
 	BootstrapAdminEnv          = "MACHINIST_BOOTSTRAP_ADMIN"
+	// Microsoft sign-in, through an app registration in Microsoft Entra ID.
+	MicrosoftOAuthClientIDEnv     = "MICROSOFT_OAUTH_CLIENT_ID"
+	MicrosoftOAuthClientSecretEnv = "MICROSOFT_OAUTH_CLIENT_SECRET"
+	// SecretKeyEnv holds the key that seals the tokens people link to their
+	// accounts; see the secretbox package.
+	SecretKeyEnv = "MACHINIST_SECRET_KEY"
 )
+
+// MicrosoftPersonalAccounts is the tenant ID of every personal Microsoft
+// account (outlook.com, hotmail.com and the like).
+const MicrosoftPersonalAccounts = "9188040d-6c67-4c5b-b112-36a304b66dad"
+
+// AuthMicrosoft configures signing in with a Microsoft account: a work account
+// in Microsoft Entra ID, or a personal one.
+type AuthMicrosoft struct {
+	Enabled bool `yaml:"enabled"`
+	// Tenants, when set, are the only tenant IDs whose accounts may sign in.
+	// Add MicrosoftPersonalAccounts to let personal accounts in. Empty lets
+	// any account try; an invite is still needed to get in.
+	Tenants      []string `yaml:"tenants"`
+	ClientID     string   `yaml:"-"`
+	ClientSecret string   `yaml:"-"`
+}
+
+// AllowsTenant reports whether accounts of tenant may sign in.
+func (m AuthMicrosoft) AllowsTenant(tenant string) bool {
+	if len(m.Tenants) == 0 {
+		return true
+	}
+	for _, allowed := range m.Tenants {
+		if strings.EqualFold(allowed, tenant) {
+			return true
+		}
+	}
+	return false
+}
 
 // AuthGitHub configures GitHub OAuth for human browser sign-in.
 type AuthGitHub struct {
@@ -402,8 +437,18 @@ type Auth struct {
 	AllowTokenOnlyPublic bool `yaml:"allow_token_only_public"`
 	// BootstrapAdmin names the one-time initial admin in "github:<login>" format.
 	// MACHINIST_BOOTSTRAP_ADMIN overrides the YAML value when set.
-	BootstrapAdmin string     `yaml:"bootstrap_admin"`
-	GitHub         AuthGitHub `yaml:"github"`
+	BootstrapAdmin string        `yaml:"bootstrap_admin"`
+	GitHub         AuthGitHub    `yaml:"github"`
+	Microsoft      AuthMicrosoft `yaml:"microsoft"`
+	// SecretKey seals the tokens people link to their accounts, read from
+	// MACHINIST_SECRET_KEY. Empty turns linking tokens off.
+	SecretKey string `yaml:"-"`
+}
+
+// PeopleSignIn reports whether people sign in with an account of their own,
+// GitHub or Microsoft, rather than only with tokens.
+func (a Auth) PeopleSignIn() bool {
+	return a.GitHub.Enabled || a.Microsoft.Enabled
 }
 
 // TokenSigninEnabled reports whether POST /api/v1/session accepts operator tokens.
@@ -411,17 +456,17 @@ func (a Auth) TokenSigninEnabled() bool {
 	if a.DisableTokenSignin != nil {
 		return !*a.DisableTokenSignin
 	}
-	return !a.GitHub.Enabled
+	return !a.PeopleSignIn()
 }
 
 // CheckCredentials verifies that required OAuth secrets are present in the
 // environment when GitHub OAuth is enabled. Only the control plane calls this.
 func (a Auth) CheckCredentials() error {
-	if !a.GitHub.Enabled {
-		return nil
-	}
-	if a.GitHub.ClientID == "" || a.GitHub.ClientSecret == "" {
+	if a.GitHub.Enabled && (a.GitHub.ClientID == "" || a.GitHub.ClientSecret == "") {
 		return fmt.Errorf("auth.github: set both %s and %s when auth.github.enabled is true", GitHubOAuthClientIDEnv, GitHubOAuthClientSecretEnv)
+	}
+	if a.Microsoft.Enabled && (a.Microsoft.ClientID == "" || a.Microsoft.ClientSecret == "") {
+		return fmt.Errorf("auth.microsoft: set both %s and %s when auth.microsoft.enabled is true", MicrosoftOAuthClientIDEnv, MicrosoftOAuthClientSecretEnv)
 	}
 	return nil
 }
@@ -440,6 +485,7 @@ type Config struct {
 	AzureDevOps  AzureDevOps  `yaml:"azure_devops"`
 	Linear       Linear       `yaml:"linear"`
 	Notify       Notify       `yaml:"notify"`
+	Email        Email        `yaml:"email"`
 	path         string
 }
 
@@ -492,6 +538,10 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 	machinistConfig.Notify, err = applyNotifyDefaults(machinistConfig.Notify, os.Getenv)
+	if err != nil {
+		return Config{}, err
+	}
+	machinistConfig.Email, err = applyEmailDefaults(machinistConfig.Email, os.Getenv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -647,11 +697,24 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 	return server, nil
 }
 
+// tenantID is a Microsoft Entra tenant ID: a GUID.
+var tenantID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
 func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 	// Read OAuth credentials from env here, checked by Auth.CheckCredentials
 	// when the control plane starts (so CLI commands work without secrets set).
 	auth.GitHub.ClientID = strings.TrimSpace(getenv(GitHubOAuthClientIDEnv))
 	auth.GitHub.ClientSecret = strings.TrimSpace(getenv(GitHubOAuthClientSecretEnv))
+	auth.Microsoft.ClientID = strings.TrimSpace(getenv(MicrosoftOAuthClientIDEnv))
+	auth.Microsoft.ClientSecret = strings.TrimSpace(getenv(MicrosoftOAuthClientSecretEnv))
+	auth.SecretKey = strings.TrimSpace(getenv(SecretKeyEnv))
+	for i, tenant := range auth.Microsoft.Tenants {
+		tenant = strings.ToLower(strings.TrimSpace(tenant))
+		if !tenantID.MatchString(tenant) {
+			return Auth{}, fmt.Errorf("auth.microsoft.tenants: %q is not a tenant ID; give the directory (tenant) ID, such as %s for personal accounts", auth.Microsoft.Tenants[i], MicrosoftPersonalAccounts)
+		}
+		auth.Microsoft.Tenants[i] = tenant
+	}
 
 	if envBootstrap := strings.TrimSpace(getenv(BootstrapAdminEnv)); envBootstrap != "" {
 		auth.BootstrapAdmin = envBootstrap

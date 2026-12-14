@@ -43,6 +43,8 @@ const (
 	// sessionPruneRetention keeps revoked/expired sessions briefly before pruning.
 	sessionPruneRetention = 30 * 24 * time.Hour
 
+	// AuthMethodGitHub marks a person's session, whether they signed in with
+	// GitHub or Microsoft: the name is older than Microsoft sign-in.
 	AuthMethodGitHub = "github"
 	AuthMethodToken  = "token"
 
@@ -121,8 +123,13 @@ type OAuthTransaction struct {
 	PKCEVerifier string
 	ReturnTo     string
 	InviteID     string
-	ExpiresAt    time.Time
-	CreatedAt    time.Time
+	// LinkUserID is the signed-in person a handshake links an account to;
+	// empty for signing in.
+	LinkUserID string
+	// Nonce is the OpenID Connect nonce the ID token must carry back.
+	Nonce     string
+	ExpiresAt time.Time
+	CreatedAt time.Time
 }
 
 // GitHubProfile holds the verified identity returned by GitHub's OAuth APIs.
@@ -496,6 +503,13 @@ func scanSessions(rows *sql.Rows) ([]Session, error) {
 // CreateOAuthTransaction persists a short-lived server-side OAuth handshake
 // state and returns the opaque cookie secret (moauth_<64 hex>).
 func (s *Store) CreateOAuthTransaction(ctx context.Context, provider, state, pkceVerifier, returnTo, inviteID string) (string, error) {
+	return s.BeginOAuth(ctx, OAuthTransaction{Provider: provider, State: state, PKCEVerifier: pkceVerifier, ReturnTo: returnTo, InviteID: inviteID})
+}
+
+// BeginOAuth persists a short-lived handshake as CreateOAuthTransaction does,
+// with every field of transaction but its times.
+func (s *Store) BeginOAuth(ctx context.Context, transaction OAuthTransaction) (string, error) {
+	provider, state, pkceVerifier, returnTo, inviteID := transaction.Provider, transaction.State, transaction.PKCEVerifier, transaction.ReturnTo, transaction.InviteID
 	secretHex, err := randomHex(32)
 	if err != nil {
 		return "", err
@@ -511,9 +525,9 @@ func (s *Store) CreateOAuthTransaction(ctx context.Context, provider, state, pkc
 		inviteArg = inviteID
 	}
 	_, err = s.q().ExecContext(ctx, `
-		INSERT INTO oauth_transactions(id_hash, provider, state, pkce_verifier, return_to, invite_id, expires_at, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashToken(secret), provider, state, pkceVerifier, returnTo, inviteArg, stamp(exp), stamp(now),
+		INSERT INTO oauth_transactions(id_hash, provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, expires_at, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashToken(secret), provider, state, pkceVerifier, returnTo, inviteArg, transaction.LinkUserID, transaction.Nonce, stamp(exp), stamp(now),
 	)
 	if err != nil {
 		return "", err
@@ -538,9 +552,9 @@ func (s *Store) ConsumeOAuthTransaction(ctx context.Context, secret string) (OAu
 	err := s.q().QueryRowContext(ctx, `
 		DELETE FROM oauth_transactions
 		WHERE id_hash = ? AND expires_at > ?
-		RETURNING provider, state, pkce_verifier, return_to, invite_id, expires_at, created_at`,
+		RETURNING provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, expires_at, created_at`,
 		hash, nowStamp,
-	).Scan(&out.Provider, &out.State, &out.PKCEVerifier, &out.ReturnTo, &inviteID, &expiresStr, &createdStr)
+	).Scan(&out.Provider, &out.State, &out.PKCEVerifier, &out.ReturnTo, &inviteID, &out.LinkUserID, &out.Nonce, &expiresStr, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthTransaction{}, ErrNotFound
 	}
@@ -890,7 +904,7 @@ func (s *Store) ResolveGitHubLogin(ctx context.Context, profile GitHubProfile, b
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if err == nil && inviteMatchesProfile(inv, loginLower, verifiedEmails) {
+			if err == nil && inviteLinkAccepts(inv, loginLower) {
 				matched = &inv
 			}
 		} else {
@@ -962,6 +976,18 @@ func (s *Store) ResolveGitHubLogin(ctx context.Context, profile GitHubProfile, b
 		return GitHubLoginResult{}, err
 	}
 	return result, retErr
+}
+
+// inviteLinkAccepts reports whether someone who followed inv's link, signed in
+// with GitHub as loginLower, may accept it. The link went to the person it
+// names, so an email invite takes whichever account they sign in with, though
+// it may differ from the address; an invite for a GitHub login still takes
+// only that login.
+func inviteLinkAccepts(inv Invite, loginLower string) bool {
+	if inv.GitHubLogin != "" {
+		return strings.EqualFold(inv.GitHubLogin, loginLower)
+	}
+	return inv.Email != ""
 }
 
 func inviteMatchesProfile(inv Invite, loginLower string, verifiedEmails []string) bool {

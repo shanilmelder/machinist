@@ -604,6 +604,9 @@ a.source:hover span { text-decoration: underline; }
 .sign-in form button { margin-top: 16px; }
 .sign-in-oauth-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; border-radius: 8px; background: var(--foreground); color: var(--background); font-size: 14px; font-weight: 500; text-decoration: none; transition: opacity .15s ease; }
 .sign-in-oauth-btn:hover { opacity: .9; }
+.sign-in-accounts { display: flex; flex-direction: column; gap: 8px; }
+.sign-in-oauth-microsoft { border: 1px solid var(--border); background: var(--surface); color: var(--foreground); }
+.sign-in-oauth-microsoft:hover { opacity: 1; background: var(--muted); }
 .sign-in-invite { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; line-height: 1.45; }
 .sign-in-divider { display: flex; align-items: center; gap: 10px; margin: 18px 0 14px; color: var(--faint); font-size: 12px; }
 .sign-in-divider::before, .sign-in-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
@@ -946,6 +949,33 @@ a.source:hover span { text-decoration: underline; }
 .team-invite-banner { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; }
 .team-invite-banner p { margin: 0 0 8px; }
 .team-invite-banner .form-error { margin: 8px 0 0; }
+.team-invite-emailed { display: flex; align-items: flex-start; gap: 8px; }
+.team-invite-emailed svg { flex: none; margin-top: 2px; color: var(--success, currentColor); }
+.email-setup { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.email-setup .field-hint { margin: 0; }
+.email-setup-title { display: flex; align-items: center; gap: 8px; margin: 0; }
+.email-setup-grid { display: grid; grid-template-columns: minmax(0, 1fr) 160px; gap: 10px 12px; }
+.email-setup-wide { grid-column: 1 / -1; }
+.linked-list { margin-top: 8px; }
+.linked-item { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 13px 16px; }
+.linked-mark { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.linked-mark-azure { color: #0078d4; }
+.linked-info { min-width: 0; }
+.linked-info .ticket-meta { margin: 2px 0 0; overflow-wrap: anywhere; }
+.linked-actions { display: flex; justify-content: flex-end; }
+.btn-link-account { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font-size: 12.5px; font-weight: 500; text-decoration: none; }
+.btn-link-account:hover { background: var(--muted); }
+.linked-token-form { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; }
+.linked-token-form .field-hint { margin: 0; line-height: 1.5; }
+.linked-token-actions { display: flex; gap: 8px; align-items: center; }
+.linked-notice { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; }
+.linked-notice svg { color: var(--success, currentColor); }
+@media (max-width: 640px) {
+  .email-setup-grid { grid-template-columns: 1fr; }
+  .linked-item { grid-template-columns: 32px minmax(0, 1fr); }
+  .linked-actions { grid-column: 2; justify-content: flex-start; }
+  .linked-token-form { grid-column: 1 / -1; }
+}
 .team-invite-url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .team-invite-url { flex: 1; min-width: 0; overflow-x: auto; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; }
 .team-member-cell { display: flex; align-items: center; gap: 10px; }

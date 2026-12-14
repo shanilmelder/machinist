@@ -93,6 +93,9 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if cfg.Auth.GitHub.Enabled {
 		methods = append(methods, "github")
 	}
+	if cfg.Auth.Microsoft.Enabled {
+		methods = append(methods, "microsoft")
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":        err == nil,
@@ -203,8 +206,8 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, errors.New("too many attempts; try again shortly"))
 		return
 	}
-	if !cfg.Auth.GitHub.Enabled {
-		writeError(w, http.StatusNotFound, errors.New("GitHub OAuth is not enabled on this instance"))
+	if !cfg.Auth.PeopleSignIn() {
+		writeError(w, http.StatusNotFound, errors.New("signing in with GitHub or Microsoft is not enabled on this instance"))
 		return
 	}
 	var req struct {
@@ -223,7 +226,8 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Persist invite_id in an OAuth transaction cookie so /auth/github/start
-	// picks it up without ever placing invite secrets in URLs or logs.
+	// or /auth/microsoft/start picks it up without ever placing invite
+	// secrets in URLs or logs.
 	cookieSecret, err := s.store.CreateOAuthTransaction(r.Context(), "github", "", "", "/", inv.ID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
@@ -234,12 +238,21 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 	if inv.GitHubLogin == "" {
 		hint = inv.Email
 	}
+	starts := map[string]string{}
+	if cfg.Auth.GitHub.Enabled {
+		starts["github"] = "/auth/github/start"
+	}
+	// Only an email invite takes a Microsoft account.
+	if cfg.Auth.Microsoft.Enabled && inv.GitHubLogin == "" {
+		starts["microsoft"] = "/auth/microsoft/start"
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"valid":       true,
 		"role":        inv.Role,
 		"target_hint": hint,
-		"start_url":   "/auth/github/start",
+		"start_url":   starts["github"],
+		"start_urls":  starts,
 	})
 }
 
@@ -255,10 +268,14 @@ func (s *Server) githubOAuthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
+	linkUser, ok := s.linkTarget(w, r)
+	if !ok {
+		return
+	}
 
 	// Preserve any invite_id staged by POST /api/v1/invites/prepare.
 	var inviteID string
-	if existing, ok := readOAuthCookie(cfg, r); ok {
+	if existing, ok := readOAuthCookie(cfg, r); ok && linkUser == "" {
 		if prepared, err := s.store.ConsumeOAuthTransaction(r.Context(), existing); err == nil && prepared.InviteID != "" {
 			inviteID = prepared.InviteID
 		}
@@ -274,7 +291,9 @@ func (s *Server) githubOAuthStart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	cookieSecret, err := s.store.CreateOAuthTransaction(r.Context(), "github", state, verifier, returnTo, inviteID)
+	cookieSecret, err := s.store.BeginOAuth(r.Context(), tickets.OAuthTransaction{
+		Provider: "github", State: state, PKCEVerifier: verifier, ReturnTo: returnTo, InviteID: inviteID, LinkUserID: linkUser,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
@@ -328,7 +347,7 @@ func (s *Server) githubOAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tx, err := s.store.ConsumeOAuthTransaction(r.Context(), cookieSecret)
-	if err != nil || tx.State == "" || tx.PKCEVerifier == "" {
+	if err != nil || tx.Provider != "github" || tx.State == "" || tx.PKCEVerifier == "" {
 		s.audit(r, "auth.login.denied", "", "", "github", "denied", slog.String("reason", "invalid_transaction"))
 		http.Redirect(w, r, "/#/sign-in?error=oauth_failed", http.StatusFound)
 		return
@@ -350,6 +369,16 @@ func (s *Server) githubOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.audit(r, "auth.login.denied", "", "", "github", "denied", slog.String("reason", "oauth_exchange_failed"))
 		http.Redirect(w, r, "/#/sign-in?error=oauth_failed", http.StatusFound)
+		return
+	}
+
+	if tx.LinkUserID != "" {
+		if !s.linkedBy(r, tx.LinkUserID) {
+			http.Redirect(w, r, "/#/sign-in", http.StatusFound)
+			return
+		}
+		_, err := s.store.LinkGitHub(r.Context(), tx.LinkUserID, profile)
+		s.finishLink(w, r, "github", tx.LinkUserID, err)
 		return
 	}
 

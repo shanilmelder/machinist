@@ -38,6 +38,9 @@ type azureDevOps struct {
 	logins map[string]string
 	// login returns the GitHub login of a Machinist user.
 	login func(ctx context.Context, userID string) (string, error)
+	// linked returns the token a member linked on My Account, or nil when
+	// they linked none; nil when linking tokens is off.
+	linked func(ctx context.Context, userID string) (azdo.Credentials, error)
 	// credentials sign each call in as the job owner in its context, if they
 	// brought a token, and as Machinist otherwise.
 	credentials azdo.Credentials
@@ -57,7 +60,7 @@ type azureAccess struct {
 
 // errNoAzureSignIn means no credentials cover a call: its job's owner brought
 // no token, and Machinist has none of its own.
-var errNoAzureSignIn = errors.New("azure_devops: there is no shared sign-in, and this job's owner has no token in azure_devops.user_pats")
+var errNoAzureSignIn = errors.New("azure_devops: there is no shared sign-in, and this job's owner has linked no Azure DevOps token on My Account")
 
 func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context, userID string) (string, error)) *azureDevOps {
 	if !settings.Enabled() {
@@ -82,9 +85,19 @@ func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context,
 }
 
 // forOwner returns the credentials for work a job owned by owner (empty for
-// no one) does, and the login whose token they are, or "" for Machinist's own.
-// A person who brought a token uses it alone.
+// no one) does, and whose token they are: a login, "linked" for the token the
+// owner linked on My Account, or "" for Machinist's own. A person who brought
+// a token uses it alone: the one they linked, else theirs in user_pats.
 func (a *azureDevOps) forOwner(ctx context.Context, owner string) (azdo.Credentials, string, error) {
+	if owner != "" && a.linked != nil {
+		credentials, err := a.linked(ctx, owner)
+		if err != nil {
+			return nil, "", fmt.Errorf("read the job owner's linked Azure DevOps token: %w", err)
+		}
+		if credentials != nil {
+			return credentials, "linked", nil
+		}
+	}
 	if owner != "" && len(a.people) > 0 && a.login != nil {
 		login, err := a.login(ctx, owner)
 		if err != nil && !errors.Is(err, tickets.ErrNotFound) {
@@ -209,6 +222,14 @@ func (a *azureDevOps) signInCheck(ctx context.Context, refresh bool) SetupCheck 
 	}
 	check.OK = true
 	return check
+}
+
+// forget drops every answer kept about who can reach what, as when a member
+// links or unlinks a token.
+func (a *azureDevOps) forget() {
+	a.mu.Lock()
+	clear(a.access)
+	a.mu.Unlock()
 }
 
 // signedIn reads who credentials sign in as, keeping the answer a few minutes.

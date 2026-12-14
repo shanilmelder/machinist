@@ -110,6 +110,7 @@ func (s *Server) readReloadConfig() (config.Config, []string, error) {
 	effectiveConfig.Server.TLSKey = prev.config.Server.TLSKey
 	effectiveConfig.Auth = prev.config.Auth
 	effectiveConfig.Notify = prev.config.Notify
+	effectiveConfig.Email = prev.config.Email
 	effectiveConfig.AzureDevOps = prev.config.AzureDevOps
 	// The factory and its default pipeline come from the database.
 	effectiveConfig.Server.Factory = prev.config.Server.Factory
@@ -273,6 +274,9 @@ func restartSettingsDiff(prev, next config.Config) []string {
 	if next.Notify.Webhook != prev.Notify.Webhook {
 		needed = append(needed, "notify.webhook")
 	}
+	if !reflect.DeepEqual(next.Email, prev.Email) {
+		needed = append(needed, "email")
+	}
 	if !reflect.DeepEqual(next.AzureDevOps, prev.AzureDevOps) {
 		needed = append(needed, "azure_devops")
 	}
@@ -289,7 +293,10 @@ func authRestartDiff(prev, next config.Auth) bool {
 	if prev.BootstrapAdmin != next.BootstrapAdmin {
 		return true
 	}
-	if prev.GitHub.Enabled != next.GitHub.Enabled {
+	if prev.GitHub.Enabled != next.GitHub.Enabled || prev.Microsoft.Enabled != next.Microsoft.Enabled {
+		return true
+	}
+	if !slices.Equal(prev.Microsoft.Tenants, next.Microsoft.Tenants) || prev.SecretKey != next.SecretKey {
 		return true
 	}
 	if (prev.DisableTokenSignin == nil) != (next.DisableTokenSignin == nil) {

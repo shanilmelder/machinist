@@ -26,6 +26,7 @@ import (
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/runner"
+	"github.com/owainlewis/machinist/internal/secretbox"
 	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -75,13 +76,23 @@ type Server struct {
 	app        githubApp
 	appKeyHash [32]byte
 	// userApps are the apps in github.user_apps, by login.
-	userApps               []*userApp
-	csrf                   *http.CrossOriginProtection
-	authLimiter            *ipRateLimiter
-	auditLog               *auditLogger
-	githubOAuthBase        string
-	githubAPIBase          string
-	oauthHTTPClient        *http.Client
+	userApps           []*userApp
+	csrf               *http.CrossOriginProtection
+	authLimiter        *ipRateLimiter
+	auditLog           *auditLogger
+	githubOAuthBase    string
+	githubAPIBase      string
+	microsoftLoginBase string
+	oauthHTTPClient    *http.Client
+	// secrets seal the tokens people link to their accounts; nil without
+	// MACHINIST_SECRET_KEY, which turns linking tokens off.
+	secrets *secretbox.Box
+	// mailer sends invite links as config.yaml's email section sets up; nil
+	// without one, when an admin may set up email in the web app instead.
+	mailer mailer
+	// newMailer makes the mailer for email set up in the web app; tests
+	// replace it.
+	newMailer              func(config.Email) mailer
 	githubCache            githubLookupCache
 	githubSem              chan struct{}
 	leaderCfg              leaderConfig
@@ -202,7 +213,14 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	client := ghclient.New()
 	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store))
+	secrets, err := loadSecretBox(machinistConfig)
+	if err != nil {
+		return nil, err
+	}
 	azure := newAzureDevOps(machinistConfig.AzureDevOps, store.UserLogin)
+	if azure != nil && secrets != nil {
+		azure.linked = linkedAzureTokens(store, secrets)
+	}
 	tokens, identity = runTokens(tokens, azure), runIdentities(identity, azure)
 	forges := newForges(client, azure)
 	var notifier engine.Notifier
@@ -291,7 +309,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		auditLog:            newAuditLogger(log),
 		githubOAuthBase:     defaultGitHubOAuthBase,
 		githubAPIBase:       defaultGitHubAPIBase,
+		microsoftLoginBase:  defaultMicrosoftLoginBase,
 		oauthHTTPClient:     &http.Client{Timeout: 10 * time.Second},
+		secrets:             secrets,
+		mailer:              newMailer(machinistConfig.Email),
 		githubSem:           make(chan struct{}, maxConcurrentGitHubLookups),
 	}
 	if app != nil {
@@ -320,9 +341,9 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 }
 
 // validateAuthStartup enforces fail-closed public deployment guardrails:
-//   - Non-loopback server.public_url requires auth.github.enabled: true unless
-//     auth.allow_token_only_public: true is explicitly set.
-//   - auth.github.enabled: true requires server.public_url and OAuth env secrets.
+//   - Non-loopback server.public_url requires people to sign in with GitHub
+//     or Microsoft unless auth.allow_token_only_public: true is explicitly set.
+//   - Either sign-in requires server.public_url and its OAuth env secrets.
 func validateAuthStartup(cfg config.Config) error {
 	if svc := strings.TrimSpace(os.Getenv("K_SERVICE")); svc != "" {
 		if !config.IsPostgresURL(cfg.Server.Database) {
@@ -332,12 +353,12 @@ func validateAuthStartup(cfg config.Config) error {
 			return fmt.Errorf("refusing to start on Cloud Run (K_SERVICE=%q) without server.public_url (set server.public_url or auth.allow_token_only_public: true)", svc)
 		}
 	}
-	if isPublicNonLoopback(cfg.Server.PublicURL) && !cfg.Auth.GitHub.Enabled && !cfg.Auth.AllowTokenOnlyPublic {
-		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled: true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
+	if isPublicNonLoopback(cfg.Server.PublicURL) && !cfg.Auth.PeopleSignIn() && !cfg.Auth.AllowTokenOnlyPublic {
+		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled: true or auth.microsoft.enabled: true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
 	}
-	if cfg.Auth.GitHub.Enabled {
+	if cfg.Auth.PeopleSignIn() {
 		if cfg.Server.PublicURL == "" {
-			return errors.New("server.public_url is required when auth.github.enabled is true")
+			return errors.New("server.public_url is required when auth.github.enabled or auth.microsoft.enabled is true")
 		}
 		if err := cfg.Auth.CheckCredentials(); err != nil {
 			return err
@@ -604,6 +625,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/auth/status", s.authStatus)
 	mux.HandleFunc("GET /auth/github/start", s.githubOAuthStart)
 	mux.HandleFunc("GET /auth/github/callback", s.githubOAuthCallback)
+	mux.HandleFunc("GET /auth/microsoft/start", s.microsoftOAuthStart)
+	mux.HandleFunc("GET /auth/microsoft/callback", s.microsoftOAuthCallback)
 	mux.HandleFunc("POST /api/v1/invites/prepare", s.prepareInvite)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("POST /api/v1/session", s.signIn)
@@ -611,6 +634,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/me", s.requireScope(tickets.ScopeRead, s.getMe))
 	mux.HandleFunc("GET /api/v1/me/sessions", s.requireScope(tickets.ScopeRead, s.listMySessions))
 	mux.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.requireScope(tickets.ScopeRead, s.revokeMySession))
+	mux.HandleFunc("GET /api/v1/me/linked-accounts", s.requireScope(tickets.ScopeRead, s.listLinkedAccounts))
+	mux.HandleFunc("POST /api/v1/me/linked-accounts/azure-devops", s.requireScope(tickets.ScopeRead, s.linkAzureDevOps))
+	mux.HandleFunc("DELETE /api/v1/me/linked-accounts/{provider}", s.requireScope(tickets.ScopeRead, s.unlinkAccount))
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
 	mux.HandleFunc("GET /api/v1/tickets/{id}", s.requireScope(tickets.ScopeRead, s.getTicket))
@@ -679,6 +705,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/mcp-servers/{name}/discover", s.requireToken(s.discoverMCPTools))
 	mux.HandleFunc("GET /api/v1/settings/github", s.requireToken(s.githubSettings))
 	mux.HandleFunc("GET /api/v1/settings/linear", s.requireToken(s.linearSettings))
+	mux.HandleFunc("GET /api/v1/settings/email", s.requireToken(s.emailSettings))
+	mux.HandleFunc("PUT /api/v1/settings/email", s.requireToken(s.saveEmailSettings))
+	mux.HandleFunc("DELETE /api/v1/settings/email", s.requireToken(s.deleteEmailSettings))
+	mux.HandleFunc("POST /api/v1/settings/email/test", s.requireToken(s.testEmail))
 	mux.HandleFunc("GET /api/v1/tokens", s.requireToken(s.listTokens))
 	mux.HandleFunc("POST /api/v1/tokens", s.requireToken(s.createToken))
 	mux.HandleFunc("POST /api/v1/tokens/{name}/regenerate", s.requireToken(s.regenerateToken))

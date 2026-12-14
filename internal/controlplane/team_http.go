@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -127,10 +128,45 @@ func (s *Server) createTeamInvite(w http.ResponseWriter, r *http.Request, tokenN
 	s.audit(r, "invite.created", actorID, actorName, inv.ID, "succeeded", slog.String("role", inv.Role), slog.String("invite_target", target))
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"invite":     inv,
-		"invite_url": s.buildInviteURL(secret),
-	})
+	writeJSON(w, http.StatusCreated, s.inviteReply(r, inv, secret, actorID, actorName))
+}
+
+// inviteReply is the answer to making an invite link: the invite and its link,
+// and, for an email invite when Machinist sends mail, whether the link went
+// out by email. A link that could not be sent is still good to copy.
+func (s *Server) inviteReply(r *http.Request, inv tickets.Invite, secret, actorID, actorName string) map[string]any {
+	link := s.buildInviteURL(secret)
+	reply := map[string]any{"invite": inv, "invite_url": link}
+	if inv.Email == "" {
+		return reply
+	}
+	sender, err := s.currentMailer(r.Context())
+	if err != nil {
+		reply["emailed"] = false
+		reply["email_error"] = "The invite was made, but email is not working: " + err.Error() + ". Copy the link and send it yourself."
+		return reply
+	}
+	if sender == nil {
+		// Settings → Team asks an admin for a mail server, then sends a
+		// fresh link.
+		reply["emailed"] = false
+		reply["email_setup_needed"] = true
+		return reply
+	}
+	instance := ""
+	if parsed, err := url.Parse(s.state().config.Server.PublicURL); err == nil {
+		instance = parsed.Host
+	}
+	subject, body := inviteEmail(instance, inv.Role, link, inv.ExpiresAt)
+	if err := sender.Send(r.Context(), inv.Email, subject, body); err != nil {
+		s.audit(r, "invite.email_failed", actorID, actorName, inv.ID, "failed", slog.String("error", err.Error()))
+		reply["emailed"] = false
+		reply["email_error"] = "The invite was made, but its email could not be sent: " + err.Error() + ". Copy the link and send it yourself."
+		return reply
+	}
+	s.audit(r, "invite.emailed", actorID, actorName, inv.ID, "succeeded")
+	reply["emailed"] = true
+	return reply
 }
 
 func (s *Server) regenerateTeamInvite(w http.ResponseWriter, r *http.Request, tokenName string) {
@@ -148,10 +184,7 @@ func (s *Server) regenerateTeamInvite(w http.ResponseWriter, r *http.Request, to
 	s.audit(r, "invite.regenerated", actorID, actorName, inv.ID, "succeeded")
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
-		"invite":     inv,
-		"invite_url": s.buildInviteURL(secret),
-	})
+	writeJSON(w, http.StatusOK, s.inviteReply(r, inv, secret, actorID, actorName))
 }
 
 func (s *Server) revokeTeamInvite(w http.ResponseWriter, r *http.Request, tokenName string) {

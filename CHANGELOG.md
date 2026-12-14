@@ -42,6 +42,18 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- Sign in with Microsoft: people sign in with a work account in Microsoft Entra ID, or a
+  personal Microsoft account, beside GitHub. Turn it on with `auth.microsoft` and an app
+  registration; `auth.microsoft.tenants` limits which organizations may sign in. See
+  [docs/sign-in.md](docs/sign-in.md).
+- Linked accounts: on My Account, each person links GitHub and Microsoft to sign in with either,
+  and an Azure DevOps personal access token, which Machinist checks and keeps encrypted under
+  `MACHINIST_SECRET_KEY`. Their jobs on Azure Repos then sign in as them, and work items they
+  tag on Azure Boards start jobs that are theirs, on their runner. `azure_devops.own_tokens_only`
+  runs every job on its owner's token, with no shared one.
+- Invite emails: an email invite's link goes out by email. The first time it is needed,
+  Settings → Team asks for a mail server, or set one in `config.yaml` under `email`. An email
+  invite's link now lets its person sign in with any account, even one with another address.
 - Azure DevOps: Machinist works on Azure Repos in dev.azure.com organizations, beside GitHub.
   It signs in with a personal access token or an Entra ID service principal, opens pull
   requests, waits for their build and status policies, and completes them as it merges on

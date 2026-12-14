@@ -339,6 +339,18 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 	for _, repo := range repos {
 		giveProject(t, store, repo)
 	}
+	// Alice linked the Azure DevOps account that tags the work item.
+	invite, _, err := store.CreateInvite(t.Context(), tickets.UserRoleMember, "", "alice@home.example", "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice, err := store.ResolveMicrosoftLogin(t.Context(), tickets.MicrosoftProfile{TenantID: "t", ObjectID: "alice", Email: "alice@home.example"}, invite.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkAccount(t.Context(), tickets.LinkedAccount{UserID: alice.User.ID, Provider: tickets.ProviderAzureDevOps, Subject: "vsid-alice", Email: "Alice@Contoso.com"}); err != nil {
+		t.Fatal(err)
+	}
 	var log bytes.Buffer
 	poller := &Poller{
 		Tracker: boards,
@@ -370,6 +382,9 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 	job := listed[0]
 	if job.Source != AzureBoardsName || job.Repo != "owner/web" || job.Agent != "quick" || job.SourceURL != "https://dev.azure.com/contoso/Platform/_workitems/edit/7" {
 		t.Fatalf("job = %+v", job)
+	}
+	if job.OwnerUserID != alice.User.ID {
+		t.Fatalf("job owner = %q, want alice (%s), who tagged it", job.OwnerUserID, alice.User.ID)
 	}
 	if !strings.HasPrefix(job.Branch(), "bug-fix/") {
 		t.Fatalf("branch = %q, want a bug fix for a Bug", job.Branch())
