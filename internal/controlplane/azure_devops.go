@@ -57,7 +57,7 @@ type azureAccess struct {
 
 // errNoAzureSignIn means no credentials cover a call: its job's owner brought
 // no token, and Machinist has none of its own.
-var errNoAzureSignIn = errors.New("Azure DevOps has no shared sign-in, and this job's owner has no token in azure_devops.user_pats")
+var errNoAzureSignIn = errors.New("azure_devops: there is no shared sign-in, and this job's owner has no token in azure_devops.user_pats")
 
 func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context, userID string) (string, error)) *azureDevOps {
 	if !settings.Enabled() {
@@ -130,7 +130,7 @@ func newForges(client *ghclient.Client, azure *azureDevOps) *forge.Router {
 
 // errNoAzureDevOps means a job's repository is on Azure DevOps but the
 // control plane is not connected to it.
-var errNoAzureDevOps = errors.New("Azure DevOps is not set up: configure azure_devops in config.yaml")
+var errNoAzureDevOps = errors.New("azure_devops: not set up; configure azure_devops in config.yaml")
 
 // runTokens makes each run's token from the host that holds its repository:
 // github for GitHub (nil when no GitHub App acts for anyone), azure for Azure

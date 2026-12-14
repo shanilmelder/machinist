@@ -135,10 +135,10 @@ func (f *Forge) Merge(ctx context.Context, repository string, number int, head s
 		case pr.MergeStatus == "rejectedByPolicy":
 			return "", errors.New("a branch policy rejected the merge")
 		case pr.MergeStatus == "failure":
-			return "", errors.New("Azure DevOps could not merge the pull request")
+			return "", errors.New("azure devops: could not merge the pull request")
 		}
 		if poll == completionPolls {
-			return "", &forge.TransientError{Err: errors.New("Azure DevOps is still completing the pull request")}
+			return "", &forge.TransientError{Err: errors.New("azure devops: still completing the pull request")}
 		}
 		if err := f.wait(ctx, completionPoll); err != nil {
 			return "", &forge.TransientError{Err: err}
@@ -167,7 +167,7 @@ func (f *Forge) wait(ctx context.Context, d time.Duration) error {
 // up to date. It never reports a branch as behind either, since it merges
 // into the target as the target stands, so the watcher does not ask.
 func (f *Forge) UpdateBranch(context.Context, string, int) error {
-	return errors.New("Azure DevOps cannot update a pull request's branch; merge the target branch into it")
+	return errors.New("azure devops: cannot update a pull request's branch; merge the target branch into it")
 }
 
 // Reviews are the votes people cast on the pull request, oldest first.

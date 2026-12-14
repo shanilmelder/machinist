@@ -141,15 +141,15 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return fmt.Errorf("Azure DevOps %s: %w", operation, err)
+		return fmt.Errorf("azure devops: %s: %w", operation, err)
 	}
 	defer response.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxBodyBytes+1))
 	if err != nil {
-		return fmt.Errorf("Azure DevOps %s: %w", operation, err)
+		return fmt.Errorf("azure devops: %s: %w", operation, err)
 	}
 	if len(data) > maxBodyBytes {
-		return fmt.Errorf("Azure DevOps %s: the answer exceeds 8 MiB", operation)
+		return fmt.Errorf("azure devops: %s: the answer exceeds 8 MiB", operation)
 	}
 	// Azure DevOps answers a token it does not accept with 203 and a sign-in
 	// page, not 401.
@@ -160,7 +160,7 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 		return nil
 	}
 	if err := json.Unmarshal(data, reply); err != nil {
-		return fmt.Errorf("Azure DevOps %s: read the answer: %w", operation, err)
+		return fmt.Errorf("azure devops: %s: read the answer: %w", operation, err)
 	}
 	return nil
 }

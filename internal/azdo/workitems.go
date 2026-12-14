@@ -314,7 +314,7 @@ func (c *Client) SignedIn(ctx context.Context, organization string) (string, err
 	case user.ProviderDisplayName != "":
 		return user.ProviderDisplayName, nil
 	case user.ID == "":
-		return "", fmt.Errorf("Azure DevOps sign in: %s did not accept the credentials", organization)
+		return "", fmt.Errorf("azure devops: sign in: %s did not accept the credentials", organization)
 	}
 	return user.ID, nil
 }

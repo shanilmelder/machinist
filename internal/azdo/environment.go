@@ -1,6 +1,7 @@
 package azdo
 
 import (
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -18,7 +19,7 @@ import (
 // run's tools as AZURE_DEVOPS_TOKEN.
 func Environment(token, repository string) ([]string, error) {
 	if token == "" || strings.ContainsAny(token, "\r\n\x00") {
-		return nil, fmt.Errorf("Azure DevOps credentials require a token")
+		return nil, errors.New("azure devops: credentials require a token")
 	}
 	repo, err := parse(repository)
 	if err != nil {

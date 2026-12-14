@@ -175,7 +175,7 @@ func (s *ServicePrincipal) fetch(ctx context.Context) (string, time.Time, error)
 		return "", time.Time{}, &AuthError{Status: response.StatusCode, Detail: strings.TrimSpace(detail)}
 	}
 	if reply.AccessToken == "" || reply.ExpiresIn <= 0 {
-		return "", time.Time{}, &AuthError{Status: response.StatusCode, Err: errors.New("Entra ID answered with no access token")}
+		return "", time.Time{}, &AuthError{Status: response.StatusCode, Err: errors.New("entra id: answered with no access token")}
 	}
 	return reply.AccessToken, started.Add(time.Duration(reply.ExpiresIn) * time.Second), nil
 }
