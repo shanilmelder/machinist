@@ -423,9 +423,11 @@ func linearPoller(ctx context.Context, machinistConfig config.Config, loaded *fa
 	}, nil
 }
 
-// githubIssuesPoller validates the github_issues section against the factory
-// and github.repositories, and builds a sources.Poller backed by either the
-// GitHub App installation token or GH_TOKEN.
+// githubIssuesPoller validates the github_issues section against the factory,
+// and builds a sources.Poller backed by either the GitHub App installation
+// token or GH_TOKEN. It watches the connected GitHub repositories, those in
+// config.yaml and those added in the web app, or github_issues.repositories
+// of them.
 func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, app *githubapp.App, intake *sources.Intake, store *tickets.Store, log io.Writer) (*sources.Poller, error) {
 	ghIssues := machinistConfig.GitHubIssues
 	if !ghIssues.Enabled() {
@@ -452,29 +454,9 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 	if required := loadedPreset.RequiredInputs(); len(required) > 0 {
 		return nil, fmt.Errorf("github_issues.pipeline %q declares required inputs (%s) and cannot be used with GitHub Issues", preset, strings.Join(required, ", "))
 	}
-	repos := ghIssues.Repositories
-	if len(repos) == 0 {
-		repos = machinistConfig.GitHub.Repositories
-	}
-	if len(repos) == 0 {
-		return nil, errors.New("github_issues: set at least one repository in github.repositories")
-	}
-	watched := make([]string, 0, len(repos))
-	for _, repo := range repos {
-		idx := slices.IndexFunc(machinistConfig.GitHub.Repositories, func(listed string) bool {
-			return strings.EqualFold(listed, repo)
-		})
-		if idx < 0 {
-			return nil, fmt.Errorf("github_issues.repositories: %s must also be listed in github.repositories", repo)
-		}
-		canonical := machinistConfig.GitHub.Repositories[idx]
-		if !slices.ContainsFunc(watched, func(seen string) bool { return strings.EqualFold(seen, canonical) }) {
-			watched = append(watched, canonical)
-		}
-	}
+	only := slices.Clone(ghIssues.Repositories)
 	tracker := &sources.GitHubIssues{
 		Token:           token,
-		Repositories:    watched,
 		Label:           ghIssues.EffectiveLabel(),
 		InProgressLabel: ghIssues.InProgressLabel,
 	}
@@ -482,13 +464,12 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		tracker.TokenFor = app.CachedToken
 		tracker.Token = ""
 	}
-	return &sources.Poller{
+	poller := &sources.Poller{
 		Tracker: tracker,
 		Rules: sources.TrackerRules{
 			AllowedUsers:         slices.Clone(ghIssues.AllowedUsers),
 			CaseInsensitiveUsers: true,
 			Preset:               preset,
-			Repositories:         watched,
 		},
 		Intake:         intake,
 		Store:          store,
@@ -496,7 +477,16 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 		MaxJobsPerHour: ghIssues.EffectiveMaxJobsPerHour(),
 		PublicURL:      machinistConfig.Server.PublicURL,
 		Log:            log,
-	}, nil
+	}
+	// The watched repositories are read at each poll, from the poller's
+	// intake as it stands then, so one connected or removed in the web app
+	// is followed without a restart.
+	watched := func(ctx context.Context) ([]string, error) {
+		return poller.Intake.WatchedGitHub(ctx, only)
+	}
+	tracker.Watch = watched
+	poller.Repositories = watched
+	return poller, nil
 }
 
 // loadApp loads the GitHub App, when one is configured. Its tokens last an

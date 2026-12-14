@@ -592,8 +592,17 @@ github_issues:
 	if gi.Label != "auto-fix" || gi.InProgressLabel != "working" || gi.Preset != "fast" || gi.PollSeconds != 30 || gi.MaxJobsPerHour != 5 {
 		t.Fatalf("explicit github_issues = %+v", gi)
 	}
-	if strings.Join(gi.Repositories, ",") != "owner/two" {
-		t.Fatalf("repositories = %v, want [owner/two]", gi.Repositories)
+	// The subset is matched to the connected repositories at each poll, so
+	// it keeps its first spelling and drops a repeat in another case.
+	if strings.Join(gi.Repositories, ",") != "Owner/Two" {
+		t.Fatalf("repositories = %v, want [Owner/Two]", gi.Repositories)
+	}
+
+	// Repositories added in the web app are watched too, so neither
+	// github.repositories nor a subset of it is needed.
+	writeTestFile(t, path, "github:\n  handle: bot\ngithub_issues:\n  allowed_users: [alice]\n  repositories: [owner/added-in-the-web-app]\n")
+	if loaded, err = LoadConfig(path); err != nil || strings.Join(loaded.GitHubIssues.Repositories, ",") != "owner/added-in-the-web-app" {
+		t.Fatalf("github_issues without github.repositories = %+v, %v", loaded.GitHubIssues, err)
 	}
 
 	// Missing GH_TOKEN passes LoadConfig, fails CheckCredentials(false), passes CheckCredentials(true).
@@ -618,9 +627,7 @@ github_issues:
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  poll_seconds: 5\n", "poll_seconds"},
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  poll_seconds: -1\n", "poll_seconds"},
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  max_jobs_per_hour: -1\n", "max_jobs_per_hour"},
-		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  repositories: [owner/other]\n", "must also be listed in github.repositories"},
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  repositories: [not-a-repo]\n", "invalid repository"},
-		{"github:\n  handle: bot\ngithub_issues:\n  allowed_users: [alice]\n", "github.repositories"},
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  label: machinist\n  in_progress_label: Machinist\n", "in_progress_label"},
 		{"github:\n  repositories: [owner/one]\ngithub_issues:\n  allowed_users: [alice]\n  token: secret\n", "unknown key token"},
 	} {

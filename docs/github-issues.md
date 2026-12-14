@@ -26,21 +26,20 @@ repositories you want to watch, or a `GH_TOKEN` in the control plane's environme
 
 ### 2. Add the `github_issues` section
 
-Add a `github_issues` section to `config.yaml`. Every watched repository must be listed in
-`github.repositories`:
+Add a `github_issues` section to `config.yaml`. It watches every connected GitHub repository:
+those in `github.repositories` and those added on **Settings → Repositories**. The list is read
+at each poll, so a repository you connect or remove in the web app is followed from the next
+poll, with no reload:
 
 ```yaml
 github:
   handle: machinist-bot
-  repositories:
-    - owner/app
-    - owner/docs
 
 github_issues:
   label: machinist
   allowed_users:
     - your-github-login
-  # repositories: [owner/app]     # optional subset of github.repositories
+  # repositories: [owner/app]     # optional; only these of the connected repositories
   # pipeline: default             # optional; defaults to the default pipeline
   # in_progress_label: in-progress
   # poll_seconds: 60
@@ -51,7 +50,7 @@ github_issues:
 | --- | --- |
 | `label` | Trigger label on open issues that starts a job. Matched case-insensitively. Defaults to `machinist` |
 | `allowed_users` | Required non-empty list of GitHub logins (matched case-insensitively) allowed to trigger jobs by applying `label` and to restart jobs with follow-up comments |
-| `repositories` | Optional subset of `github.repositories` to watch. Defaults to every repository in `github.repositories` |
+| `repositories` | Optional: watch only these of the connected GitHub repositories, matched case-insensitively. A name that is not connected is not watched until it is; the GitHub Issues setup check names it. Defaults to every connected GitHub repository |
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
@@ -60,9 +59,9 @@ github_issues:
 Startup (and `machinist reload`) rejects the configuration if `github_issues` is configured with
 an empty `allowed_users`, if no `github.app` or `GH_TOKEN` is available, if `in_progress_label`
 matches `label`, if `poll_seconds` is under `10`, if `max_jobs_per_hour` is not positive, if
-`github.repositories` is empty, if `github_issues.repositories` names a repository outside
-`github.repositories`, if `pipeline` does not exist, or if `pipeline` declares
-required inputs with no `default:`.
+`github_issues.repositories` names something that is not an `owner/name` repository, if
+`pipeline` does not exist, or if `pipeline` declares required inputs with no `default:`. With
+no GitHub repository connected yet, it starts and watches nothing, and the setup check says so.
 
 ### 3. Apply and check that it works
 

@@ -470,13 +470,6 @@ func effectiveGitHubIssuesPreset(cfg config.Config) string {
 	return cfg.Server.EffectiveDefaultPipeline()
 }
 
-func effectiveGitHubIssuesRepositories(cfg config.Config) []string {
-	if len(cfg.GitHubIssues.Repositories) > 0 {
-		return cfg.GitHubIssues.Repositories
-	}
-	return cfg.GitHub.Repositories
-}
-
 func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prevActive bool, nextCfg config.Config, nextAppHash [32]byte, nextActive bool) bool {
 	if prevActive != nextActive {
 		return true
@@ -492,7 +485,7 @@ func githubIssuesPollerChanged(prevCfg config.Config, prevAppHash [32]byte, prev
 		prev.InProgressLabel != next.InProgressLabel ||
 		!slices.Equal(prev.AllowedUsers, next.AllowedUsers) ||
 		effectiveGitHubIssuesPreset(prevCfg) != effectiveGitHubIssuesPreset(nextCfg) ||
-		!slices.Equal(effectiveGitHubIssuesRepositories(prevCfg), effectiveGitHubIssuesRepositories(nextCfg)) ||
+		!slices.Equal(prev.Repositories, next.Repositories) ||
 		prev.PollInterval() != next.PollInterval() ||
 		prev.EffectiveMaxJobsPerHour() != next.EffectiveMaxJobsPerHour() ||
 		prev.Token != next.Token

@@ -187,12 +187,33 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	ghIssues := SetupCheck{Name: "GitHub Issues", OK: st.githubIssues != nil}
 	if st.githubIssues != nil {
 		label := st.config.GitHubIssues.EffectiveLabel()
-		watched := watchedGitHubIssueRepos(st.config)
+		watched, err := s.watchedGitHubIssueRepos(ctx, st.config)
+		if err != nil {
+			return setup, err
+		}
 		repoWord := "repositories"
 		if len(watched) == 1 {
 			repoWord = "repository"
 		}
 		ghIssues.Detail = fmt.Sprintf("On. Open issues labeled %q in %d watched %s start jobs.", label, len(watched), repoWord)
+		if len(watched) == 0 {
+			ghIssues.OK = false
+			ghIssues.Detail = "On, but no GitHub repository it may watch is connected."
+			ghIssues.Fix = "Add one on the Repositories page."
+		}
+		var missing []string
+		for _, name := range st.config.GitHubIssues.Repositories {
+			if !slices.ContainsFunc(watched, func(repository string) bool { return strings.EqualFold(repository, name) }) {
+				missing = append(missing, name)
+			}
+		}
+		switch len(missing) {
+		case 0:
+		case 1:
+			ghIssues.Detail += fmt.Sprintf(" github_issues.repositories names %s, which is not connected.", missing[0])
+		default:
+			ghIssues.Detail += fmt.Sprintf(" github_issues.repositories names %s, which are not connected.", strings.Join(missing, ", "))
+		}
 	} else {
 		ghIssues.Detail = "Off. This is optional."
 		ghIssues.Fix = "Add a github_issues section to config.yaml with allowed_users to start jobs from labeled GitHub issues."

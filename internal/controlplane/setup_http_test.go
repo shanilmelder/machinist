@@ -272,26 +272,42 @@ func TestSetupIncludesLinearProjectsHintAndGitHubIssuesCheck(t *testing.T) {
 		t.Fatalf("github issues off check = %+v", ghIssues)
 	}
 
-	// On with inherited github.repositories (single repo).
-	f.server.config.GitHub.Repositories = []string{"owner/repo"}
+	// On with nothing connected to watch: it says how to fix that.
+	f.server.intake.Update("default", nil, f.server.factory.Preset)
 	f.server.config.GitHubIssues = config.GitHubIssues{AllowedUsers: []string{"alice"}}
 	f.server.githubIssues = &sources.Poller{}
+	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
+	ghIssues = check(setup, "GitHub Issues")
+	if ghIssues.OK || !strings.Contains(ghIssues.Detail, "no GitHub repository") || !strings.Contains(ghIssues.Fix, "Repositories page") {
+		t.Fatalf("github issues on with nothing to watch = %+v", ghIssues)
+	}
+
+	// On with a repository added in the web app, and an Azure DevOps one it
+	// does not watch.
+	for _, repo := range []string{"owner/repo", "dev.azure.com/org/project/repo"} {
+		if err := f.store.AddRepository(t.Context(), repo, "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
 	ghIssues = check(setup, "GitHub Issues")
 	if !ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, `"machinist"`) || !strings.Contains(ghIssues.Detail, "1 watched repository") {
 		t.Fatalf("github issues on (1 repo) = %+v", ghIssues)
 	}
 
-	// On with custom label and multiple watched repos.
-	f.server.config.GitHub.Repositories = []string{"owner/repo", "owner/docs"}
+	// On with custom label and a subset, one name of which is not connected.
+	if err := f.store.AddRepository(t.Context(), "owner/docs", "alice"); err != nil {
+		t.Fatal(err)
+	}
 	f.server.config.GitHubIssues = config.GitHubIssues{
 		Label:        "agent-work",
 		AllowedUsers: []string{"alice"},
-		Repositories: []string{"owner/repo", "owner/docs"},
+		Repositories: []string{"owner/repo", "Owner/Docs", "owner/gone"},
 	}
 	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
 	ghIssues = check(setup, "GitHub Issues")
-	if !ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, `"agent-work"`) || !strings.Contains(ghIssues.Detail, "2 watched repositories") {
+	if !ghIssues.OK || ghIssues.Required || !strings.Contains(ghIssues.Detail, `"agent-work"`) || !strings.Contains(ghIssues.Detail, "2 watched repositories") ||
+		!strings.Contains(ghIssues.Detail, "github_issues.repositories names owner/gone, which is not connected.") {
 		t.Fatalf("github issues on (2 repos) = %+v", ghIssues)
 	}
 }

@@ -271,8 +271,10 @@ export function GitHubPage({ onSignedOut }) {
             <Facts label="GitHub Issues settings">
               <Fact name="Trigger label" hint="github_issues.label: applying this label to an open issue queues a job."><code>{issues.label}</code></Fact>
               {issues.in_progress_label && <Fact name="In-progress label" hint="github_issues.in_progress_label: applied while a job is running."><code>{issues.in_progress_label}</code></Fact>}
-              <Fact name="Watched repositories" hint="Open issues in these repositories are polled.">
-                <ul className="settings-values">{(issues.repositories || []).map(repo => <li key={repo}><code>{repo}</code></li>)}</ul>
+              <Fact name="Watched repositories" hint="Every connected GitHub repository, or those of them github_issues.repositories names. One connected on the Repositories page is watched from the next poll.">
+                {issues.repositories?.length
+                  ? <ul className="settings-values">{issues.repositories.map(repo => <li key={repo}><code>{repo}</code></li>)}</ul>
+                  : <span>None yet. Connect a GitHub repository on the <a href="#/settings/repositories">Repositories</a> page.</span>}
               </Fact>
               <Fact name="Allowed users" hint="Only their label applications and follow-up comments start jobs.">
                 <ul className="settings-values">{(issues.allowed_users || []).map(user => <li key={user}><code>{user}</code></li>)}</ul>

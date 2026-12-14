@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -92,6 +93,27 @@ func (i *Intake) repository(ctx context.Context, name string) (string, bool, err
 		}
 	}
 	return "", false, nil
+}
+
+// WatchedGitHub lists the connected GitHub repositories, by their connected
+// names: every one, or those of only that name in any case. only's names that
+// are not connected are left out.
+func (i *Intake) WatchedGitHub(ctx context.Context, only []string) ([]string, error) {
+	connected, err := i.Connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	watched := connected[:0]
+	for _, repository := range connected {
+		if forge.ProviderOf(repository) != forge.GitHub {
+			continue
+		}
+		if len(only) > 0 && !slices.ContainsFunc(only, func(name string) bool { return strings.EqualFold(name, repository) }) {
+			continue
+		}
+		watched = append(watched, repository)
+	}
+	return watched, nil
 }
 
 // Connected lists the repositories Machinist works on: the ones in
