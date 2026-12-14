@@ -182,6 +182,19 @@ func TestLoadConfigReadsTheGitHubApp(t *testing.T) {
 	}
 }
 
+func TestLoadConfigReadsTheRunnerImage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	writeTestFile(t, path, "server:\n  runner_image: ' registry.example/machinist/runner '\n")
+	loaded, err := LoadConfig(path)
+	if err != nil || loaded.Server.RunnerImage != "registry.example/machinist/runner" {
+		t.Fatalf("runner_image = %q, err = %v", loaded.Server.RunnerImage, err)
+	}
+	writeTestFile(t, path, "server:\n  runner_image: \"registry.example/runner; rm -rf /\"\n")
+	if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "runner_image") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestLoadConfigReadsUserApps(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "config.yaml")

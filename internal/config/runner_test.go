@@ -66,6 +66,32 @@ func TestRunnerTokenReadsTrimmedFile(t *testing.T) {
 	}
 }
 
+// A runner in Docker can take its token from .env, with no token file at all.
+func TestRunnerTokenPrefersTheEnvironment(t *testing.T) {
+	runner, directory, err := loadRunnerBody(t, runnerBase+"login: true\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(RunnerTokenEnv, " env-token\n")
+	if token, err := runner.Token(); err != nil || token != "env-token" {
+		t.Fatalf("token = %q, err = %v with no token file", token, err)
+	}
+	writeTestFile(t, filepath.Join(directory, "runner.token"), "file-token\n")
+	if token, err := runner.Token(); err != nil || token != "env-token" {
+		t.Fatalf("token = %q, err = %v", token, err)
+	}
+	t.Setenv(RunnerTokenEnv, "")
+	if token, err := runner.Token(); err != nil || token != "file-token" {
+		t.Fatalf("token = %q, err = %v without the variable", token, err)
+	}
+}
+
+func TestLoadRunnerKeepsItsTokenFromSteps(t *testing.T) {
+	if _, _, err := loadRunnerBody(t, runnerBase+"env: [MACHINIST_RUNNER_TOKEN]\n"); err == nil || !strings.Contains(err.Error(), "steps must never get it") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestLoadRunnerNamesOldKeys(t *testing.T) {
 	for _, test := range []struct{ body, key string }{
 		{runnerBase + "executors:\n  codex:\n    command: [codex]\n", "executors"},

@@ -113,8 +113,11 @@ type CreatedRunner struct {
 	Token string `json:"token"`
 	Name  string `json:"name"`
 	// ControlPlane is the address the runner dials, for its runner.yaml.
-	ControlPlane string     `json:"control_plane"`
-	Runners      []MyRunner `json:"runners"`
+	ControlPlane string `json:"control_plane"`
+	// RunnerImage is the image to run the runner in Docker, from
+	// server.runner_image; empty when it is not set.
+	RunnerImage string     `json:"runner_image,omitempty"`
+	Runners     []MyRunner `json:"runners"`
 }
 
 func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenName string) {
@@ -156,8 +159,28 @@ func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		Token:        token,
 		Name:         name,
 		ControlPlane: s.controlPlaneURL(r),
+		RunnerImage:  runnerImage(s.state().config.Server.RunnerImage, s.version),
 		Runners:      runners,
 	})
+}
+
+// releaseVersion is a published version, such as 0.1.18 or v1.2.3, which the
+// runner image is tagged with. A development build has no such tag.
+var releaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// runnerImage is image tagged with the control plane's version, so a new
+// runner matches it, unless image names its own tag or digest.
+func runnerImage(image, version string) string {
+	if image == "" || strings.Contains(image, "@") {
+		return image
+	}
+	if strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {
+		return image
+	}
+	if releaseVersion.MatchString(version) {
+		return image + ":" + version
+	}
+	return image
 }
 
 // controlPlaneURL is the address a runner should dial: the public URL when

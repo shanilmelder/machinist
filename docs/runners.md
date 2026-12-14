@@ -85,8 +85,19 @@ named on the Runners page and on the job's page, with the harnesses or labels th
 
 With [GitHub sign-in](configuration.md), each person can connect a machine of their own:
 on the Runners page, **My runners → Add runner** makes a runner token that belongs to them,
-shown once along with the `runner.yaml` and commands to start it. Their jobs then run on
-their own runners, with that machine's logins (`login: true`), and nowhere else.
+shown once along with the setup to start it. Their jobs then run on their own runners, with
+that machine's logins (`login: true`), and nowhere else.
+
+The setup comes two ways:
+
+- **In Docker**: a `compose.yaml`, a `runner.yaml`, a `.env` that holds the token as
+  `MACHINIST_RUNNER_TOKEN`, and the commands to start it and sign in to Claude inside the
+  container. Steps never see the token, and the agents' logins stay in the `home` volume
+  across upgrades. Keep `.env` out of git. Set
+  [`server.runner_image`](configuration.md) so the `compose.yaml` names your runner image;
+  without it, the page asks the person to fill it in.
+- **On this machine**: a `runner.yaml` and commands for the `machinist` binary, using the
+  logins already on the machine.
 
 A runner takes a job when:
 

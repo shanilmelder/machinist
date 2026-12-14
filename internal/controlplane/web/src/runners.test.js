@@ -135,3 +135,18 @@ test("Runners shows each runner's label pills and missing label warnings", async
   assert.match(html, /1 run is waiting for a runner with label gpu\. No online runner has it\./);
   assert.match(html, /Add the label to a runner in runner\.yaml/);
 });
+
+test("the Docker setup takes the token from .env and names the image", async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
+  context.after(() => server.close());
+  const { personalRunnerDockerSetup, runnerImagePlaceholder } = await server.ssrLoadModule("/src/my-runners.jsx");
+  const setup = personalRunnerDockerSetup("https://cp.example", "mch_abc", "registry.example/runner:0.1.18");
+  assert.match(setup.compose, /image: registry\.example\/runner:0\.1\.18/);
+  assert.match(setup.compose, /MACHINIST_RUNNER_TOKEN: \$\{MACHINIST_RUNNER_TOKEN\}/);
+  assert.match(setup.compose, /- runner:\/runner/);
+  assert.match(setup.config, /^control_plane: https:\/\/cp\.example$/m);
+  assert.doesNotMatch(setup.config, /token_file|mch_abc/, "the token stays out of runner.yaml");
+  assert.doesNotMatch(setup.compose, /mch_abc/, "the token stays out of compose.yaml");
+  assert.equal(setup.env, "MACHINIST_RUNNER_TOKEN=mch_abc");
+  assert.ok(personalRunnerDockerSetup("https://cp.example", "mch_abc", "").compose.includes(`image: ${runnerImagePlaceholder}`));
+});

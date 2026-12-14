@@ -117,8 +117,13 @@ type Server struct {
 	CheckpointRetentionDays *int   `yaml:"checkpoint_retention_days"`
 	TLSCert                 string `yaml:"tls_cert"`
 	TLSKey                  string `yaml:"tls_key"`
-	runTimeout              time.Duration
-	configDir               string
+	// RunnerImage is the runner container image people pull to run a runner
+	// in Docker, such as registry.example.com/machinist/runner. Without a tag,
+	// the control plane's own version is used. The Add runner page puts it in
+	// its Docker setup.
+	RunnerImage string `yaml:"runner_image"`
+	runTimeout  time.Duration
+	configDir   string
 }
 
 // EffectiveDefaultPipeline returns the configured default pipeline name,
@@ -539,6 +544,10 @@ func applyServerDefaults(server Server, getenv func(string) string) (Server, err
 			return Server{}, errors.New("public_url must be an http or https URL")
 		}
 		server.PublicURL = strings.TrimRight(server.PublicURL, "/")
+	}
+	server.RunnerImage = strings.TrimSpace(server.RunnerImage)
+	if strings.ContainsAny(server.RunnerImage, " \t\r\n'\"") {
+		return Server{}, errors.New("runner_image must be an image reference such as registry.example.com/machinist/runner")
 	}
 	server.Listen = strings.TrimSpace(server.Listen)
 	if server.Listen == "" {

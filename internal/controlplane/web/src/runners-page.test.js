@@ -132,7 +132,7 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
     requests.push({ url, method: options.method || "GET", body });
     if (url === "/api/v1/me/runners" && options.method === "POST") {
       mine = [{ name: body.name, shareable: body.shareable, prefix: "mrt_ab", created_at: "2026-12-07T00:00:00Z" }];
-      return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runners: mine });
+      return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runner_image: "registry.example/machinist/runner:1.2.3", runners: mine });
     }
     if (url === "/api/v1/me/runners") return reply(200, { runners: mine });
     if (url.startsWith("/api/v1/me/runners/") && options.method === "PATCH") {
@@ -180,6 +180,15 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
   assert.ok(reveal, "shows the setup once");
   assert.match(reveal.textContent, /control_plane: https:\/\/machinist\.example/);
   assert.match(reveal.textContent, /mrt_secret/);
+  // Docker first: the image, and the token in .env alone.
+  assert.equal(reveal.querySelector('[role="tab"][aria-selected="true"]').textContent, "In Docker");
+  assert.match(reveal.textContent, /image: registry\.example\/machinist\/runner:1\.2\.3/);
+  assert.match(reveal.textContent, /MACHINIST_RUNNER_TOKEN=mrt_secret/);
+  assert.equal(reveal.querySelector(".form-error"), null, "an image is named, so nothing to replace");
+  await act(async () => [...reveal.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === "On this machine").click());
+  assert.match(reveal.textContent, /token_file: \.machinist\/runner\.token/);
+  assert.match(reveal.textContent, /machinist runner start/);
+  assert.doesNotMatch(reveal.textContent, /compose\.yaml/);
 
   const share = document.querySelector('ul[aria-label="My runners"] input[type="checkbox"]');
   assert.equal(share.checked, false);
