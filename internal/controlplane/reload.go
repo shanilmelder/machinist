@@ -669,7 +669,8 @@ func presetsEqual(a, b factory.Preset) bool {
 		maps.EqualFunc(a.Inputs, b.Inputs, inputsEqual) &&
 		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
 		slices.EqualFunc(a.Steps, b.Steps, stepsEqual) &&
-		budgetsEqual(a.Budget, b.Budget)
+		budgetsEqual(a.Budget, b.Budget) &&
+		slices.Equal(a.Keep, b.Keep)
 }
 
 func budgetsEqual(a, b *runner.Budget) bool {

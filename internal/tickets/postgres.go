@@ -516,6 +516,13 @@ var postgresMigrations = []postgresMigration{
   updated_at TEXT NOT NULL)`,
 		},
 	},
+	{
+		// The control-directory paths a pipeline keeps across a resume.
+		version: 21,
+		statements: []string{
+			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS kept BYTEA`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

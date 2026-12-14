@@ -582,6 +582,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		ResumeFromStep: claim.Run.ResumeFromStep,
 		Checkpoint:     checkpoint,
 		Budget:         preset.Budget,
+		Keep:           slices.Clone(preset.Keep),
 	}, nil
 }
 

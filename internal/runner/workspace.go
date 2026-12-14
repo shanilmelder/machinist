@@ -365,7 +365,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				}
 				extraFiles = append(extraFiles, step.Gate.Details)
 			}
-			cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, extraFiles...)
+			cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, request.Keep, extraFiles...)
 			if cpErr != nil {
 				if errors.Is(cpErr, errCheckpointTooLarge) {
 					fail(index, fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr))
@@ -481,7 +481,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 					output.Report = &protocol.Report{Outcome: protocol.OutcomeFailed, Summary: summary, FailedStep: step.Name}
 				}
 				if canCheckpointStep(request.Steps, index) {
-					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name); cpErr == nil {
+					if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, request.Keep); cpErr == nil {
 						output.Checkpoint = cp
 					}
 				}
