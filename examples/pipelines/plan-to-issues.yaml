@@ -1,25 +1,35 @@
 # Plan, then file issues: a planner agent breaks a goal too large for one pull
 # request into small tasks, a person approves the plan, and `machinist
-# file-issues` files each task as a GitHub issue in the job's repository, with
-# what blocks it. The job changes no code itself.
+# file-issues` files each task with what blocks it: as a GitHub issue in the
+# job's repository, or, on Azure DevOps, as an Azure Boards work item in the
+# repository's project. The job changes no code itself.
 #
-# Once the plan is approved and filed, Machinist starts each issue's job when
-# the issues it is blocked by have closed: the unblocked ones at once, the rest
-# as their pull requests merge. This needs Machinist to watch the repository's
-# GitHub issues (github_issues). The issue the job came from gets a checklist.
+# Once the plan is approved and filed, Machinist starts each task's job when
+# the tasks it is blocked by are done: the unblocked ones at once, the rest as
+# their pull requests merge. This needs Machinist to watch the repository's
+# GitHub issues (github_issues), or its project on Azure Boards
+# (azure_devops.boards). The issue or work item the job came from gets a
+# checklist.
+#
+# On Azure DevOps, each task is a User Story, Product Backlog Item, Requirement
+# or Issue, whichever the project's process has; set work_item_type for
+# another. A template's labels become tags.
 #
 # Set the template input to an issue template, such as feature or
 # bug_report.yml, and the planner writes each task in its sections, and each
 # issue gets its title prefix, labels and assignees. The repository's own
 # template of that name in .github/ISSUE_TEMPLATE wins; else Machinist's shared
 # prompt prompts/<name>.md, edited in Settings -> Pipelines and agents.
-description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue for Machinist to work in order.
+description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue or Azure Boards work item for Machinist to work in order.
 timeout: 1h
 rules: [rules]
 
 inputs:
   template:
     description: An issue template for each issue to follow, by name (feature, bug_report.yml) - the repository's in .github/ISSUE_TEMPLATE, else the shared prompt prompts/<name>.md - or prompts/<name>; empty for none
+    default: ""
+  work_item_type:
+    description: On Azure DevOps, the work item type to file each task as, such as User Story; empty for the project process's type for product work
     default: ""
 steps:
   - name: checkout
@@ -39,15 +49,18 @@ steps:
 
   - name: approve-plan
     gate:
-      message: File these tasks as GitHub issues?
+      message: File these tasks?
       details: plan.md
       timeout: 72h
 
   - name: file-issues
     timeout: 10m
     run: |
+      set --
       if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
-        machinist file-issues --template "$MACHINIST_INPUT_TEMPLATE"
-      else
-        machinist file-issues
+        set -- "$@" --template "$MACHINIST_INPUT_TEMPLATE"
       fi
+      if [ -n "$MACHINIST_INPUT_WORK_ITEM_TYPE" ]; then
+        set -- "$@" --type "$MACHINIST_INPUT_WORK_ITEM_TYPE"
+      fi
+      machinist file-issues "$@"

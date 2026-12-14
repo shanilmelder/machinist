@@ -180,7 +180,8 @@ azure_devops:
 ```
 
 Machinist signs in to Azure Boards as itself, so `boards` needs its own sign-in, and a
-personal access token needs **Work Items: Read & write** too. A service principal needs to
+personal access token needs **Work Items: Read & write** too. So does each person's token,
+for [plans](#plans) filed in their jobs. A service principal needs to
 edit work items in the projects it reads. Each repository must be connected.
 
 - **Routing**: the deepest listed area path that holds the work item wins, then its project.
@@ -204,6 +205,34 @@ linked that Azure DevOps account, with its token, on **My Account** (see [Linked
 and their runner, as their other jobs do. A work item tagged by someone with no linked
 account starts a job that belongs to no one, which uses Machinist's own sign-in and the
 shared runners.
+
+### Plans
+
+The [`plan-to-issues`](pipelines.md#plan-then-file-issues) pipeline works on Azure DevOps
+repositories too. Its `file-issues` step files each task of the approved plan as a work item
+in the repository's project, with the job's own token:
+
+- **Type**: the project process's type for product work: *User Story* (Agile), *Product
+  Backlog Item* (Scrum), *Requirement* (CMMI) or *Issue* (Basic). Set the pipeline's
+  `work_item_type` input for another, such as `Task`; a type the project lacks fails the step
+  and names the types it has.
+- **Links**: a task links the work items it waits on as its **Predecessors**, and the work item
+  the job came from, if any, as its **Parent**. Its description says what it waits on too.
+- **Text**: the task's text, in Markdown where the organization keeps descriptions in
+  Markdown, and else as plain HTML.
+- **Templates**: a template's `title` prefix applies, and its `labels` become tags, without
+  the `machinist` tag, so a task that waits is not started early. Its `assignees` are left off:
+  assign work items in Azure Boards.
+- **Again**: a task whose title an open work item of that type already has keeps it, so filing
+  again files nothing twice.
+
+Machinist then starts each work item once the work items it waits on are done, as it does for
+GitHub issues: the ones that wait on nothing at once, the rest as their pull requests merge. A
+work item in a *Resolved*, *Completed* or *Removed* state counts as done, whoever moved it, so
+remove one to skip it. Starting one tags it `machinist` and moves it to *In Progress*, and the
+job belongs to the person whose plan filed it. This needs the project's repository among
+`boards`' routes, so Machinist watches it on Azure Boards; without `boards`, the work items
+are filed and nothing starts them.
 
 ## Agents and MCP
 

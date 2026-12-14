@@ -42,6 +42,12 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- `plan-to-issues` works on Azure DevOps repositories: `machinist file-issues` files each task
+  as an Azure Boards work item in the repository's project (a User Story, Product Backlog
+  Item, Requirement or Issue, as the process has, or the new `work_item_type` input), linked
+  to the work items it waits on as predecessors and to the job's work item as its parent.
+  Azure Boards then starts each one once those are done, as GitHub Issues does. The plan's
+  approval now asks "File these tasks?".
 - Sign in with Microsoft: people sign in with a work account in Microsoft Entra ID, or a
   personal Microsoft account, beside GitHub. Turn it on with `auth.microsoft` and an app
   registration; `auth.microsoft.tenants` limits which organizations may sign in. See

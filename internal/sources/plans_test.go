@@ -1,11 +1,14 @@
 package sources
 
 import (
+	"bytes"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -130,4 +133,97 @@ func (p *ghPolling) hasJob(t *testing.T, number int) bool {
 	t.Helper()
 	_, err := p.store.TicketBySourceKey(t.Context(), "github:owner/repo#"+strconv.Itoa(number))
 	return err == nil
+}
+
+func TestAnAzurePlansWorkItemsStartOnceWhatTheyWaitOnIsDone(t *testing.T) {
+	boards, fake := newBoards(t)
+	store, err := tickets.Open(filepath.Join(t.TempDir(), "tickets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	repos := boards.Routes.Repositories()
+	for _, repo := range repos {
+		giveProject(t, store, repo)
+	}
+	// The plan filed two User Stories, untagged: a person approved them in
+	// the plan instead.
+	fake.items[10] = workItem(10, "User Story", "New", "", `Platform`, boardsSince.Add(-time.Hour))
+	fake.items[11] = workItem(11, "User Story", "New", "", `Platform`, boardsSince.Add(-time.Hour))
+	fake.items[11].Fields.Title = "Add sign-up"
+	const repo = "dev.azure.com/contoso/Platform/api"
+	plan := approvedPlan(t, store, repo, "10 11<10")
+
+	var log bytes.Buffer
+	poller := &Poller{
+		Tracker: boards,
+		Rules:   TrackerRules{CaseInsensitiveUsers: true, Repositories: repos},
+		Intake: &Intake{
+			Store:         store,
+			DefaultPreset: "default",
+			Repositories:  repos,
+			Presets:       func(name string) (factory.Preset, bool) { return factory.Preset{Name: name}, name == "default" },
+		},
+		Store:          store,
+		Interval:       time.Minute,
+		MaxJobsPerHour: 10,
+		Log:            &log,
+		now:            func() time.Time { return boardsSince },
+	}
+	poll := func() {
+		t.Helper()
+		if err := poller.Poll(t.Context()); err != nil {
+			t.Fatalf("poll: %v\n%s", err, log.String())
+		}
+	}
+	jobFor := func(id int) (tickets.Ticket, bool) {
+		ticket, err := store.TicketBySourceKey(t.Context(), AzureBoardsName+":Platform/"+strconv.Itoa(id))
+		return ticket, err == nil
+	}
+
+	poll()
+	first, ok := jobFor(10)
+	if !ok || first.ParentTicketID != plan.ID || first.Repo != repo {
+		t.Fatalf("job for 10 = %+v (%v)\nlog:\n%s", first, ok, log.String())
+	}
+	if _, ok := jobFor(11); ok {
+		t.Fatal("a work item that waits started")
+	}
+	// The next poll says the job started: it tags the work item and moves it
+	// to Active, so the poll after keeps its job going.
+	poll()
+	if item := fake.items[10]; !strings.Contains(item.Fields.Tags, "machinist") || item.Fields.State != "Active" {
+		t.Fatalf("work item 10 = %+v", item.Fields)
+	}
+	poll()
+	if again, _ := store.Ticket(t.Context(), first.ID); again.State == tickets.StateCancelled {
+		t.Fatalf("the job for 10 was cancelled\nlog:\n%s", log.String())
+	}
+
+	// 10 is done: 11 starts.
+	if _, err := store.Cancel(t.Context(), first.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.items[10].Fields.State = "Closed"
+	fake.mu.Unlock()
+	poll()
+	second, ok := jobFor(11)
+	if !ok || second.Title != "Add sign-up" || second.ParentTicketID != plan.ID {
+		t.Fatalf("job for 11 = %+v (%v)\nlog:\n%s", second, ok, log.String())
+	}
+}
+
+func TestGitHubIssuesLeavesAnAzurePlanAlone(t *testing.T) {
+	p := newGHPolling(t)
+	const repo = "dev.azure.com/contoso/Platform/api"
+	giveProject(t, p.store, repo)
+	approvedPlan(t, p.store, repo, "10 11<10")
+	if err := p.store.SetPlannedIssue(t.Context(), repo, 10, tickets.PlannedStarted, ""); err != nil {
+		t.Fatal(err)
+	}
+	p.poll(t)
+	if open, err := p.store.OpenPlannedIssues(t.Context()); err != nil || len(open) != 2 || open[0].State != tickets.PlannedStarted {
+		t.Fatalf("open planned issues = %+v, err = %v", open, err)
+	}
 }

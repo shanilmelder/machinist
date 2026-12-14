@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -36,6 +37,13 @@ func (p *Poller) plans(ctx context.Context) error {
 		state[key(issue.Repo, issue.Number)] = issue.State
 	}
 	var failures []error
+	// Each tracker follows the plans of the repositories it serves: GitHub
+	// Issues reads none of Azure Boards' work items, nor Azure Boards any
+	// GitHub issue.
+	issues = slices.DeleteFunc(issues, func(issue tickets.PlannedIssue) bool {
+		_, reason := p.Rules.Route(Assignment{Repo: issue.Repo})
+		return reason != ""
+	})
 	for _, issue := range issues {
 		if issue.State != tickets.PlannedStarted {
 			continue
@@ -54,9 +62,6 @@ func (p *Poller) plans(ctx context.Context) error {
 	}
 	for _, issue := range issues {
 		if issue.State != tickets.PlannedWaiting {
-			continue
-		}
-		if _, reason := p.Rules.Route(Assignment{Repo: issue.Repo}); reason != "" {
 			continue
 		}
 		blocked, err := p.plannedBlocked(ctx, issue, func(number int) (string, bool) {
