@@ -197,24 +197,8 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	parent := parentIssue(options)
 
 	filed := make([]filedIssue, 0, len(tasks))
-	if options.Template != nil {
-		// The trigger label starts a job when the token's owner may start
-		// jobs, so a template that carries it would start blocked tasks
-		// before what they wait on closes.
-		if template := *options.Template; options.Label != "" && slices.Contains(template.Labels, options.Label) {
-			template.Labels = slices.DeleteFunc(slices.Clone(template.Labels), func(label string) bool { return label == options.Label })
-			fmt.Fprintf(options.Log, "Leaving %s's label %q off the issues: it would start blocked issues early, and Machinist starts each one itself once what it waits on closes\n", template.Path, options.Label)
-			options.Template = &template
-		}
-		for index := range tasks {
-			tasks[index].Title = options.Template.IssueTitle(tasks[index].Title)
-			if len(tasks[index].Title) > 256 {
-				return fmt.Errorf("task %d's title is longer than 256 characters with the template's %q", tasks[index].Number, options.Template.Title)
-			}
-			if missing := options.Template.missingSections(tasks[index].Body); len(missing) > 0 {
-				fmt.Fprintf(options.Log, "Task %d leaves out the sections %s of %s\n", tasks[index].Number, quoteAll(missing), options.Template.Path)
-			}
-		}
+	if options.Template, err = applyTemplate(options.Template, options.Label, tasks, options.Log); err != nil {
+		return err
 	}
 	for _, task := range tasks {
 		issue := filedIssue{Task: task}
@@ -246,6 +230,32 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	fmt.Fprintln(options.Log)
 	fmt.Fprint(options.Log, summary)
 	return writeResult(options.Control, summary)
+}
+
+// applyTemplate titles each task as the issue template does, and says which
+// tasks leave out its sections. It returns the template with the trigger
+// label taken off: that label starts a job when the token's owner may start
+// jobs, so it would start blocked tasks before what they wait on is done.
+func applyTemplate(template *IssueTemplate, label string, tasks []Task, log io.Writer) (*IssueTemplate, error) {
+	if template == nil {
+		return nil, nil
+	}
+	if label != "" && slices.ContainsFunc(template.Labels, func(have string) bool { return strings.EqualFold(have, label) }) {
+		kept := *template
+		kept.Labels = slices.DeleteFunc(slices.Clone(template.Labels), func(have string) bool { return strings.EqualFold(have, label) })
+		fmt.Fprintf(log, "Leaving %s's label %q off: it would start blocked tasks early, and Machinist starts each one itself once what it waits on is done\n", template.Path, label)
+		template = &kept
+	}
+	for index := range tasks {
+		tasks[index].Title = template.IssueTitle(tasks[index].Title)
+		if len(tasks[index].Title) > 256 {
+			return nil, fmt.Errorf("task %d's title is longer than 256 characters with the template's %q", tasks[index].Number, template.Title)
+		}
+		if missing := template.missingSections(tasks[index].Body); len(missing) > 0 {
+			fmt.Fprintf(log, "Task %d leaves out the sections %s of %s\n", tasks[index].Number, quoteAll(missing), template.Path)
+		}
+	}
+	return template, nil
 }
 
 // writeFiledIssues adds the filed_issues output to the step's output file,

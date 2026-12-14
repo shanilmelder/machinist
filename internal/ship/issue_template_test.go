@@ -165,7 +165,7 @@ func TestIssuesAreFiledFromTheTemplate(t *testing.T) {
 		t.Fatalf("create = %q", create)
 	}
 	// The trigger label would start the blocked task early, so it stays off.
-	if strings.Contains(create, "labels[]=machinist") || !strings.Contains(log.String(), `Leaving .github/ISSUE_TEMPLATE/feature.md's label "machinist" off the issues`) {
+	if strings.Contains(create, "labels[]=machinist") || !strings.Contains(log.String(), `Leaving .github/ISSUE_TEMPLATE/feature.md's label "machinist" off: it would start blocked tasks early`) {
 		t.Fatalf("create = %q, log = %s", create, log.String())
 	}
 	if !strings.Contains(log.String(), `Task 2 leaves out the sections "Acceptance criteria" of .github/ISSUE_TEMPLATE/feature.md`) || strings.Contains(log.String(), "Task 1 leaves out") {

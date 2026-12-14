@@ -408,9 +408,12 @@ func (b *AzureBoards) inProgressTags() []string {
 	return nil
 }
 
-// Start moves a work item to In Progress and says Machinist is on it.
+// Start moves a work item to In Progress and says Machinist is on it. It tags
+// the work item for Machinist too, which a work item an approved plan filed
+// does not carry yet: a job goes on only while its work item has the tag.
 func (b *AzureBoards) Start(ctx context.Context, issue string) error {
-	if err := b.move(ctx, issue, b.inProgressTags(), nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress); err != nil {
+	add := append([]string{b.tag()}, b.inProgressTags()...)
+	if err := b.move(ctx, issue, add, nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress); err != nil {
 		return err
 	}
 	return b.Comment(ctx, issue, boardsStart)
@@ -494,6 +497,30 @@ func (b *AzureBoards) Replies(ctx context.Context, since, until time.Time) ([]Re
 	}
 	sort.SliceStable(replies, func(i, j int) bool { return replies[i].CreatedAt.Before(replies[j].CreatedAt) })
 	return replies, nil
+}
+
+var _ issueReader = (*AzureBoards)(nil)
+
+// ReadIssue reads one work item, which an approved plan filed for the
+// repository repo, and whether it is still to be done. A work item that is
+// gone, or that Machinist cannot see, is not open.
+func (b *AzureBoards) ReadIssue(ctx context.Context, repo string, number int) (Assignment, bool, error) {
+	item, err := b.Client.WorkItem(ctx, b.Organization, number)
+	var failure *azdo.Error
+	if errors.As(err, &failure) && (failure.Status == 404 || failure.Status == 403) {
+		return Assignment{}, false, nil
+	}
+	if err != nil {
+		return Assignment{}, false, err
+	}
+	category, err := b.category(ctx, item)
+	if err != nil {
+		return Assignment{}, false, err
+	}
+	assignment := b.assignment(item)
+	// The plan's repository, whatever the work item's project routes to.
+	assignment.Repo = repo
+	return assignment, isOpenCategory(category), nil
 }
 
 // States reads whether each work item still carries the tag (Assigned) and is

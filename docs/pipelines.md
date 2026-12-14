@@ -36,7 +36,7 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs`, gate, trigger step | The [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) pipeline |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run` override (`MACHINIST_AUTO_MERGE=false`) | Nothing |
 | [`review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml) | Changes that should pass a fresh review before a pull request opens | `extends: default`, `loop`, step outputs, `if`, gate, `budget` | Nothing |
-| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues`, issue templates | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) set up to start jobs |
+| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues`, issue templates | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) or [Azure Boards](azure-devops.md#azure-boards) set up to start jobs |
 
 ## Plan, then file issues
 
@@ -44,7 +44,9 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 [`agents/planner.md`](../examples/pipelines/agents/planner.md)
 
 Turns a goal too large for one pull request into small GitHub issues that Machinist then
-works one by one. The job itself changes no code:
+works one by one. On an Azure DevOps repository, the tasks become Azure Boards work items
+instead, linked as predecessors: see [Plans on Azure Boards](azure-devops.md#plans). The job
+itself changes no code:
 
 1. `checkout` clones the repository so the planner can read it.
 2. `plan` runs the `planner` agent, which may only read files and write its plan. It writes
