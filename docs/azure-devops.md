@@ -6,6 +6,8 @@ the merge gate judges it, and the control plane completes the pull request once 
 pass. GitHub and Azure DevOps repositories can sit side by side in one Machinist, and a work
 item tagged in [Azure Boards](#azure-boards) starts a job, as a labeled GitHub issue does.
 
+An organization on an older `https://<organization>.visualstudio.com` address works the same:
+Machinist reaches it at `dev.azure.com/<organization>`, and takes links on either address.
 Azure DevOps Server (on-premises) is not supported.
 
 ## Sign in
