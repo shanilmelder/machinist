@@ -368,6 +368,27 @@ func TestAScriptIsUsedWhereverItsNameIs(t *testing.T) {
 		t.Fatalf("merge-policy.md uses = %v", uses)
 	}
 }
+
+func TestAnIssueTemplatePromptIsUsedByTheInputThatNamesIt(t *testing.T) {
+	text := func(value string) *string { return &value }
+	source := factory.Source{Pipelines: map[string]factory.PipelineSpec{
+		"plan":  {Inputs: map[string]factory.InputSpec{"template": {Default: text("feature")}}},
+		"other": {Inputs: map[string]factory.InputSpec{"template": {Default: text("prompts/feature.md")}, "none": {}, "env": {Default: text("featured")}}},
+	}}
+	if uses := fileUses("prompts/feature.md", source); !slices.Equal(uses, []string{"other → input template", "plan → input template"}) {
+		t.Fatalf("feature.md uses = %v", uses)
+	}
+	rules := []string{"security", "prompts/feature.md"}
+	source.Pipelines["strict"] = factory.PipelineSpec{Rules: &rules}
+	if uses := fileUses("prompts/feature.md", source); !slices.Equal(uses, []string{"strict → rules", "other → input template", "plan → input template"}) {
+		t.Fatalf("feature.md uses = %v", uses)
+	}
+	// Inputs name prompts, not scripts.
+	if uses := fileUses("scripts/feature", source); len(uses) != 0 {
+		t.Fatalf("scripts/feature uses = %v", uses)
+	}
+}
+
 func TestOnlyAdminsChangePipelines(t *testing.T) {
 	f := newFactoryFixture(t)
 	// A token that may run jobs, but is not an admin.

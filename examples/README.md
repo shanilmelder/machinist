@@ -10,7 +10,7 @@ you change them in Settings → Pipelines and agents. See [Pipelines and agents]
 - `factory/agents/` holds the agents (`implement`, `review`, `revise`, `publish`, and
   `merge-gate`). Each file names its harness (`agy`, `claude`, `codex`, or `pi`), an optional
   model, and the agent's prompt.
-- `factory/prompts/` holds shared prompts (`rules.md` for every agent, and `merge-policy.md`
+- `factory/prompts/` holds shared prompts (`rules.md`, which the starter pipelines follow with `rules: [rules]`, and `merge-policy.md`
   for `merge-gate`).
 - `factory/scripts/` holds shell scripts on `PATH`.
 - `factory/pipelines/default.yaml` is the default pipeline: `checkout`, `implement`, `publish`,

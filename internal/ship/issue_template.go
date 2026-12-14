@@ -86,47 +86,70 @@ type issueForm struct {
 
 var markdownHeading = regexp.MustCompile(`^#{1,6}\s+(.+?)\s*#*\s*$`)
 
-// LoadIssueTemplate reads the issue template name from the repository checked
-// out at repo. name is a template's file name in .github/ISSUE_TEMPLATE, with or
-// without its extension, such as "feature" or "bug_report.yml", or a path in
-// the repository.
-func LoadIssueTemplate(repo, name string) (IssueTemplate, error) {
+// sharedPromptDirectory is where a run's control directory holds Machinist's
+// shared prompts, which can be issue templates too.
+const sharedPromptDirectory = "prompts"
+
+// LoadIssueTemplate reads the issue template name. A bare name, such as
+// "feature" or "bug_report.yml", is the repository's template of that file
+// name in .github/ISSUE_TEMPLATE, with or without its extension, or else
+// Machinist's shared prompt prompts/<name>.md in the control directory, so a
+// repository's own template wins over the shared one. "prompts/<name>" is only
+// the shared prompt, and any other path is a file in the repository checked out
+// at repo.
+func LoadIssueTemplate(repo, control, name string) (IssueTemplate, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return IssueTemplate{}, errors.New("name an issue template")
 	}
-	candidates := []string{name}
-	if !strings.Contains(name, "/") {
-		candidates = []string{path.Join(issueTemplateDirectory, name)}
-		if path.Ext(name) == "" {
-			candidates = nil
-			for _, extension := range []string{".md", ".yml", ".yaml"} {
-				candidates = append(candidates, path.Join(issueTemplateDirectory, name+extension))
-			}
+	type candidate struct{ root, path string }
+	var candidates []candidate
+	withExtensions := func(root, base string, extensions ...string) {
+		if path.Ext(base) != "" {
+			candidates = append(candidates, candidate{root, base})
+			return
+		}
+		for _, extension := range extensions {
+			candidates = append(candidates, candidate{root, base + extension})
 		}
 	}
+	shared, isShared := strings.CutPrefix(name, sharedPromptDirectory+"/")
+	switch {
+	case isShared:
+		withExtensions(control, path.Join(sharedPromptDirectory, shared), ".md")
+	case !strings.Contains(name, "/"):
+		withExtensions(repo, path.Join(issueTemplateDirectory, name), ".md", ".yml", ".yaml")
+		withExtensions(control, path.Join(sharedPromptDirectory, name), ".md")
+	default:
+		candidates = append(candidates, candidate{repo, name})
+	}
 	for _, candidate := range candidates {
-		if !filepath.IsLocal(filepath.FromSlash(candidate)) {
+		if !filepath.IsLocal(filepath.FromSlash(candidate.path)) {
 			return IssueTemplate{}, fmt.Errorf("issue template %q is outside the repository", name)
 		}
-		source, err := os.ReadFile(filepath.Join(repo, filepath.FromSlash(candidate)))
+		if candidate.root == "" {
+			continue
+		}
+		source, err := os.ReadFile(filepath.Join(candidate.root, filepath.FromSlash(candidate.path)))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return IssueTemplate{}, fmt.Errorf("read issue template %s: %w", candidate, err)
+			return IssueTemplate{}, fmt.Errorf("read issue template %s: %w", candidate.path, err)
 		}
-		template, err := parseIssueTemplate(candidate, string(source))
+		template, err := parseIssueTemplate(candidate.path, string(source))
 		if err != nil {
-			return IssueTemplate{}, fmt.Errorf("issue template %s: %w", candidate, err)
+			return IssueTemplate{}, fmt.Errorf("issue template %s: %w", candidate.path, err)
 		}
 		return template, nil
 	}
 	message := fmt.Sprintf("there is no issue template %q", name)
+	if !isShared && !strings.Contains(name, "/") {
+		message += fmt.Sprintf(" in the repository's %s or in Machinist's shared prompts (add it as %s in Settings → Pipelines and agents)",
+			issueTemplateDirectory, path.Join(sharedPromptDirectory, strings.TrimSuffix(name, path.Ext(name))+".md"))
+	}
 	if available := issueTemplates(repo); len(available) > 0 {
 		message += "; the repository has " + strings.Join(available, ", ")
-	} else {
-		message += "; the repository has none in " + issueTemplateDirectory
 	}
 	return IssueTemplate{}, errors.New(message)
 }
@@ -284,11 +307,12 @@ func (template IssueTemplate) IssueTitle(title string) string {
 	return template.Title + title
 }
 
-// WriteIssueTemplate writes the body of the issue template name, in the
-// repository checked out at repo, to issue-template.md in the control
-// directory, where a planner reads it to write each task in its sections.
+// WriteIssueTemplate writes the body of the issue template name, from the
+// repository checked out at repo or the control directory's shared prompts, to
+// issue-template.md in the control directory, where a planner reads it to
+// write each task in its sections.
 func WriteIssueTemplate(repo, control, name string) (IssueTemplate, error) {
-	template, err := LoadIssueTemplate(repo, name)
+	template, err := LoadIssueTemplate(repo, control, name)
 	if err != nil {
 		return template, err
 	}
