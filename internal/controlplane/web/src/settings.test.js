@@ -62,6 +62,8 @@ test("a repository with a warning or a problem counts once", () => {
 test("the GitHub page says how runs reach GitHub", () => {
   assert.equal(githubLine({ repositories: [] }), "Runs use each runner's own GH_TOKEN.");
   assert.equal(githubLine({ app: { id: 1 }, repositories: [{ warnings: ["x"] }] }), "Runs use short-lived tokens from the GitHub App. 1 repository needs a look.");
+  assert.equal(githubLine({ user_apps: [{ login: "alice" }], repositories: [] }), "Runs use short-lived tokens from their owner's GitHub App, else the runner's own GH_TOKEN.");
+  assert.equal(githubLine({ app: { id: 1 }, user_apps: [{ login: "alice" }], repositories: [] }), "Runs use short-lived tokens from their owner's GitHub App, else the shared one.");
 });
 
 
