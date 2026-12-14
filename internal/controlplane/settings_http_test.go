@@ -253,8 +253,11 @@ func TestGitHubSettingsIncludeGitHubIssuesStatusWithoutLeakingToken(t *testing.T
 		t.Fatalf("github_issues off = %+v", off.GitHubIssues)
 	}
 
-	// Enabled with inherited github.repositories and default label/preset/poll/limit.
-	f.server.config.GitHub.Repositories = []string{"owner/repo", "owner/docs"}
+	// Enabled with every connected GitHub repository, one in config.yaml and
+	// one added in the web app, and default label/preset/poll/limit.
+	if err := f.store.AddRepository(t.Context(), "owner/docs", "alice"); err != nil {
+		t.Fatal(err)
+	}
 	f.server.config.GitHubIssues = config.GitHubIssues{
 		AllowedUsers: []string{"alice", "bob"},
 		Token:        "ghp_super_secret_token",

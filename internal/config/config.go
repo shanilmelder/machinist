@@ -316,8 +316,10 @@ type GitHubIssues struct {
 	// AllowedUsers are the GitHub logins whose label applications start jobs
 	// and whose comments trigger follow-up runs. Required when enabled.
 	AllowedUsers []string `yaml:"allowed_users"`
-	// Repositories is an optional subset of github.repositories to watch.
-	// When omitted, all repositories in github.repositories are watched.
+	// Repositories is an optional subset of the connected GitHub repositories
+	// to watch: those in github.repositories and those added on Settings →
+	// Repositories. When omitted, every connected GitHub repository is
+	// watched, as the list stands at each poll.
 	Repositories []string `yaml:"repositories"`
 	// Pipeline is the pipeline GitHub Issues jobs use. Defaults to server.default_pipeline.
 	Pipeline string `yaml:"pipeline"`
@@ -525,7 +527,7 @@ func LoadConfig(path string) (Config, error) {
 	if err := applyGitHubDefaults(machinistConfig.GitHub, machinistConfig.Server.configDir); err != nil {
 		return Config{}, err
 	}
-	machinistConfig.GitHubIssues, err = applyGitHubIssuesDefaults(machinistConfig.GitHubIssues, machinistConfig.GitHub, os.Getenv)
+	machinistConfig.GitHubIssues, err = applyGitHubIssuesDefaults(machinistConfig.GitHubIssues, os.Getenv)
 	if err != nil {
 		return Config{}, err
 	}
@@ -733,7 +735,7 @@ func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 	return auth, nil
 }
 
-func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func(string) string) (GitHubIssues, error) {
+func applyGitHubIssuesDefaults(ghIssues GitHubIssues, getenv func(string) string) (GitHubIssues, error) {
 	configured := ghIssues.Label != "" ||
 		ghIssues.InProgressLabel != "" ||
 		ghIssues.AllowedUsers != nil ||
@@ -805,32 +807,12 @@ func applyGitHubIssuesDefaults(ghIssues GitHubIssues, github GitHub, getenv func
 			if repo == "" || !githubRepoPattern.MatchString(repo) || strings.Contains(repo, "..") {
 				return GitHubIssues{}, fmt.Errorf("github_issues.repositories: invalid repository %q", repo)
 			}
-			canonical := ""
-			for _, listed := range github.Repositories {
-				if strings.EqualFold(listed, repo) {
-					canonical = listed
-					break
-				}
-			}
-			if canonical == "" {
-				return GitHubIssues{}, fmt.Errorf("github_issues.repositories: %s must also be listed in github.repositories", repo)
-			}
-			dup := false
-			for _, seen := range repos {
-				if strings.EqualFold(seen, canonical) {
-					dup = true
-					break
-				}
-			}
-			if !dup {
-				repos = append(repos, canonical)
+			if !slices.ContainsFunc(repos, func(seen string) bool { return strings.EqualFold(seen, repo) }) {
+				repos = append(repos, repo)
 			}
 		}
 		ghIssues.Repositories = repos
 	} else {
-		if len(github.Repositories) == 0 {
-			return GitHubIssues{}, errors.New("github_issues: set at least one repository in github.repositories")
-		}
 		ghIssues.Repositories = nil
 	}
 

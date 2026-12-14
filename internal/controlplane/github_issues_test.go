@@ -51,34 +51,78 @@ func TestGitHubIssuesPollerWiringAndValidation(t *testing.T) {
 		},
 	}
 
-	// Default repositories inherit all github.repositories.
+	// It watches every connected GitHub repository, read at each poll.
 	poller, err := githubIssuesPoller(base, testFactory(), nil, intake, intake.Store, io.Discard)
 	if err != nil || poller == nil {
 		t.Fatalf("poller = %v, err = %v", poller, err)
 	}
-	if !slices.Equal(poller.Rules.Repositories, []string{"owner/alpha", "owner/beta"}) || poller.Rules.Preset != "default" || !poller.Rules.CaseInsensitiveUsers {
+	if poller.Rules.Preset != "default" || !poller.Rules.CaseInsensitiveUsers {
 		t.Fatalf("rules = %+v", poller.Rules)
 	}
 	if poller.Interval != 60*time.Second || poller.MaxJobsPerHour != 10 {
 		t.Fatalf("interval=%s cap=%d", poller.Interval, poller.MaxJobsPerHour)
 	}
+	tracker := poller.Tracker.(*sources.GitHubIssues)
+	watched := func(p *sources.Poller) []string {
+		t.Helper()
+		fromPoller, err := p.Repositories(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fromTracker, err := p.Tracker.(*sources.GitHubIssues).Watch(t.Context())
+		if err != nil || !slices.Equal(fromTracker, fromPoller) {
+			t.Fatalf("the tracker watches %v (%v), the poller routes to %v", fromTracker, err, fromPoller)
+		}
+		return fromPoller
+	}
+	if got := watched(poller); !slices.Equal(got, []string{"owner/alpha", "owner/beta"}) {
+		t.Fatalf("watched = %v", got)
+	}
 
-	// Explicit subset of github.repositories.
+	// A repository connected in the web app is watched by the same poller,
+	// with no restart; an Azure DevOps one is not GitHub's to watch.
+	if err := intake.Store.AddRepository(t.Context(), "owner/gamma", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := intake.Store.AddRepository(t.Context(), "dev.azure.com/org/project/repo", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if got := watched(poller); !slices.Equal(got, []string{"owner/alpha", "owner/beta", "owner/gamma"}) {
+		t.Fatalf("watched after adding repositories = %v", got)
+	}
+	if tracker.Repositories != nil {
+		t.Fatalf("the tracker keeps a fixed list: %v", tracker.Repositories)
+	}
+
+	// No GitHub repository in config.yaml is needed.
+	webOnly := base
+	webOnly.GitHub.Repositories = nil
+	webOnlyIntake := &sources.Intake{Store: intake.Store}
+	poller, err = githubIssuesPoller(webOnly, testFactory(), nil, webOnlyIntake, intake.Store, io.Discard)
+	if err != nil {
+		t.Fatalf("poller with repositories only from the web app: %v", err)
+	}
+	if got := watched(poller); !slices.Equal(got, []string{"owner/gamma"}) {
+		t.Fatalf("watched with no config repositories = %v", got)
+	}
+
+	// A subset is matched in any case to connected names, and a name that is
+	// not connected is left out rather than refused, as it may be added later.
 	subset := base
-	subset.GitHubIssues.Repositories = []string{"Owner/Beta"}
+	subset.GitHubIssues.Repositories = []string{"Owner/Beta", "OWNER/GAMMA", "owner/unknown"}
 	poller, err = githubIssuesPoller(subset, testFactory(), nil, intake, intake.Store, io.Discard)
 	if err != nil || poller == nil {
 		t.Fatalf("subset poller = %v, err = %v", poller, err)
 	}
-	if !slices.Equal(poller.Rules.Repositories, []string{"owner/beta"}) {
-		t.Fatalf("subset repos = %v", poller.Rules.Repositories)
+	if got := watched(poller); !slices.Equal(got, []string{"owner/beta", "owner/gamma"}) {
+		t.Fatalf("subset repos = %v", got)
 	}
 
-	// Repository outside github.repositories is rejected.
-	outside := base
-	outside.GitHubIssues.Repositories = []string{"owner/unknown"}
-	if _, err := githubIssuesPoller(outside, testFactory(), nil, intake, intake.Store, io.Discard); err == nil || !strings.Contains(err.Error(), "must also be listed in github.repositories") {
-		t.Fatalf("outside repo err = %v", err)
+	// The reload swaps in the live intake; the poller follows it.
+	live := &sources.Intake{Store: intake.Store, Repositories: []string{"owner/beta"}}
+	poller.Intake = live
+	if got := watched(poller); !slices.Equal(got, []string{"owner/beta", "owner/gamma"}) {
+		t.Fatalf("repos from the swapped intake = %v", got)
 	}
 
 	// Unknown preset is rejected.
@@ -194,8 +238,16 @@ github_issues:
 	if !slices.Contains(res.Changed, "github_issues: enabled") {
 		t.Fatalf("changed = %v, want github_issues: enabled", res.Changed)
 	}
+	pollerWatches := func(poller *sources.Poller) []string {
+		t.Helper()
+		watched, err := poller.Repositories(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return watched
+	}
 	poller := rf.server.state().githubIssues
-	if poller == nil || poller.Interval != 30*time.Second || poller.MaxJobsPerHour != 8 || !slices.Equal(poller.Rules.Repositories, []string{"owner/alpha", "owner/beta"}) {
+	if poller == nil || poller.Interval != 30*time.Second || poller.MaxJobsPerHour != 8 || !slices.Equal(pollerWatches(poller), []string{"owner/alpha", "owner/beta"}) {
 		t.Fatalf("reloaded githubIssues poller = %+v", poller)
 	}
 
@@ -228,7 +280,7 @@ github_issues:
 		t.Fatalf("changed = %v", res.Changed)
 	}
 	poller = rf.server.state().githubIssues
-	if poller == nil || poller.Interval != 45*time.Second || poller.MaxJobsPerHour != 12 || !slices.Equal(poller.Rules.Repositories, []string{"owner/beta"}) {
+	if poller == nil || poller.Interval != 45*time.Second || poller.MaxJobsPerHour != 12 || !slices.Equal(pollerWatches(poller), []string{"owner/beta"}) {
 		t.Fatalf("updated githubIssues poller = %+v", poller)
 	}
 

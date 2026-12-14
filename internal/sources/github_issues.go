@@ -53,6 +53,9 @@ type GitHubIssues struct {
 	TokenFor func(ctx context.Context, repository string) (string, error)
 	// Repositories are the owner/name repositories to watch.
 	Repositories []string
+	// Watch, when set, lists the repositories to watch at each poll in place
+	// of Repositories.
+	Watch func(context.Context) ([]string, error)
 	// Label is the trigger label name. Defaults to "machinist".
 	Label string
 	// InProgressLabel, when non-empty, is added on Start and removed on Return,
@@ -67,6 +70,14 @@ type GitHubIssues struct {
 var _ Tracker = (*GitHubIssues)(nil)
 
 func (g *GitHubIssues) Name() string { return "github" }
+
+// watched lists the repositories to watch now.
+func (g *GitHubIssues) watched(ctx context.Context) ([]string, error) {
+	if g.Watch != nil {
+		return g.Watch(ctx)
+	}
+	return g.Repositories, nil
+}
 
 func (g *GitHubIssues) label() string {
 	if strings.TrimSpace(g.Label) == "" {
@@ -135,8 +146,12 @@ type githubComment struct {
 // determined with certainty.
 func (g *GitHubIssues) Assignments(ctx context.Context, since time.Time) ([]Assignment, error) {
 	label := g.label()
+	watched, err := g.watched(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var assignments []Assignment
-	for _, repo := range g.Repositories {
+	for _, repo := range watched {
 		if err := validateGitHubRepo(repo); err != nil {
 			return nil, err
 		}
@@ -335,8 +350,12 @@ func (g *GitHubIssues) openLabeledIssues(ctx context.Context, repo, label string
 // until, oldest first.
 func (g *GitHubIssues) Replies(ctx context.Context, since, until time.Time) ([]Reply, error) {
 	label := g.label()
+	watched, err := g.watched(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var replies []Reply
-	for _, repo := range g.Repositories {
+	for _, repo := range watched {
 		if err := validateGitHubRepo(repo); err != nil {
 			return nil, err
 		}

@@ -42,6 +42,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Features
 
+- GitHub Issues watches the repositories added on **Settings → Repositories** as well as
+  those in `github.repositories`, and reads the list at each poll, so a repository connected or
+  removed in the web app is followed without a reload. `github.repositories` may now be empty,
+  and `github_issues.repositories` may name any connected repository; the setup check says when
+  there is nothing to watch, and names a listed repository that is not connected.
 - `plan-to-issues` works on Azure DevOps repositories: `machinist file-issues` files each task
   as an Azure Boards work item in the repository's project (a User Story, Product Backlog
   Item, Requirement or Issue, as the process has, or the new `work_item_type` input), linked

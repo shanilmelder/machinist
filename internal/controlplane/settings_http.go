@@ -80,11 +80,10 @@ type RepositoryAccess struct {
 	Problem string `json:"problem,omitempty"`
 }
 
-func watchedGitHubIssueRepos(cfg config.Config) []string {
-	if len(cfg.GitHubIssues.Repositories) > 0 {
-		return slices.Clone(cfg.GitHubIssues.Repositories)
-	}
-	return slices.Clone(cfg.GitHub.Repositories)
+// watchedGitHubIssueRepos lists the repositories GitHub Issues watches now:
+// the connected GitHub repositories, or github_issues.repositories of them.
+func (s *Server) watchedGitHubIssueRepos(ctx context.Context, cfg config.Config) ([]string, error) {
+	return s.intake.WatchedGitHub(ctx, cfg.GitHubIssues.Repositories)
 }
 
 func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string) {
@@ -101,7 +100,12 @@ func (s *Server) githubSettings(w http.ResponseWriter, r *http.Request, _ string
 		issues.Label = ghIssues.EffectiveLabel()
 		issues.InProgressLabel = ghIssues.InProgressLabel
 		issues.AllowedUsers = append(issues.AllowedUsers, ghIssues.AllowedUsers...)
-		issues.Repositories = append(issues.Repositories, watchedGitHubIssueRepos(st.config)...)
+		watched, err := s.watchedGitHubIssueRepos(r.Context(), st.config)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		issues.Repositories = append(issues.Repositories, watched...)
 		pipeline := ghIssues.EffectivePipeline()
 		if pipeline == "" {
 			pipeline = st.config.Server.EffectiveDefaultPipeline()

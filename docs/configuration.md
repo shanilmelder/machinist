@@ -102,7 +102,7 @@ github:
 | `github.user_apps` | Optional. A [GitHub App for each person](github-app.md#an-app-for-each-person), by the GitHub login they sign in with, each with `id` and `private_key_file`. Their jobs use their app alone |
 | `github_issues.label` | Optional trigger label on open GitHub issues that queues a job. Defaults to `machinist`. See [GitHub Issues](github-issues.md) |
 | `github_issues.allowed_users` | Required non-empty list of GitHub logins when `github_issues` is configured. Machinist inspects each issue's timeline (`labeled` events) and only starts jobs for issues labeled by an allowed user (failing closed when the actor is unknown). Comments by allowed users after job start trigger follow-up runs |
-| `github_issues.repositories` | Optional subset of `github.repositories` to poll for labeled issues. Defaults to all repositories in `github.repositories` |
+| `github_issues.repositories` | Optional: poll only these of the connected GitHub repositories (from `github.repositories` or **Settings → Repositories**) for labeled issues. Defaults to every connected GitHub repository, read at each poll |
 | `github_issues.pipeline` | Optional pipeline for GitHub Issues jobs (legacy alias: `github_issues.preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |

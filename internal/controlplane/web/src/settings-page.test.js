@@ -16,6 +16,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   let projects = [];
   let runner = false;
   let linear = false;
+  let githubIssues = { enabled: false, allowed_users: [], repositories: [], docs: "https://example.com/github-issues.md#set-it-up" };
   let signedIn = true;
   const added = [];
   const created = [];
@@ -64,6 +65,7 @@ test("Settings: a new install opens on the overview, each page has a route, and 
         { login: "alice", id: 7, name: "alice-machinist[bot]", install_url: "https://github.com/apps/alice-machinist/installations/new" },
         { login: "bob", id: 8, error: "GitHub replied 401: A JSON web token could not be decoded" },
       ],
+      github_issues: githubIssues,
       repositories: [
         { repo: "owner/web", default_branch: "main", protected: true, admin: false, warnings: [] },
         { repo: "owner/api", default_branch: "trunk", protected: false, admin: true, warnings: ["trunk has no branch protection, and auto-merge is on.", "The login is an admin here."] },
@@ -267,6 +269,23 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   const personal = document.querySelector('[aria-labelledby="user-apps-title"]');
   assert.match(personal.textContent, /alice.*alice-machinist\[bot\]/);
   assert.match(personal.querySelector(".form-error").textContent, /Machinist cannot reach bob's GitHub App: GitHub replied 401/);
+  assert.match(document.querySelector('[aria-labelledby="github-issues-title"]').textContent, /Off\./);
+
+  // GitHub Issues on with nothing connected to watch points to the
+  // Repositories page; with repositories, it lists them.
+  githubIssues = { enabled: true, label: "machinist", allowed_users: ["alice"], repositories: [], pipeline: "default", poll_seconds: 60, max_jobs_per_hour: 10 };
+  await go("#/settings/linear");
+  await eventually(() => assert.equal(heading(), "Linear"));
+  await go("#/settings/github");
+  const issuesSection = () => document.querySelector('[aria-labelledby="github-issues-title"]');
+  await eventually(() => assert.match(issuesSection()?.textContent || "", /None yet\. Connect a GitHub repository on the Repositories page\./));
+  assert.equal(issuesSection().querySelector('a[href="#/settings/repositories"]').textContent, "Repositories");
+  githubIssues = { ...githubIssues, repositories: ["owner/web", "owner/added-in-the-web-app"] };
+  await go("#/settings/linear");
+  await eventually(() => assert.equal(heading(), "Linear"));
+  await go("#/settings/github");
+  await eventually(() => assert.deepEqual([...(issuesSection()?.querySelectorAll(".settings-values code") || [])].map(code => code.textContent).slice(0, 2), ["owner/web", "owner/added-in-the-web-app"]));
+  githubIssues = { enabled: false, allowed_users: [], repositories: [] };
 
   // Linear: off, and how to turn it on.
   await go("#/settings/linear");

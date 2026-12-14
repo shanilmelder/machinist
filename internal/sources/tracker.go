@@ -122,6 +122,7 @@ type TrackerRules struct {
 	Preset               string
 	// Repositories are allowed direct repositories for trackers whose issues
 	// already belong to a repository (Assignment.Repo), such as GitHub Issues.
+	// A Poller with Repositories set refreshes it at each poll.
 	Repositories []string
 	// Projects maps a project name or ID to a repository. A project's mapping
 	// wins over its team's.
@@ -276,8 +277,12 @@ func trackerPrompt(assignment Assignment) string {
 type Poller struct {
 	Tracker Tracker
 	Rules   TrackerRules
-	Intake  *Intake
-	Store   *tickets.Store
+	// Repositories, when set, lists Rules.Repositories afresh at the start of
+	// each poll, so a repository connected or removed in the web app is
+	// followed without a restart.
+	Repositories func(context.Context) ([]string, error)
+	Intake       *Intake
+	Store        *tickets.Store
 	// Interval is the time between polls while the tracker answers.
 	Interval time.Duration
 	// MaxJobsPerHour caps the jobs the tracker can start in any hour.
@@ -348,6 +353,13 @@ func (p *Poller) clock() time.Time {
 // restart neither misses nor repeats one.
 func (p *Poller) Poll(ctx context.Context) error {
 	name := p.Tracker.Name()
+	if p.Repositories != nil {
+		repositories, err := p.Repositories(ctx)
+		if err != nil {
+			return err
+		}
+		p.Rules.Repositories = repositories
+	}
 	since, found, err := p.Store.Cursor(ctx, name, "")
 	if err != nil {
 		return err

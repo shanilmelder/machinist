@@ -545,6 +545,56 @@ func TestGitHubIssuesAssignmentsSecurityAndFiltering(t *testing.T) {
 	}
 }
 
+// A repository connected in the web app is watched from the next poll, with
+// no restart, and one removed is no longer watched.
+func TestGitHubIssuesWatchesRepositoriesConnectedInTheWebApp(t *testing.T) {
+	p := newGHPolling(t, "owner/repo")
+	intake := p.poller.Intake
+	intake.Repositories = nil
+	watch := func(ctx context.Context) ([]string, error) { return intake.WatchedGitHub(ctx, nil) }
+	p.tracker.Repositories, p.tracker.Watch = nil, watch
+	p.poller.Rules.Repositories, p.poller.Repositories = nil, watch
+	p.poll(t)
+
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 1, "Not yet connected", "Body", "machinist", "alice", p.now)
+	p.poll(t)
+	if got := p.tickets(t); len(got) != 0 {
+		t.Fatalf("an issue in a repository not connected started a job: %+v", got)
+	}
+
+	if err := p.store.AddRepository(t.Context(), "owner/repo", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	// The issue labelled while it was not connected starts now too: the
+	// cursor did not pass it.
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 2, "Connected now", "Body", "machinist", "alice", p.now)
+	p.poll(t)
+	got := p.tickets(t)
+	urls := []string{}
+	for _, job := range got {
+		if job.Repo != "owner/repo" {
+			t.Fatalf("job in %q", job.Repo)
+		}
+		urls = append(urls, job.SourceURL)
+	}
+	slices.Sort(urls)
+	if !slices.Equal(urls, []string{"https://github.com/owner/repo/issues/1", "https://github.com/owner/repo/issues/2"}) {
+		t.Fatalf("jobs after connecting the repository = %v\nlog:\n%s", urls, p.log.String())
+	}
+
+	if _, err := p.store.RemoveRepository(t.Context(), "owner/repo"); err != nil {
+		t.Fatal(err)
+	}
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 3, "Removed again", "Body", "machinist", "alice", p.now)
+	p.poll(t)
+	if got := p.tickets(t); len(got) != 2 {
+		t.Fatalf("an issue in a removed repository started a job: %+v", got)
+	}
+}
+
 // A GitHub issue's job belongs to the Machinist user who added the label, so
 // it runs on their own runner. A labeler with no account leaves it ownerless.
 func TestGitHubIssueJobsBelongToWhoeverAddedTheLabel(t *testing.T) {
