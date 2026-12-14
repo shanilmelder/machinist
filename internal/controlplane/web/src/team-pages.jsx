@@ -112,7 +112,7 @@ export function AccountPage({ me, onSignedOut }) {
   return <>
     <SettingsHead
       title="My Account"
-      sub="Your profile, role, and active browser sessions."
+      sub="Your profile, the accounts you sign in and work with, and your browser sessions."
       refreshing={Boolean(sessions && refreshing)}
     />
 
