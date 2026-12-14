@@ -1,6 +1,10 @@
 package protocol
 
-import "regexp"
+import (
+	"regexp"
+	"slices"
+	"strings"
+)
 
 var validControlFileName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
@@ -52,13 +56,16 @@ const (
 	// FeatureRules is a runner whose agents follow the shared prompts a
 	// step names as its rules, as MACHINIST_RULES, and no others.
 	FeatureRules = "rules"
+	// FeatureKeep is a runner whose checkpoints save the control-directory
+	// paths a pipeline keeps, and whose resumed runs put them back.
+	FeatureKeep = "keep"
 	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
 	// MCP servers and gives each to the agents that use its server.
 	FeatureMCPOAuth = "mcp-oauth"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureMCPOAuth}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth}
 
 // MCPTokensEnv is the step variable that holds a run's OAuth access tokens
 // for MCP servers, as a JSON object from server name to token. machinist
@@ -161,6 +168,17 @@ var CheckpointControlFiles = []string{
 	StepsFile,
 }
 
+// ReservedKeepRoots are the control-directory names the runner writes itself,
+// which a pipeline cannot keep: a resumed run gets them afresh.
+var ReservedKeepRoots = []string{"agents", "prompts", "scripts", "mcp", "branches", "prompt.md", StepsFile}
+
+// KeepPathReserved reports whether a kept path is, or is under, one of
+// ReservedKeepRoots.
+func KeepPathReserved(path string) bool {
+	first, _, _ := strings.Cut(path, "/")
+	return slices.Contains(ReservedKeepRoots, first)
+}
+
 // StepsFile is the control file where the runner keeps each step's outcome
 // and outputs, so steps can read them and a resumed run still has them.
 const StepsFile = "steps.json"
@@ -175,6 +193,9 @@ type Checkpoint struct {
 	Patch        []byte            `json:"patch,omitempty"`
 	Worktree     []byte            `json:"worktree,omitempty"`
 	ControlFiles map[string]string `json:"control_files,omitempty"`
+	// Kept is a gzipped tar of the regular files under the control-directory
+	// paths the pipeline keeps, put back when the run resumes.
+	Kept []byte `json:"kept,omitempty"`
 }
 
 // SizeBytes returns the total payload size of the checkpoint in bytes.
@@ -182,7 +203,7 @@ func (c *Checkpoint) SizeBytes() int {
 	if c == nil {
 		return 0
 	}
-	total := len(c.FailedStep) + len(c.HeadSHA) + len(c.BaseRef) + len(c.BaseSHA) + len(c.Patch) + len(c.Worktree)
+	total := len(c.FailedStep) + len(c.HeadSHA) + len(c.BaseRef) + len(c.BaseSHA) + len(c.Patch) + len(c.Worktree) + len(c.Kept)
 	for name, body := range c.ControlFiles {
 		total += len(name) + len(body)
 	}

@@ -235,6 +235,13 @@ export function PipelineEditor({ item, onSignedOut }) {
               ? <label className="editor-check"><input type="checkbox" checked={form.setRunsOn} onChange={event => set("setRunsOn", event.target.checked)} disabled={saving} />Replace the runner labels of {form.extends}</label>
               : <p className="field-hint">Jobs run only on runners with all of these labels. Leave empty for any runner.</p>}
           </div>
+          <div className="editor-span">
+            <label className="field-label" htmlFor="pipeline-keep">Keep on resume <span className="field-optional">optional</span></label>
+            <input id="pipeline-keep" className="field-control mono" value={form.keep} onChange={event => set("keep", event.target.value)} disabled={saving || (Boolean(form.extends) && !form.setKeep)} placeholder="orch, briefs" spellCheck={false} />
+            {form.extends
+              ? <label className="editor-check"><input type="checkbox" checked={form.setKeep} onChange={event => set("setKeep", event.target.checked)} disabled={saving} />Replace the kept paths of {form.extends}{form.setKeep && !form.keep.trim() ? " with none" : ""}</label>
+              : <p className="field-hint">Folders or files in <code>$MACHINIST_DIR</code> that a job retried from a step, or resumed after a gate, gets back as the earlier steps left them.</p>}
+          </div>
           <RulesField form={form} prompts={promptNames(loaded.files)} onChange={patch => setForm(current => ({ ...current, ...patch }))} disabled={saving} />
         </div>
 
@@ -320,11 +327,12 @@ function settingsSummary(form) {
     form.harness && `harness ${form.harness}`,
     form.model.trim() && `model ${form.model.trim()}`,
     form.runsOn.trim() && `runners ${form.runsOn.trim()}`,
+    form.keep.trim() && `keeps ${form.keep.trim()}`,
     form.rules.length ? `rules ${form.rules.join(", ")}` : (form.extends && form.setRules && "no rules"),
     form.inputs.length && `${form.inputs.length} ${form.inputs.length === 1 ? "input" : "inputs"}`,
     form.onMerge.length && `${form.onMerge.length} on merge`,
   ].filter(Boolean);
-  return set.length ? set.join(" · ") : "Timeout, budget, model, runners, rules, inputs and what starts on merge";
+  return set.length ? set.join(" · ") : "Timeout, budget, model, runners, kept paths, rules, inputs and what starts on merge";
 }
 
 // RulesField picks the shared prompts a pipeline's agents follow as their

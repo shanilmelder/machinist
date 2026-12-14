@@ -187,7 +187,10 @@ type RunRequest struct {
 	// Checkpoint, skips earlier steps, and executes from this step onward.
 	ResumeFromStep string `json:"resume_from_step,omitempty"`
 	// Budget, when set, is what the run may spend on agents.
-	Budget     *Budget              `json:"budget,omitempty"`
+	Budget *Budget `json:"budget,omitempty"`
+	// Keep lists control-directory paths, such as orch, that a checkpoint
+	// saves and a resumed run puts back.
+	Keep       []string             `json:"keep,omitempty"`
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 

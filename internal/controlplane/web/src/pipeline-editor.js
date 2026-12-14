@@ -206,6 +206,19 @@ export function validStepPath(path) {
   return path.length <= 256 && stepPathPattern.test(path) && !path.split("/").some(segment => segment === "." || segment === "..");
 }
 
+// The control-directory names the runner writes for every run, which a
+// pipeline cannot keep, and how many paths it may keep. The server checks
+// the same.
+const reservedKeepRoots = ["agents", "prompts", "scripts", "mcp", "branches", "prompt.md", "steps.json"];
+export const maxKeptPaths = 8;
+
+// keepProblem says what is wrong with a kept path, or "" when nothing is.
+export function keepProblem(path) {
+  if (!validStepPath(path)) return `Keep "${path}" must be a path inside $MACHINIST_DIR, such as orch.`;
+  if (reservedKeepRoots.includes(path.split("/")[0])) return `Keep "${path}": the runner writes it for every run, so it cannot be kept.`;
+  return "";
+}
+
 // specToForm unpacks a stored pipeline for editing.
 export function specToForm(name = "", spec = {}) {
   const form = {
@@ -229,6 +242,9 @@ export function specToForm(name = "", spec = {}) {
     })),
     budgetCost: spec.budget?.cost != null ? String(spec.budget.cost) : "",
     budgetTokens: spec.budget?.tokens != null ? String(spec.budget.tokens) : "",
+    // setKeep is an extending pipeline that replaces its base's kept paths.
+    setKeep: Array.isArray(spec.keep),
+    keep: (spec.keep || []).join(", "),
     setOnMerge: Array.isArray(spec.on_merge),
     onMerge: (spec.on_merge || []).map(target => ({ key: key(), pipeline: target.pipeline || "", vars: varsToRows(target.vars) })),
     steps: (spec.steps || []).map(stepToRow),
@@ -425,6 +441,8 @@ export function formToSpec(form) {
   if (form.budgetCost.trim()) budget.cost = Number(form.budgetCost.trim());
   if (form.budgetTokens.trim()) budget.tokens = Number(form.budgetTokens.trim());
   if (Object.keys(budget).length > 0) spec.budget = budget;
+  const keep = hidePaths(form.keep);
+  if (keep.length > 0 || (extending && form.setKeep)) spec.keep = keep;
   if (form.steps.length > 0) spec.steps = form.steps.map(row => rowToStep(row, extending));
   const layout = layoutOf(form);
   if (Object.keys(layout).length > 0) spec.layout = layout;
@@ -454,6 +472,12 @@ export function formProblems(form, what = "pipeline") {
   if (form.timeout.trim() && !durationPattern.test(form.timeout.trim())) problems.push(`Timeout "${form.timeout.trim()}" is not a duration such as 45m or 1h30m.`);
   if (form.budgetCost.trim() && !/^\d+(\.\d+)?$/.test(form.budgetCost.trim())) problems.push(`Budget "${form.budgetCost.trim()}" is not an amount of dollars, such as 5 or 2.50.`);
   if (form.budgetTokens.trim() && !/^\d+$/.test(form.budgetTokens.trim())) problems.push(`Budget "${form.budgetTokens.trim()}" is not a whole number of tokens.`);
+  const keep = hidePaths(form.keep);
+  for (const path of keep) {
+    const problem = keepProblem(path);
+    if (problem) problems.push(problem);
+  }
+  if (keep.length > maxKeptPaths) problems.push(`Keep at most ${maxKeptPaths} paths.`);
   const inputNames = new Set();
   for (const input of form.inputs) {
     const inputName = input.name.trim();

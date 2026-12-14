@@ -173,6 +173,37 @@ func TestALoopOrABudgetNeedsARunnerThatRunsLoops(t *testing.T) {
 	}
 }
 
+// A runner from before keep would resume without the kept paths, so a
+// pipeline that keeps any goes only to a runner that lists keep, and the run
+// carries them.
+func TestAPipelineThatKeepsPathsNeedsARunnerThatKeepsThem(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"kept": {Name: "kept", Keep: []string{"orch"}, Steps: []runner.Step{{Name: "build", Run: "build.sh"}}},
+		},
+	}
+	if _, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+		Source: "api", Repo: "owner/repo", Title: "kept", Body: "Do it", Agent: "kept", CreatedBy: "alice", SourceKey: "kept",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	older := slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureKeep })
+	if request, err := e.Assign(t.Context(), "older-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, older); err != nil || request != nil {
+		t.Fatalf("older runner got %+v, err %v, want nothing", request, err)
+	}
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	if err != nil || request == nil {
+		t.Fatalf("new runner got %+v, err %v", request, err)
+	}
+	if !slices.Equal(request.Keep, []string{"orch"}) {
+		t.Fatalf("request keep = %v", request.Keep)
+	}
+}
+
 // A pipeline whose agents sign in to an MCP server with OAuth goes only to a
 // runner that takes access tokens, with a token for its owner's job.
 func TestARunGetsAccessTokensForItsAgentsOAuthServers(t *testing.T) {

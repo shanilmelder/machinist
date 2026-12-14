@@ -517,11 +517,18 @@ var postgresMigrations = []postgresMigration{
 		},
 	},
 	{
+		// The control-directory paths a pipeline keeps across a resume.
+		version: 21,
+		statements: []string{
+			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS kept BYTEA`,
+		},
+	},
+	{
 		// Accounts connected to MCP servers that sign in with OAuth: the
 		// client Machinist registered with each server's authorization
 		// server, and the sealed tokens of the shared account and people's
 		// own.
-		version: 21,
+		version: 22,
 		statements: []string{
 			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
 			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft', 'mcp'))`,

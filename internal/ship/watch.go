@@ -2,6 +2,7 @@ package ship
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -87,6 +88,21 @@ type Watch struct {
 	// UnknownSince is when LookOnce first waited on GitHub reporting
 	// MergeStateStatus == "UNKNOWN" after checks had passed.
 	UnknownSince time.Time `json:"unknown_since,omitzero"`
+	// Parked means the checks passed and the pull request waits for a person,
+	// because of Hold. Nothing merges it; it is watched only for a merge
+	// conflict with its base branch, which PR Steward resolves so it is
+	// still mergeable when the person gets to it.
+	Parked bool `json:"parked,omitempty"`
+}
+
+// Parked reports whether shipping, a job's stored Watch, is one that waits for
+// a person and is watched only for merge conflicts.
+func Parked(shipping string) bool {
+	if shipping == "" {
+		return false
+	}
+	var watch Watch
+	return json.Unmarshal([]byte(shipping), &watch) == nil && watch.Parked
 }
 
 // NewWatch starts watching a pull request a run handed over. autoMerge is
@@ -161,6 +177,12 @@ type Look struct {
 // branch behind its base is updated, and its new head's checks must pass in
 // turn.
 //
+// A pull request that must stay open for a person is parked once its checks
+// pass: the look that parks it returns Waiting with Watch.Parked set. A parked
+// pull request is never merged or updated. Each later look only asks whether
+// it now conflicts with its base branch, which goes to PR Steward, or whether
+// someone pushed to it, which ends the watch.
+//
 // When LookOnce returns a non-nil error after normalizing the watch (such as
 // adopting a branch update's new head), Look.Outcome is Waiting with the
 // updated Watch so the caller persists it before retrying.
@@ -181,11 +203,19 @@ func LookOnce(ctx context.Context, github PullRequestHost, watch Watch, now time
 		}
 		watch.OldHead, watch.Since, watch.Head, watch.UnknownSince = "", now, pr.HeadRefOid, time.Time{}
 	}
+	if watch.Parked && pr.HeadRefOid != watch.Head {
+		// A person has taken the branch on, and already knows it waits for
+		// them, so the watch ends without another message.
+		return Look{Outcome: LeftOpen, Log: "stopped watching for conflicts: the branch has commits pushed after the review"}, nil
+	}
 	if watch.Head != "" && pr.HeadRefOid != watch.Head {
 		return leaveOpen(pr, "the branch has commits pushed after the review"), nil
 	}
 	if pr.MergeStateStatus == "DIRTY" {
 		return mergeConflict(pr, baseConflictMessage(watch.BaseBranch)), nil
+	}
+	if watch.Parked {
+		return waiting(watch), nil
 	}
 	checks, err := github.Checks(ctx)
 	if err != nil {
@@ -235,8 +265,11 @@ func LookOnce(ctx context.Context, github PullRequestHost, watch Watch, now time
 		// No checks started in all that time, so there are none to wait for.
 	}
 	if watch.Hold != "" {
-		// The run's result already said why it stays open.
-		return Look{Outcome: LeftOpen, Log: "checks passed; left open: " + watch.Hold}, nil
+		// The run's result already said why it stays open. Keep watching it
+		// for a conflict with its base branch, at the head a person will
+		// review.
+		parked := Watch{Hold: watch.Hold, Since: now, Head: pr.HeadRefOid, BaseBranch: watch.BaseBranch, Parked: true}
+		return Look{Outcome: Waiting, Watch: parked, Log: "checks passed; left open: " + watch.Hold}, nil
 	}
 	if watch.Head == "" {
 		watch.Head = pr.HeadRefOid

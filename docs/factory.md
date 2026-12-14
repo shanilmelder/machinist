@@ -274,7 +274,8 @@ echo "The request needs a product decision; the questions are in the result." > 
 **Reading state from a script.** The runner keeps each step's outcome and outputs in
 `$MACHINIST_DIR/steps.json`, as `{"steps": {"plan": {"outcome": "success", "outputs":
 {"mode": "small"}}}}`. A checkpoint saves it, so a job that resumes after a gate or from a
-failed step still sees what the earlier steps wrote.
+failed step still sees what the earlier steps wrote. To keep other files in `$MACHINIST_DIR`
+too, see [Keeping control files across a resume](#keeping-control-files-across-a-resume).
 
 In a pipeline that `extends` another, a step that changes a base step can set `if` or
 `continue_on_error`, and `if: ""` clears the base step's condition.
@@ -463,6 +464,33 @@ cost counts only its tokens. A retry starts with the whole budget again. A pipel
 
 A pipeline with a loop or a budget runs only on runners from this release on.
 
+### Keeping control files across a resume
+
+A job that is retried from a failed step, or goes on after a gate, starts in a new workspace.
+Its checkout runs again, and Machinist puts back what the earlier steps left: the commits and
+changes in the working tree, `steps.json`, and the [control files](#control-files) such as
+`review.json` and `assumptions.md`. Anything else a step wrote to `$MACHINIST_DIR` is gone,
+unless the pipeline keeps it:
+
+```yaml
+keep: [orch, notes/plan.md]   # folders or files in $MACHINIST_DIR
+```
+
+Each path follows the rules of a `task` file, at most 8 of them. A checkpoint saves the regular
+files under each one; symlinks and anything else are left out, and so is a path that is not
+there. After the checkout step runs again, the files come back as they were, replacing files of
+the same name and leaving the rest. So a checkout that clears a kept folder and writes some of
+it afresh still ends up with what the failed run had.
+
+The kept files count, compressed, toward the checkpoint's limit of 4 MiB with the change itself.
+A failed run whose checkpoint would be larger saves none, so it can only run again from the
+start, and a gate with one fails. The runner writes `agents`, `prompts`, `scripts`, `mcp`,
+`branches`, `prompt.md` and `steps.json` for every run, so none of them can be kept.
+
+In a pipeline that `extends` another, `keep` replaces the base pipeline's paths, and `keep: []`
+clears them. In the editor, it is **Settings → Keep on resume**. A pipeline that keeps paths
+runs only on runners from this release on, so an older runner never resumes it without them.
+
 ### Blocks
 
 A block is steps kept apart, for many pipelines to use. A step with `uses` puts a block's steps
@@ -527,7 +555,7 @@ model: gemini-4-neon-high
 ```
 
 `extends` inherits the base pipeline's steps, `timeout`, `harness`, `model`, `runs_on`, `rules`,
-`inputs`, `on_merge` and (when omitted) `description`. Set `runs_on` on the child pipeline to
+`keep`, `inputs`, `on_merge` and (when omitted) `description`. Set `runs_on` on the child pipeline to
 replace the inherited runner labels (or an empty list to clear them and match any runner). Set
 `rules` to replace the inherited rules (or an empty list for none). Set `on_merge` on
 the child pipeline to replace the inherited merge triggers (or an empty list to clear them).
@@ -1084,8 +1112,14 @@ of immediately failing or abandoning it:
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
+- **Pull requests waiting for a person:** a pull request that stays open for review, because
+  the merge gate asked for a person or `github.auto_merge` is off, is still watched once its
+  checks pass, for one thing only: a merge conflict with its base branch, such as after another
+  pull request merges first. PR Steward resolves it the same way, and the pull request goes back
+  to waiting for the person. Machinist never merges or updates such a pull request itself.
 - **Safety guardrails:** PR Steward never runs if a person pushed commits to the branch after
-  the last run's head commit, or if the pull request was already merged or closed.
+  the last run's head commit, or if the pull request was already merged or closed. A push to a
+  pull request that waits for a person ends the watch for conflicts.
 - **Metrics:** Automatic steward retries are not counted as human `reruns` touches in Dashboard
   metrics. Once `github.steward_retries` is exhausted, Machinist falls back to marking the job
   `failed` (on CI failure) or leaving the pull request open (on merge conflict) and notifies

@@ -151,6 +151,9 @@ type Preset struct {
 	Steps   []runner.Step
 	// Budget, when set, is what one run may spend on agents.
 	Budget *runner.Budget
+	// Keep lists the control-directory paths a checkpoint saves and a
+	// resumed run puts back.
+	Keep []string
 
 	// inheritedNonEmpty records optional inputs on this preset that are
 	// inherited (directly or across a chained trigger/on_merge graph) to
@@ -324,6 +327,10 @@ func (p Preset) RequiredFeatures() []string {
 	if p.Budget != nil && !slices.Contains(features, protocol.FeatureLoops) {
 		features = append(features, protocol.FeatureLoops)
 	}
+	// An older runner would resume without the kept paths.
+	if len(p.Keep) > 0 {
+		features = append(features, protocol.FeatureKeep)
+	}
 	slices.Sort(features)
 	return features
 }
@@ -341,6 +348,7 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 	overridden.Harness, overridden.Model = "", ""
 	overridden.OnMerge = cloneTriggerSpecs(p.OnMerge)
 	overridden.Budget = cloneBudget(p.Budget)
+	overridden.Keep = slices.Clone(p.Keep)
 	if len(p.inheritedNonEmpty) > 0 {
 		overridden.inheritedNonEmpty = maps.Clone(p.inheritedNonEmpty)
 	}
@@ -860,6 +868,8 @@ type rawPreset struct {
 	// budgetTokens and budgetCost are the budget's fields, each when set.
 	budgetTokens *int64
 	budgetCost   *float64
+	keep         []string
+	hasKeep      bool
 }
 
 type rawGate struct {
@@ -1214,11 +1224,34 @@ func cloneHide(hide []string) []string {
 	return slices.Clone(hide)
 }
 
-// Limits on a step's task and hide paths.
+// Limits on a step's task and hide paths, and a pipeline's kept paths.
 const (
 	maxStepPathBytes = 256
 	maxHiddenPaths   = 16
+	maxKeptPaths     = 8
 )
+
+// normalizeKeep reads a pipeline's kept paths: control-directory paths with
+// the same rules as a task file, none the runner writes itself, each once.
+func normalizeKeep(paths []string) ([]string, error) {
+	if len(paths) > maxKeptPaths {
+		return nil, fmt.Errorf("keep lists more than %d paths", maxKeptPaths)
+	}
+	keep := []string{}
+	for _, path := range paths {
+		path = strings.TrimSuffix(strings.TrimSpace(path), "/")
+		if err := validStepPath("keep", path); err != nil {
+			return nil, err
+		}
+		if protocol.KeepPathReserved(path) {
+			return nil, fmt.Errorf("keep: %q is written by the runner for every run, so it cannot be kept", path)
+		}
+		if !slices.Contains(keep, path) {
+			keep = append(keep, path)
+		}
+	}
+	return keep, nil
+}
 
 var stepPathSegment = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
@@ -1266,6 +1299,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		Model   string    `yaml:"model"`
 		RunsOn  *[]string `yaml:"runs_on"`
 		Rules   *[]string `yaml:"rules"`
+		Keep    *[]string `yaml:"keep"`
 		Inputs  map[string]struct {
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
@@ -1295,6 +1329,14 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 	hasRules := settings.Rules != nil
 	if hasRules {
 		rules, err = normalizeRules(*settings.Rules)
+		if err != nil {
+			return rawPreset{}, err
+		}
+	}
+	var keep []string
+	hasKeep := settings.Keep != nil
+	if hasKeep {
+		keep, err = normalizeKeep(*settings.Keep)
 		if err != nil {
 			return rawPreset{}, err
 		}
@@ -1338,6 +1380,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		hasRunsOn:   hasRunsOn,
 		rules:       rules,
 		hasRules:    hasRules,
+		keep:        keep,
+		hasKeep:     hasKeep,
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
@@ -1774,6 +1818,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			hasRunsOn:   base.hasRunsOn,
 			rules:       slices.Clone(base.rules),
 			hasRules:    base.hasRules,
+			keep:        slices.Clone(base.keep),
+			hasKeep:     base.hasKeep,
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
@@ -1792,6 +1838,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasRules {
 			merged.rules = slices.Clone(current.rules)
 			merged.hasRules = true
+		}
+		if current.hasKeep {
+			merged.keep = slices.Clone(current.keep)
+			merged.hasKeep = true
 		}
 		merged.budgetTokens, merged.budgetCost = base.budgetTokens, base.budgetCost
 		if current.budgetTokens != nil {
@@ -2212,6 +2262,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			Inputs:      cloneInputs(done.inputs),
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
 			Budget:      resolvedBudget(done.budgetTokens, done.budgetCost),
+			Keep:        cloneHide(done.keep),
 			Steps:       steps,
 		}
 	}

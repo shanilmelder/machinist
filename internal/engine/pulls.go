@@ -288,6 +288,12 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 	if look.Log != "" {
 		fmt.Fprintf(e.Log, "machinist: job %s: pull request #%d: %s\n", ticket.ID, number, look.Log)
 	}
+	if watch.Parked && look.Outcome == ship.LeftOpen && look.Message == "" {
+		// The person was told when the pull request was parked. Ending the
+		// conflict watch is no news to them.
+		_, _, err := e.Store.SetShipping(ctx, ticket, tickets.Shipped{At: e.now()})
+		return err
+	}
 	shipped := tickets.Shipped{Message: look.Message, At: e.now()}
 	mergeSHA := ""
 	switch look.Outcome {
@@ -295,7 +301,14 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		// A person merged or closed it, which the next look records.
 		return nil
 	case ship.Waiting:
-		if autoMergeTurnedOff {
+		switch {
+		case autoMergeTurnedOff && look.Watch.Parked:
+			// The checks passed while auto-merge was off, so the pull
+			// request now waits for a person, and keeps saying why.
+			if shipped.Message == "" {
+				shipped.Message = "Left open: auto-merge is off. " + forge.PullRequestURL(ticket.Repo, number)
+			}
+		case autoMergeTurnedOff:
 			look.Watch.Hold = watch.Hold
 		}
 		body, err := json.Marshal(look.Watch)
