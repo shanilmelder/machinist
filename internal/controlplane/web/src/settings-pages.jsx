@@ -242,6 +242,24 @@ export function GitHubPage({ onSignedOut }) {
           <OnOff on={settings.auto_merge} labels={["On", "Observe mode"]} />
         </Fact>
       </Facts>
+      <section className="settings-section" aria-labelledby="user-apps-title">
+        <h2 id="user-apps-title" className="chart-title">Personal GitHub Apps</h2>
+        {settings.user_apps?.length
+          ? <>
+            <p className="page-note">A job started by someone listed here gets its tokens from their own app, and commits and comments as it. It fails on a repository their app is not installed on.</p>
+            <Facts label="Personal GitHub Apps">
+              {settings.user_apps.map(person => <Fact key={person.login} name={person.login} hint={person.error ? "" : `github.user_apps.${person.login}.id ${person.id}`}>
+                {person.error
+                  ? <span className="form-error">{sentence(`Machinist cannot reach ${person.login}'s GitHub App: ${person.error}`)}</span>
+                  : <span className="settings-inline">{person.name}{person.install_url && <DocsLink href={person.install_url}>Install on more repositories</DocsLink>}</span>}
+              </Fact>)}
+            </Facts>
+          </>
+          : <p className="page-note">
+            None. Add <code>github.user_apps</code> to config.yaml to give someone's jobs their own GitHub App.{" "}
+            <DocsLink href={`${docs}github-app.md#an-app-for-each-person`}>Read how</DocsLink>
+          </p>}
+      </section>
       <section className="settings-section" aria-labelledby="github-issues-title">
         <div className="section-head">
           <h2 id="github-issues-title" className="chart-title">GitHub Issues</h2>

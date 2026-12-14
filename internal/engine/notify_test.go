@@ -407,7 +407,7 @@ func TestWebhookNotifiesOnEngineFailurePaths(t *testing.T) {
 		notifier := NewWebhookNotifier(spy.server.URL, "", io.Discard)
 		e := newEngine(t)
 		e.Notify = notifier
-		e.GitHubToken = func(context.Context, string) (string, error) {
+		e.GitHubToken = func(context.Context, string, string) (string, error) {
 			return "", errors.New("app not installed")
 		}
 		ticket := newPrivateTicket(t, e, "Token failure")

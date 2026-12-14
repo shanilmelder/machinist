@@ -141,7 +141,7 @@ func TestAssignPassesTicketVarsAsRunRequestInputs(t *testing.T) {
 func TestAssignGivesTheRunATokenForItsRepository(t *testing.T) {
 	e := newEngine(t)
 	asked := ""
-	e.GitHubToken = func(_ context.Context, repository string) (string, error) {
+	e.GitHubToken = func(_ context.Context, _, repository string) (string, error) {
 		asked = repository
 		return "ghs_scoped", nil
 	}
@@ -155,7 +155,7 @@ func TestAssignGivesTheRunATokenForItsRepository(t *testing.T) {
 // configured handle, so its commits never show a person as their author.
 func TestAssignCommitsAsTheAppsBotAccount(t *testing.T) {
 	e := newEngine(t)
-	e.Identity = func(context.Context) (string, string, error) {
+	e.Identity = func(context.Context, string) (string, string, error) {
 		return "machinistagent[bot]", "1+machinistagent[bot]@users.noreply.github.com", nil
 	}
 	newTicket(t, e, "api")
@@ -166,7 +166,7 @@ func TestAssignCommitsAsTheAppsBotAccount(t *testing.T) {
 
 func TestAssignFailsTheJobWhenTheAppsAccountIsUnknown(t *testing.T) {
 	e := newEngine(t)
-	e.Identity = func(context.Context) (string, string, error) {
+	e.Identity = func(context.Context, string) (string, string, error) {
 		return "", "", errors.New("GitHub replied 401")
 	}
 	ticket := newTicket(t, e, "api")
@@ -183,7 +183,7 @@ func TestAssignFailsTheJobWhenTheAppsAccountIsUnknown(t *testing.T) {
 
 func TestAssignFailsTheJobWhenNoTokenCanBeMade(t *testing.T) {
 	e := newEngine(t)
-	e.GitHubToken = func(context.Context, string) (string, error) {
+	e.GitHubToken = func(context.Context, string, string) (string, error) {
 		return "", errors.New("the GitHub App is not installed on owner/repo")
 	}
 	ticket := newTicket(t, e, "api")
@@ -668,12 +668,12 @@ func TestAssignFailureMessagesEndWithOneFullStop(t *testing.T) {
 	notInstalled, unauthorized := "the GitHub App is not installed on owner/repo.", "GitHub replied 401."
 	for name, setup := range map[string]func(*Engine){
 		"token": func(e *Engine) {
-			e.GitHubToken = func(context.Context, string) (string, error) {
+			e.GitHubToken = func(context.Context, string, string) (string, error) {
 				return "", errors.New(notInstalled)
 			}
 		},
 		"identity": func(e *Engine) {
-			e.Identity = func(context.Context) (string, string, error) {
+			e.Identity = func(context.Context, string) (string, string, error) {
 				return "", "", errors.New(unauthorized)
 			}
 		},

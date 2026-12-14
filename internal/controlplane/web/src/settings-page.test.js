@@ -60,6 +60,10 @@ test("Settings: a new install opens on the overview, each page has a route, and 
     if (url === "/api/v1/repositories/owner/web" && options.method === "DELETE") { projects = []; return reply(200, setup()); }
     if (url === "/api/v1/settings/github") return reply(200, {
       handle: "machinist-bot", auto_merge: true, app: { id: 42, name: "machinistagent[bot]", install_url: "https://github.com/apps/machinistagent/installations/new" },
+      user_apps: [
+        { login: "alice", id: 7, name: "alice-machinist[bot]", install_url: "https://github.com/apps/alice-machinist/installations/new" },
+        { login: "bob", id: 8, error: "GitHub replied 401: A JSON web token could not be decoded" },
+      ],
       repositories: [
         { repo: "owner/web", default_branch: "main", protected: true, admin: false, warnings: [] },
         { repo: "owner/api", default_branch: "trunk", protected: false, admin: true, warnings: ["trunk has no branch protection, and auto-merge is on.", "The login is an admin here."] },
@@ -260,6 +264,9 @@ test("Settings: a new install opens on the overview, each page has a route, and 
   assert.match(document.querySelector(".settings-facts").textContent, /Auto-merge.*On/);
   assert.deepEqual([...document.querySelectorAll(".settings-row .pill")].map(pill => pill.textContent), ["Protected", "Not protected"]);
   assert.equal(document.querySelectorAll(".settings-warnings li").length, 2);
+  const personal = document.querySelector('[aria-labelledby="user-apps-title"]');
+  assert.match(personal.textContent, /alice.*alice-machinist\[bot\]/);
+  assert.match(personal.querySelector(".form-error").textContent, /Machinist cannot reach bob's GitHub App: GitHub replied 401/);
 
   // Linear: off, and how to turn it on.
   await go("#/settings/linear");

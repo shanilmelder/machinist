@@ -182,6 +182,37 @@ func TestLoadConfigReadsTheGitHubApp(t *testing.T) {
 	}
 }
 
+func TestLoadConfigReadsUserApps(t *testing.T) {
+	directory := t.TempDir()
+	path := filepath.Join(directory, "config.yaml")
+	writeTestFile(t, path, "github:\n  handle: bot\n  user_apps:\n    Alice:\n      id: 7\n      private_key_file: keys/alice.pem\n")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app := loaded.GitHub.UserApp("alice"); app == nil || app.ID != 7 || app.PrivateKeyFile != filepath.Join(directory, "keys", "alice.pem") {
+		t.Fatalf("alice's app = %+v", app)
+	}
+	if app := loaded.GitHub.UserApp("bob"); app != nil {
+		t.Fatalf("bob's app = %+v", app)
+	}
+	if app := loaded.GitHub.UserApp(""); app != nil {
+		t.Fatalf("no one's app = %+v", app)
+	}
+	for _, test := range []struct{ body, want string }{
+		{"github:\n  user_apps:\n    alice:\n      private_key_file: a.pem\n", "github.user_apps.alice.id"},
+		{"github:\n  user_apps:\n    alice:\n      id: 1\n", "github.user_apps.alice.private_key_file"},
+		{"github:\n  user_apps:\n    alice:\n", "github.user_apps.alice needs id and private_key_file"},
+		{"github:\n  user_apps:\n    -alice:\n      id: 1\n      private_key_file: a.pem\n", "is not a GitHub login"},
+		{"github:\n  user_apps:\n    alice:\n      id: 1\n      private_key_file: a.pem\n    ALICE:\n      id: 2\n      private_key_file: b.pem\n", "same GitHub login"},
+	} {
+		writeTestFile(t, path, test.body)
+		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Fatalf("%q: error = %v", test.body, err)
+		}
+	}
+}
+
 func TestExampleConfigurationLoads(t *testing.T) {
 	loaded, err := LoadConfig(filepath.Join("..", "..", "examples", "config.yaml"))
 	if err != nil {

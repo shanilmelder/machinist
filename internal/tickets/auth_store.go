@@ -1011,6 +1011,17 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 	return users, rows.Err()
 }
 
+// UserLogin returns the GitHub login of the user with id, which is "" for
+// someone who signed in some other way.
+func (s *Store) UserLogin(ctx context.Context, id string) (string, error) {
+	var login string
+	err := s.q().QueryRowContext(ctx, `SELECT github_login FROM users WHERE id = ?`, id).Scan(&login)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return login, err
+}
+
 // FindUserByIDOrLogin looks up a user by exact ID or case-insensitive GitHub handle.
 func (s *Store) FindUserByIDOrLogin(ctx context.Context, idOrLogin string) (User, error) {
 	key := strings.TrimPrefix(strings.TrimSpace(idOrLogin), "@")

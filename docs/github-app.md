@@ -135,6 +135,54 @@ any step runs, its page says why:
 | `the GitHub App is not installed on owner/name` | Install the app on that repository, as in step 3 |
 | `GitHub replied 422: The permissions requested are not granted to this installation` | The app or its installation is missing a permission. See below |
 
+## An app for each person
+
+When several people share one control plane, each of them can bring a GitHub App of their
+own. Their jobs then get tokens from their app, and commit, open pull requests and comment
+as its bot, such as `machinist-alice[bot]`. Everyone else's jobs keep using `github.app`.
+
+Each person makes an app and a private key as in steps 1 to 3, under their own account,
+and installs it on the repositories they start jobs on. An admin puts the key on the
+control plane and lists the app under the GitHub login the person signs in to Machinist
+with:
+
+```yaml
+github:
+  handle: machinist-bot
+  app:
+    id: 123456
+    private_key_file: .machinist/github-app.pem
+  user_apps:
+    alice:
+      id: 234567
+      private_key_file: .machinist/alice-app.pem
+    bob:
+      id: 345678
+      private_key_file: .machinist/bob-app.pem
+```
+
+Run `machinist reload` to apply a change; no restart is needed. Settings, GitHub lists each
+person's app and says if Machinist cannot reach one.
+
+A job belongs to the person who started it, as [Personal runners](runners.md#personal-runners)
+describes, and a person's app acts for every job of theirs:
+
+- Their runs get its tokens, and commit as its bot.
+- The control plane uses it to find, watch and merge their pull requests, and to comment
+  on their issues.
+- A job of theirs on a repository their app is not installed on fails, with
+  `alice's GitHub App (github.user_apps.alice): the GitHub App is not installed on
+  owner/name`. It never falls back to `github.app`, so it never acts as anyone else.
+  Install their app there, or have someone else start the job.
+
+`user_apps` works without `github.app`. Jobs of people with no app of their own then use the
+runner's `GH_TOKEN`, as they would with no app at all. Polling for
+[GitHub Issues](github-issues.md) always uses `github.app` or `GH_TOKEN`.
+
+The one-hour limits below apply to every app. Each key is a long-lived secret that can make
+tokens for every repository its app is installed on, so keep every one readable only by the
+control plane's user.
+
 ## Change the app's permissions
 
 Changing a permission on the app does not change existing installations. GitHub asks the

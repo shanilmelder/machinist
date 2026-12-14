@@ -97,7 +97,7 @@ func TestARunnerGetsAFreshGitHubTokenForItsOwnRun(t *testing.T) {
 	if response, body := f.call(t, http.MethodPost, path, f.token, struct{}{}); response.StatusCode != http.StatusNotFound {
 		t.Fatalf("without an app = %d: %s", response.StatusCode, body)
 	}
-	f.server.engine.GitHubToken = func(_ context.Context, repository string) (string, error) { return "fresh-for-" + repository, nil }
+	f.server.engine.GitHubToken = func(_ context.Context, _, repository string) (string, error) { return "fresh-for-" + repository, nil }
 	response, body := f.call(t, http.MethodPost, path, f.token, struct{}{})
 	var reply protocol.GitHubToken
 	if err := json.Unmarshal(body, &reply); err != nil || response.StatusCode != http.StatusOK || reply.Token != "fresh-for-owner/repo" {

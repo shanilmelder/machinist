@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/ghclient"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/ship"
@@ -62,11 +63,15 @@ type PullRequests func(repository string, number int) ship.GitHub
 // until (when non-zero), leaving out bots' and post-merge reviews.
 type ReviewReader func(ctx context.Context, repository string, number int, until time.Time) (tickets.Reviews, error)
 
-// TokenMinter returns a short-lived GitHub token for one repository.
-type TokenMinter func(ctx context.Context, repository string) (string, error)
+// TokenMinter returns a short-lived GitHub token for one repository, from the
+// GitHub App of the job's owner (empty for no one). It returns ErrNoGitHubApp
+// when no app serves that owner, and the runner then uses its own GH_TOKEN.
+type TokenMinter func(ctx context.Context, owner, repository string) (string, error)
 
-// IdentityFinder returns the name and email that runs commit as.
-type IdentityFinder func(ctx context.Context) (name, email string, err error)
+// IdentityFinder returns the name and email that a job's runs commit as. It
+// returns ErrNoGitHubApp when no app serves the job's owner, and runs then
+// commit as Handle.
+type IdentityFinder func(ctx context.Context, owner string) (name, email string, err error)
 
 // TriggerRequest describes a linked child job created from a parent run's
 // trigger step (or on_merge rule).
@@ -513,9 +518,12 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	}
 	token := ""
 	if cfg.githubToken != nil {
-		token, err = cfg.githubToken(ctx, claim.Ticket.Repo)
+		token, err = cfg.githubToken(ctx, claim.Ticket.OwnerUserID, claim.Ticket.Repo)
+		if errors.Is(err, ErrNoGitHubApp) {
+			token, err = "", nil
+		}
 		if err != nil {
-			message := sentence(fmt.Sprintf("Machinist could not get a GitHub token from the GitHub App: %v", err))
+			message := sentence(fmt.Sprintf("Machinist could not get a GitHub token: %v", err))
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
 				return tickets.Transition{State: tickets.StateFailed, Message: message}
 			})
@@ -523,8 +531,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	}
 	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
 	if cfg.identity != nil {
-		gitName, gitEmail, err = cfg.identity(ctx)
-		if err != nil {
+		name, email, err := cfg.identity(ctx, claim.Ticket.OwnerUserID)
+		if err == nil {
+			gitName, gitEmail = name, email
+		} else if !errors.Is(err, ErrNoGitHubApp) {
 			message := sentence(fmt.Sprintf("Machinist could not look up the GitHub App's bot account: %v", err))
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
 				return tickets.Transition{State: tickets.StateFailed, Message: message}
@@ -584,8 +594,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	}, nil
 }
 
-// ErrNoGitHubApp means the control plane has no GitHub App to make tokens with.
-var ErrNoGitHubApp = errors.New("the control plane has no GitHub App, so runs use the runner's GH_TOKEN")
+// ErrNoGitHubApp means no GitHub App serves a job: the control plane has no
+// shared app and its owner has none of their own.
+var ErrNoGitHubApp = errors.New("no GitHub App serves this job, so its runs use the runner's GH_TOKEN")
 
 // RunToken makes a new token for an active run's repository, and nothing
 // else, so a run can last longer than one token.
@@ -605,7 +616,7 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return githubToken(ctx, ticket.Repo)
+	return githubToken(ctx, ticket.OwnerUserID, ticket.Repo)
 }
 
 // Heartbeat renews a run's lease and reports whether the runner should stop it.
@@ -1209,7 +1220,7 @@ func (e *Engine) findPR(ctx context.Context, runID string) (*PR, error) {
 	if err != nil {
 		return nil, err
 	}
-	pr, err := e.FindPR(ctx, ticket.Repo, ticket.Branch())
+	pr, err := e.FindPR(ghclient.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, ticket.Branch())
 	if err != nil || pr == nil {
 		return nil, err
 	}
@@ -1236,7 +1247,7 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 	if err != nil {
 		return nil, err
 	}
-	reviews, err := e.Reviews(ctx, ticket.Repo, number, mergedAt)
+	reviews, err := e.Reviews(ghclient.ForOwner(ctx, ticket.OwnerUserID), ticket.Repo, number, mergedAt)
 	if err != nil {
 		return nil, err
 	}

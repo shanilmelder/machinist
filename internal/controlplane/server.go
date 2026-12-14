@@ -66,9 +66,11 @@ type Server struct {
 	now                 func() time.Time
 	presets             []presetView
 	factory             *factory.Factory
-	// app is the GitHub App, or nil when there is none.
-	app                    githubApp
-	appKeyHash             [32]byte
+	// app is the shared GitHub App, github.app, or nil when there is none.
+	app        githubApp
+	appKeyHash [32]byte
+	// userApps are the apps in github.user_apps, by login.
+	userApps               []*userApp
 	csrf                   *http.CrossOriginProtection
 	authLimiter            *ipRateLimiter
 	auditLog               *auditLogger
@@ -92,6 +94,7 @@ type serverState struct {
 	presets      []presetView
 	app          githubApp
 	appKeyHash   [32]byte
+	userApps     []*userApp
 	linear       *sources.Poller
 	githubIssues *sources.Poller
 }
@@ -105,6 +108,7 @@ func (s *Server) state() serverState {
 		presets:      s.presets,
 		app:          s.app,
 		appKeyHash:   s.appKeyHash,
+		userApps:     s.userApps,
 		linear:       s.linear,
 		githubIssues: s.githubIssues,
 	}
@@ -181,17 +185,12 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if err != nil {
 		return nil, err
 	}
-	client := ghclient.New()
-	var tokens engine.TokenMinter
-	var identity engine.IdentityFinder
-	if app != nil {
-		client.WithToken(app.CachedToken)
-		tokens = app.Token
-		identity = func(ctx context.Context) (string, string, error) {
-			found, err := app.Identity(ctx)
-			return found.Name, found.Email, err
-		}
+	userApps, err := loadUserApps(machinistConfig)
+	if err != nil {
+		return nil, err
 	}
+	client := ghclient.New()
+	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store))
 	var notifier engine.Notifier
 	if machinistConfig.Notify.Webhook != "" {
 		notifier = engine.NewWebhookNotifier(machinistConfig.Notify.Webhook, machinistConfig.Server.PublicURL, log)
@@ -265,6 +264,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		presets:             presetViews(loaded),
 		factory:             loaded,
 		appKeyHash:          appKeyHash,
+		userApps:            userApps,
 		log:                 log,
 		csrf:                http.NewCrossOriginProtection(),
 		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
@@ -464,16 +464,26 @@ func githubIssuesPoller(machinistConfig config.Config, loaded *factory.Factory, 
 // the token it started with, and its connector refuses a run longer than one
 // token.
 func loadApp(machinistConfig config.Config, loaded *factory.Factory) (*githubapp.App, error) {
+	if err := checkTokenLifetime(machinistConfig, loaded); err != nil {
+		return nil, err
+	}
 	settings := machinistConfig.GitHub.App
 	if settings == nil {
 		return nil, nil
 	}
-	for _, name := range slices.Sorted(maps.Keys(loaded.Presets)) {
-		if err := stepsFitInAToken(name, loaded.Presets[name], machinistConfig.Server.RunDeadline()); err != nil {
-			return nil, err
-		}
-	}
 	return githubapp.Load(settings.ID, settings.PrivateKeyFile)
+}
+
+// wireGitHubApps points the control plane's GitHub client at apps, and
+// returns what the engine needs of them. Without apps, the client and runners
+// use their own GH_TOKEN.
+func wireGitHubApps(client *ghclient.Client, apps *githubApps) (engine.TokenMinter, engine.IdentityFinder) {
+	if apps == nil {
+		client.WithToken(nil)
+		return nil, nil
+	}
+	client.WithToken(apps.cachedToken)
+	return apps.token, apps.identity
 }
 
 // stepsFitInAToken reports the first step of a preset that could run longer

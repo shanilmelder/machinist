@@ -207,7 +207,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err
 		}
-		issue, err := i.Client.Issue(ctx, repository, request.IssueNumber)
+		issue, err := i.Client.Issue(ghclient.ForOwner(ctx, request.OwnerUserID), repository, request.IssueNumber)
 		if ghclient.IsNotFound(err) {
 			return tickets.Ticket{}, false, invalid("%s has no issue %d", repository, request.IssueNumber)
 		}

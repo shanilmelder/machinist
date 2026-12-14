@@ -59,7 +59,7 @@ func (e *Engine) Deliver(ctx context.Context) error {
 		if len(body) > maxPostBytes {
 			body = strings.ToValidUTF8(body[:maxPostBytes], "") + "\n[truncated]"
 		}
-		if err := e.Post(ctx, message.Repo, message.Number, body); err != nil {
+		if err := e.Post(ghclient.ForOwner(ctx, message.OwnerUserID), message.Repo, message.Number, body); err != nil {
 			if ghclient.IsPermanentClientError(err) {
 				fmt.Fprintf(e.Log, "machinist: drop unpostable message for %s#%d: %v\n", message.Repo, message.Number, err)
 				if markErr := e.Store.MarkPosted(ctx, message.EntryID); markErr != nil {

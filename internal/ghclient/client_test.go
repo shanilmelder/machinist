@@ -187,6 +187,26 @@ func TestWithTokenGivesEachCommandATokenForItsRepository(t *testing.T) {
 	}
 }
 
+// A token source with no token for a call leaves the process's own GH_TOKEN in
+// place: no GitHub App acts for that call.
+func TestWithTokenFallsBackToTheProcessTokenWhenThereIsNone(t *testing.T) {
+	directory := t.TempDir()
+	script := filepath.Join(directory, "gh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nprintf '%s' \"$GH_TOKEN\" > \""+directory+"/seen\"\necho '{}'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GH_TOKEN", "ghp_process")
+	client := (&Client{executable: script, timeout: time.Minute}).WithToken(func(context.Context, string) (string, error) {
+		return "", nil
+	})
+	if _, err := client.Issue(t.Context(), "owner/repo", 1); err != nil {
+		t.Fatal(err)
+	}
+	if seen, _ := os.ReadFile(filepath.Join(directory, "seen")); string(seen) != "ghp_process" {
+		t.Fatalf("seen = %q", seen)
+	}
+}
+
 func TestRepositoryAccessReadsProtectionAndAdmin(t *testing.T) {
 	github := fakegh.Install(t, "bot")
 	client := New()
