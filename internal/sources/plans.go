@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -182,7 +183,7 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 	if plan, err := p.Store.Ticket(ctx, issue.PlanTicket); err == nil {
 		owner = plan.OwnerUserID
 	}
-	ticket, _, err := p.Intake.start(ctx, start{
+	ticket, created, err := p.Intake.start(ctx, start{
 		source:         name,
 		origin:         name,
 		by:             name,
@@ -207,5 +208,30 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		return plannedWaits, err
 	}
 	fmt.Fprintf(p.log(), "machinist: %s issue %s of plan %s started job %s\n", name, assignment.Identifier, issue.PlanTicket, ticket.ID)
-	return plannedStarted, p.Store.SetPlannedIssue(ctx, issue.Repo, issue.Number, tickets.PlannedStarted, ticket.ID)
+	if err := p.Store.SetPlannedIssue(ctx, issue.Repo, issue.Number, tickets.PlannedStarted, ticket.ID); err != nil {
+		return plannedStarted, err
+	}
+	if created {
+		p.reportStarted(ctx, ticket.ID, assignment.Key)
+	}
+	return plannedStarted, nil
+}
+
+// reportStarted moves a planned issue to In Progress as its job starts. This
+// poll has already told the tracker about its jobs, so without it the issue
+// would show nothing until the next poll. A tracker that does not answer is
+// left to that poll, which tries again: the job has started either way.
+func (p *Poller) reportStarted(ctx context.Context, ticketID, sourceKey string) {
+	name := p.Tracker.Name()
+	issue, ok := strings.CutPrefix(sourceKey, name+":")
+	if !ok {
+		return
+	}
+	if err := p.Tracker.Start(ctx, issue); err != nil {
+		fmt.Fprintf(p.log(), "machinist: %s: %s: move to In Progress: %v; the next poll tries again\n", name, sourceKey, err)
+		return
+	}
+	if err := p.Store.MarkReported(ctx, ticketID, tickets.ReportStarted); err != nil {
+		fmt.Fprintf(p.log(), "machinist: %s: %s: note the move to In Progress: %v\n", name, sourceKey, err)
+	}
 }

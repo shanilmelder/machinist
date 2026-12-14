@@ -63,13 +63,13 @@ func TestAPlansIssuesStartOnceWhatBlocksThemCloses(t *testing.T) {
 	if p.hasJob(t, 2) || p.hasJob(t, 3) {
 		t.Fatal("a blocked issue started")
 	}
-	// Starting it labeled the issue, as any job does, and a second poll
-	// starts nothing again.
+	// Starting it labeled the issue in the same poll, so nobody waits a poll
+	// to see Machinist has it, and a second poll starts nothing again.
+	if labels := p.fake.issues["owner/repo#1"].labels; !strings.Contains(strings.Join(labels, ","), "machinist") {
+		t.Fatalf("labels of #1 after the poll that started it = %v", labels)
+	}
 	p.now = p.now.Add(time.Minute)
 	p.poll(t)
-	if labels := p.fake.issues["owner/repo#1"].labels; !strings.Contains(strings.Join(labels, ","), "machinist") {
-		t.Fatalf("labels of #1 = %v", labels)
-	}
 	if count := len(p.tickets(t)); count != 2 {
 		t.Fatalf("%d jobs, want the plan and #1", count)
 	}
