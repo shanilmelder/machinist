@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -82,8 +83,19 @@ func LoadRunner(path string) (Runner, error) {
 	return applyRunnerDefaults(runner)
 }
 
-// Token reads the bearer token this runner presents to the control plane.
-func (r Runner) Token() (string, error) { return readToken(r.TokenFile) }
+// RunnerTokenEnv holds the runner's token in place of token_file, such as from
+// a compose file's .env. Steps never see it: they get an allowlisted
+// environment, and env: in runner.yaml may not name it.
+const RunnerTokenEnv = "MACHINIST_RUNNER_TOKEN"
+
+// Token returns the bearer token this runner presents to the control plane:
+// MACHINIST_RUNNER_TOKEN when it is set, otherwise the token file.
+func (r Runner) Token() (string, error) {
+	if token := strings.TrimSpace(os.Getenv(RunnerTokenEnv)); token != "" {
+		return token, nil
+	}
+	return readToken(r.TokenFile)
+}
 
 // Kind says where this runner's runs happen.
 func (r Runner) Kind() string {
@@ -151,6 +163,9 @@ func applyRunnerDefaults(runner Runner) (Runner, error) {
 	for _, name := range runner.Env {
 		if !environmentName.MatchString(name) {
 			return Runner{}, fmt.Errorf("env: invalid environment variable name %q", name)
+		}
+		if name == RunnerTokenEnv {
+			return Runner{}, fmt.Errorf("env: %s is the runner's own token; steps must never get it", RunnerTokenEnv)
 		}
 	}
 	runner.Labels, err = NormalizeLabels(runner.Labels)

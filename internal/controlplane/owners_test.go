@@ -26,6 +26,9 @@ func TestPeopleMakeAndManageTheirOwnRunners(t *testing.T) {
 	if created.Token == "" || created.Name != "dev-laptop" || created.ControlPlane == "" || len(created.Runners) != 1 || !created.Runners[0].Shareable {
 		t.Fatalf("created = %+v", created)
 	}
+	if created.RunnerImage != "" {
+		t.Fatalf("runner image = %q with no server.runner_image", created.RunnerImage)
+	}
 	if owner, err := of.store.RunnerOwnership(t.Context(), "dev-laptop"); err != nil || owner != (tickets.RunnerOwner{UserID: dev.ID, Shareable: true}) {
 		t.Fatalf("ownership = %+v, %v", owner, err)
 	}

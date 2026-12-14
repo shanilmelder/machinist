@@ -123,6 +123,7 @@ agent logins are. The runner only dials out, so your machine needs no open ports
 2. On your machine, set `control_plane:` in `runner.yaml` to that address, and save the token
    in the runner's volume:
    `docker compose run --rm --no-deps -T --entrypoint sh runner -c 'cat > /runner/runner.token'`.
+   Or set `MACHINIST_RUNNER_TOKEN` in the runner's environment instead, such as from `.env`.
 3. Start only the runner: `docker compose up -d --no-deps runner`.
 
 To run published images instead of building them, set `MACHINIST_CONTROL_PLANE_IMAGE` or

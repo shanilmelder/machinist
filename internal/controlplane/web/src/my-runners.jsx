@@ -48,6 +48,47 @@ export function personalRunnerSetup(controlPlane, token) {
   };
 }
 
+// runnerImagePlaceholder stands in for the runner image when the control plane
+// does not name one in server.runner_image.
+export const runnerImagePlaceholder = "<runner image>";
+
+// personalRunnerDockerSetup runs the runner as a container. Its token comes
+// from .env as MACHINIST_RUNNER_TOKEN, which steps never see, and the agents'
+// logins live in the home volume, so they survive upgrades.
+export function personalRunnerDockerSetup(controlPlane, token, image) {
+  return {
+    compose: [
+      "name: machinist-runner",
+      "services:",
+      "  runner:",
+      `    image: ${image || runnerImagePlaceholder}`,
+      '    command: ["runner", "start"]',
+      "    init: true",
+      "    environment:",
+      "      MACHINIST_RUNNER_TOKEN: ${MACHINIST_RUNNER_TOKEN}",
+      "    volumes:",
+      "      - ./runner.yaml:/config/runner.yaml:ro",
+      "      - runner:/runner        # run workspaces",
+      "      - home:/home/agent      # the agents' logins",
+      "    restart: unless-stopped",
+      "volumes:",
+      "  runner:",
+      "  home:",
+    ].join("\n"),
+    config: [
+      `control_plane: ${controlPlane}`,
+      "# The token comes from MACHINIST_RUNNER_TOKEN in .env.",
+      "slots: 2",
+      "# Run agents with the logins made in the container (claude, codex).",
+      "login: true",
+    ].join("\n"),
+    env: `MACHINIST_RUNNER_TOKEN=${token}`,
+    start: ["docker compose up -d", "docker compose exec runner claude"].join("\n"),
+  };
+}
+
+const setupKinds = [["docker", "In Docker"], ["machine", "On this machine"]];
+
 const shareableHint = "Also runs jobs for teammates who have no runner of their own, and jobs no one started, such as Linear issues.";
 
 function CopyBlock({ label, code }) {
@@ -80,21 +121,40 @@ function CopyBlock({ label, code }) {
 }
 
 function NewRunnerReveal({ created, onDone }) {
+  const [kind, setKind] = useState("docker");
   const setup = personalRunnerSetup(created.control_plane, created.token);
+  const docker = personalRunnerDockerSetup(created.control_plane, created.token, created.runner_image);
   return <section className="panel token-reveal" aria-label="New runner setup">
     <div className="token-reveal-head">
       <div>
         <strong>Runner {created.name} is ready to connect</strong>
-        <p className="ticket-meta">Its token is in the commands below and won't be shown again. Run them on the machine that will do your jobs.</p>
+        <p className="ticket-meta">Its token is in the setup below and won't be shown again. Set it up on the machine that will do your jobs.</p>
       </div>
       <Button type="button" variant="ghost" size="sm" onClick={onDone} aria-label="Dismiss runner setup"><X className="size-3.5" aria-hidden="true" />Done</Button>
     </div>
-    <div className="empty-panel-snippets">
-      <CopyBlock label="runner.yaml" code={setup.config} />
-      <CopyBlock label="Save the token" code={setup.save} />
-      <CopyBlock label="Start the runner" code={setup.start} />
+    <div className="dashboard-tabs" role="tablist" aria-label="Where the runner runs">
+      {setupKinds.map(([key, label]) => <button key={key} type="button" role="tab" id={`runner-setup-${key}`} aria-selected={kind === key} aria-controls="runner-setup-panel"
+        className={kind === key ? "dashboard-tab dashboard-tab-active" : "dashboard-tab"} onClick={() => setKind(key)}>{label}</button>)}
     </div>
-    <p className="ticket-meta">Running it in Docker instead? Mount the token file into the container and point <code>token_file</code> at it; see <code>docs/docker.md</code>. From now on your jobs wait for this runner and run nowhere else.</p>
+    <div role="tabpanel" id="runner-setup-panel" aria-labelledby={`runner-setup-${kind}`} className="empty-panel-snippets">
+      {kind === "docker"
+        ? <>
+          <p className="ticket-meta">Make a folder with these three files, then run the commands in it. Sign in to Claude once with the last command; for Codex, run <code>docker compose exec runner codex</code> too.</p>
+          {!created.runner_image && <p className="form-error">This control plane names no runner image. Replace <code>{runnerImagePlaceholder}</code> with your registry's runner image, or ask an admin to set <code>server.runner_image</code>.</p>}
+          <CopyBlock label="compose.yaml" code={docker.compose} />
+          <CopyBlock label="runner.yaml" code={docker.config} />
+          <CopyBlock label=".env" code={docker.env} />
+          <CopyBlock label="Start the runner" code={docker.start} />
+          <p className="ticket-meta"><code>.env</code> holds the runner's token: keep it out of git and readable only by you. Never run <code>docker compose down -v</code>: it deletes the agents' logins.</p>
+        </>
+        : <>
+          <p className="ticket-meta">With the <code>machinist</code> binary installed, in a folder of its own, using this machine's logins.</p>
+          <CopyBlock label="runner.yaml" code={setup.config} />
+          <CopyBlock label="Save the token" code={setup.save} />
+          <CopyBlock label="Start the runner" code={setup.start} />
+        </>}
+    </div>
+    <p className="ticket-meta">From now on your jobs wait for this runner and run nowhere else.</p>
   </section>;
 }
 
