@@ -140,6 +140,9 @@ func (s Step) RequiredFeatures() []string {
 	}
 	if s.Loop != nil {
 		features = append(features, protocol.FeatureLoops)
+		if slices.ContainsFunc(s.Loop.Steps, func(step Step) bool { return step.Gate != nil }) {
+			features = append(features, protocol.FeatureLoopGates)
+		}
 	}
 	if s.Prompt != "" {
 		features = append(features, protocol.FeatureStepPrompt)
@@ -181,6 +184,17 @@ func Flatten(steps []Step) []Step {
 		all = append(all, step.Body()...)
 	}
 	return all
+}
+
+// TopStep finds the step at the top of steps that is name or holds it, as a
+// group's branch or a loop's step, and returns its index, or -1.
+func TopStep(steps []Step, name string) int {
+	for index, step := range steps {
+		if step.Name == name || slices.ContainsFunc(step.Body(), func(inner Step) bool { return inner.Name == name }) {
+			return index
+		}
+	}
+	return -1
 }
 
 // FindStep finds a step or a group's branch by name.

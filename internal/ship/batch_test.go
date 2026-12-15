@@ -1,0 +1,173 @@
+package ship
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func readControlFile(t *testing.T, control, name string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(control, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+// A plan filed in batches: the first round outlines it, and each round
+// files the next tasks, which may wait on an earlier batch's issues, even
+// ones that have closed since.
+func TestAPlanIsFiledABatchAtATime(t *testing.T) {
+	control := t.TempDir()
+	if err := os.WriteFile(filepath.Join(control, "prompt.md"), []byte("Accounts\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Before there is a plan, the planner is asked for an outline and the
+	// first two tasks in full.
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if brief := readControlFile(t, control, BatchBriefFile); !strings.Contains(brief, "Write tasks 1 to 2 in full") {
+		t.Fatalf("batch.md = %q", brief)
+	}
+	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(testPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SummarizePlan(control, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	summary := readControlFile(t, control, PlanSummaryFile)
+	if !strings.Contains(summary, "# This batch: tasks 1 to 2 of 3") || !strings.Contains(summary, "Add the pages, using the users table.") ||
+		strings.Contains(summary, "## 3.") || !strings.Contains(summary, "3. Add the forgot-password email (blocked by 1)") {
+		t.Fatalf("plan-summary.md = %q", summary)
+	}
+
+	github := newFakeIssues()
+	output := filepath.Join(t.TempDir(), "output")
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Output: output, Batch: true, GH: github.gh}); err != nil {
+		t.Fatal(err)
+	}
+	if len(github.issues) != 2 {
+		t.Fatalf("the first batch filed %+v", github.issues)
+	}
+	usersTable, signUp := github.issues[0], github.issues[1]
+	if outputs := readControlFile(t, filepath.Dir(output), "output"); outputs != fmt.Sprintf("filed_issues=%d %d<%d\nremaining=1\n", usersTable.Number, signUp.Number, usersTable.Number) {
+		t.Fatalf("outputs = %q", outputs)
+	}
+
+	// The users table merges and its issue closes before the next batch, so
+	// no open issue has its title.
+	github.issues[0].Title = "(closed)"
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if brief := readControlFile(t, control, BatchBriefFile); !strings.Contains(brief, "Tasks 1 to 2 are approved and filed") || !strings.Contains(brief, "# This batch: tasks 3 to 3 in full") || !strings.Contains(brief, BatchPlanFile) {
+		t.Fatalf("batch.md = %q", brief)
+	}
+	// The planner writes only the batch's task, and a new outline after it.
+	batchPlan := "## 3. Add the forgot-password email\nBlocked by: 1\nSend a reset link that lasts an hour.\n\n## 4. Add account deletion\nBlocked by: 2\nOutline: delete an account.\n"
+	if err := os.WriteFile(filepath.Join(control, BatchPlanFile), []byte(batchPlan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SummarizePlan(control, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if summary := readControlFile(t, control, PlanSummaryFile); !strings.Contains(summary, "# This batch: tasks 3 to 3 of 4") || !strings.Contains(summary, "Tasks 1 to 2 are filed already.") ||
+		!strings.Contains(summary, "lasts an hour") || !strings.Contains(summary, "4. Add account deletion (blocked by 2)") {
+		t.Fatalf("plan-summary.md = %q", summary)
+	}
+	if plan := readControlFile(t, control, PlanFile); !strings.HasPrefix(plan, "# Plan: Accounts") || !strings.Contains(plan, "Add the pages, using the users table.") || !strings.Contains(plan, "lasts an hour") {
+		t.Fatalf("plan.md = %q", plan)
+	}
+	output = filepath.Join(t.TempDir(), "output")
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Output: output, Batch: true, GH: github.gh}); err != nil {
+		t.Fatal(err)
+	}
+	if len(github.issues) != 3 || github.issues[2].Title != "Add the forgot-password email" {
+		t.Fatalf("the second batch filed %+v", github.issues)
+	}
+	email := github.issues[2]
+	if !slices.Equal(github.blockedBy[email.Number], []int64{usersTable.ID}) || !strings.Contains(github.bodies[email.Number], fmt.Sprintf("Blocked by #%d.", usersTable.Number)) {
+		t.Fatalf("the email waits on %v: %q", github.blockedBy[email.Number], github.bodies[email.Number])
+	}
+	if outputs := readControlFile(t, filepath.Dir(output), "output"); outputs != fmt.Sprintf("filed_issues=%d<%d\nremaining=1\n", email.Number, usersTable.Number) {
+		t.Fatalf("outputs = %q", outputs)
+	}
+	// The result is a checklist of every batch's issues.
+	checklist := readControlFile(t, control, "result.md")
+	for _, want := range []string{
+		fmt.Sprintf("- [ ] #%d Add the users table\n", usersTable.Number),
+		fmt.Sprintf("- [ ] #%d Add the forgot-password email (blocked by #%d)", email.Number, usersTable.Number),
+		"Machinist starts each blocked issue once",
+	} {
+		if !strings.Contains(checklist, want) {
+			t.Fatalf("result.md has no %q: %q", want, checklist)
+		}
+	}
+}
+
+// A later batch must keep the tasks earlier batches filed.
+func TestALaterBatchCannotChangeAFiledTask(t *testing.T) {
+	control := writeControl(t, testPlan, "Accounts\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 1, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	github := newFakeIssues()
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Batch: true, GH: github.gh}); err != nil {
+		t.Fatal(err)
+	}
+	changed := strings.Replace(testPlan, "## 1. Add the users table", "## 1. Add the accounts table", 1)
+	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := PlanBatch(PlanBatchOptions{Control: control, Size: 1, Rounds: 10, Iteration: 2})
+	if err == nil || !strings.Contains(err.Error(), `task 1 is filed as #100 "Add the users table", but the plan now calls it "Add the accounts table"`) {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// A batch grows when the tasks left would not fit in the loop's rounds.
+func TestABatchGrowsToFitTheRoundsLeft(t *testing.T) {
+	control := writeControl(t, testPlan, "Accounts\n")
+	var log strings.Builder
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 1, Rounds: 2, Iteration: 2, Log: &log}); err != nil {
+		t.Fatal(err)
+	}
+	if brief := readControlFile(t, control, BatchBriefFile); !strings.Contains(brief, "# This batch: tasks 1 to 3 in full") {
+		t.Fatalf("batch.md = %q (%s)", brief, log.String())
+	}
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 0}); err == nil {
+		t.Fatal("a batch of no tasks was chosen")
+	}
+}
+
+// A plan filed in batches may be larger than one filed at once.
+func TestABatchedPlanMayHaveMoreThanAHundredTasks(t *testing.T) {
+	var plan strings.Builder
+	plan.WriteString("# Plan: A big backlog\n\n")
+	for number := 1; number <= 150; number++ {
+		fmt.Fprintf(&plan, "## %d. Task %d\nBlocked by: none\nDo part %d.\n\n", number, number, number)
+	}
+	if _, err := ParsePlan(plan.String()); err == nil {
+		t.Fatal("a plan of 150 tasks files at once")
+	}
+	control := writeControl(t, plan.String(), "A big backlog\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 20, Rounds: 10, Iteration: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SummarizePlan(control, true, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if summary := readControlFile(t, control, PlanSummaryFile); !strings.Contains(summary, "# This batch: tasks 1 to 20 of 150") {
+		t.Fatalf("plan-summary.md = %q", summary[:200])
+	}
+	// Too many left for the rounds left is refused, not a batch past what one files.
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 20, Rounds: 1, Iteration: 1}); err == nil || !strings.Contains(err.Error(), "more than the 100 a batch files") {
+		t.Fatalf("error = %v", err)
+	}
+}

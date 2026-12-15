@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
-import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHaveImage, canHavePrompt, canHaveTask, canHide, changeKind, emptyService, emptyStep, emptyVar, maxServices, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
+import { blockStepKinds, blockStepNames, branchKinds, loopStepKinds, canContinueOnError, canHaveImage, canHavePrompt, canHaveTask, canHide, changeKind, emptyService, emptyStep, emptyVar, maxServices, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
 
 // The editors for a pipeline's steps, shared by the pipeline and block
 // editors and the canvas: a step's fields, and the list of steps.
@@ -189,7 +189,7 @@ function InnerStepsEditor({ parent, onChange, agents, files, pipelines, disabled
     <div className="branch-editor-head">
       <span className="field-label">{loop ? "Each time round" : "Branches"}</span>
       <span className="ticket-meta">{loop
-        ? "These steps run in turn, then the loop checks Until. Each gets MACHINIST_ITERATION, from 1. A step that fails ends the loop, unless it keeps going."
+        ? "These steps run in turn, then the loop checks Until. Each gets MACHINIST_ITERATION, from 1. A step that fails ends the loop, unless it keeps going. A gate waits for a person each time round."
         : "Run side by side, in the same workspace. A branch that fails stops the others, unless it keeps going."}</span>
     </div>
     <ol className="branch-editor-list" data-kind={loop ? "loop" : "group"} ref={listRef}>{branches.map((branch, index) => {
@@ -201,7 +201,7 @@ function InnerStepsEditor({ parent, onChange, agents, files, pipelines, disabled
           <KindIcon className="size-3.5 step-editor-kind-icon" aria-hidden="true" />
           <input aria-label={`${label} name`} className="field-control mono step-editor-name" value={branch.name} onChange={event => updateInner(branch.key, { name: event.target.value })} placeholder={`${noun}-name`} disabled={disabled} spellCheck={false} />
           <div className="range step-editor-kinds" role="group" aria-label={`${label} kind`}>
-            {branchKinds.map(([kind, kindLabel]) => <button key={kind} type="button" aria-pressed={branch.kind === kind} onClick={() => updateInner(branch.key, { kind })} disabled={disabled}>{kindLabel}</button>)}
+            {(loop ? loopStepKinds : branchKinds).map(([kind, kindLabel]) => <button key={kind} type="button" aria-pressed={branch.kind === kind} onClick={() => updateInner(branch.key, { kind })} disabled={disabled}>{kindLabel}</button>)}
           </div>
           <div className="step-editor-actions">
             {loop && <>

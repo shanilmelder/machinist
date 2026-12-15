@@ -47,7 +47,10 @@ type FileWorkItemsOptions struct {
 	// Type is the work item type to file. Empty picks the project process's
 	// type for product work.
 	Type string
-	Log  io.Writer
+	// Batch files only the batch machinist plan-batch chose, as
+	// FileIssuesOptions.Batch does.
+	Batch bool
+	Log   io.Writer
 }
 
 // FileWorkItems files each task of the approved plan as a work item in the
@@ -69,11 +72,17 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	if err != nil {
 		return fmt.Errorf("read the approved plan: %w", err)
 	}
-	tasks, err := ParsePlan(string(plan))
+	tasks, err := parsePlan(string(plan), planLimit(options.Batch))
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
-	if options.Template, err = applyTemplate(options.Template, options.Label, tasks, options.Log); err != nil {
+	filed, batch, err := batchOf(options.Control, options.Batch, tasks)
+	if err != nil {
+		return err
+	}
+	from := len(filed)
+	planTitles := taskTitles(batch)
+	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
 	if options.Template != nil && len(options.Template.Assignees) > 0 {
@@ -83,15 +92,14 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	if err != nil {
 		return err
 	}
-	open, err := openWorkItems(ctx, options.Client, organization, project, workItemType, tasks)
+	open, err := openWorkItems(ctx, options.Client, organization, project, workItemType, batch)
 	if err != nil {
 		return err
 	}
 	parent := parentWorkItem(options.Control, organization)
 
-	filed := make([]filedIssue, 0, len(tasks))
-	for _, task := range tasks {
-		issue := filedIssue{Task: task}
+	for at, task := range batch {
+		issue := filedIssue{Task: task, PlanTitle: planTitles[at]}
 		if existing, ok := open[task.Title]; ok {
 			issue.Number, issue.URL, issue.Existed = existing.ID, azdo.WorkItemURL(organization, project, existing.ID), true
 			fmt.Fprintf(options.Log, "Task %d is already %s %d: %s\n", task.Number, workItemType, existing.ID, issue.URL)
@@ -109,8 +117,13 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 		filed = append(filed, issue)
 	}
 
-	if err := writeFiledIssues(options.Output, filed); err != nil {
+	if err := writeFiledIssues(options.Output, filed, from); err != nil {
 		return err
+	}
+	if options.Batch {
+		if err := finishBatch(options.Control, options.Output, filed, len(tasks)); err != nil {
+			return err
+		}
 	}
 	summary := workItemsSummary(filed, workItemType)
 	fmt.Fprintln(options.Log)
@@ -292,7 +305,7 @@ func workItemsSummary(filed []filedIssue, workItemType string) string {
 				blockers = append(blockers, strconv.Itoa(filed[blocker-1].Number))
 			}
 			notes = append(notes, "waits on "+strings.Join(blockers, ", "))
-		} else {
+		} else if !issue.Earlier {
 			ready = append(ready, strconv.Itoa(issue.Number))
 		}
 		if issue.Existed {
@@ -304,9 +317,8 @@ func workItemsSummary(filed []filedIssue, workItemType string) string {
 		summary.WriteString("\n")
 	}
 	summary.WriteString("\n")
-	fmt.Fprintf(&summary, "Machinist starts %s now, and each one that waits once the work items before it are done. "+
-		"This needs Machinist to watch this project on Azure Boards (azure_devops.boards); if it does not, tag each work item for Machinist when it is ready.\n",
-		strings.Join(ready, ", "))
+	summary.WriteString(startsNow(ready, "each one that waits once the work items before it are done"))
+	summary.WriteString(" This needs Machinist to watch this project on Azure Boards (azure_devops.boards); if it does not, tag each work item for Machinist when it is ready.\n")
 	return summary.String()
 }
 

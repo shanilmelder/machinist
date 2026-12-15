@@ -541,3 +541,41 @@ test("while a loop runs, a finished round's steps have ended", () => {
   ];
   assert.deepEqual(steps(events, [], "running").map(step => [stepKey(step), step.state]), [["polish", "running"], ["fix#1", "succeeded"], ["fix#2", "running"]]);
 });
+
+test("stitchExecution shows each time round of a loop whose gate splits it over runs", () => {
+  const loopStage = state => ({ name: "batches", kind: "loop", state });
+  const round = (name, iteration, state, extra = {}) => ({ name, kind: name === "approve" ? "gate" : "step", group: "batches", iteration, state, ...extra });
+  const run1 = {
+    id: "run_1", status: "waiting", started_at: "2026-12-16T10:00:00Z", ended_at: "2026-12-16T10:10:00Z",
+    stages: [
+      { name: "checkout", kind: "step", state: "succeeded" },
+      loopStage("waiting"),
+      round("plan", 1, "succeeded"), round("approve", 1, "waiting"),
+      { name: "after", kind: "step", state: "skipped" },
+    ],
+  };
+  const run2 = {
+    id: "run_2", status: "waiting", resume_from_step: "file", started_at: "2026-12-16T11:00:00Z", ended_at: "2026-12-16T11:10:00Z",
+    stages: [
+      { name: "checkout", kind: "step", state: "succeeded" },
+      loopStage("waiting"),
+      round("plan", 1, "skipped", { outcome: "resumed" }), round("approve", 1, "skipped", { outcome: "resumed" }),
+      round("file", 1, "succeeded"), round("plan", 2, "succeeded"), round("approve", 2, "waiting"),
+      { name: "after", kind: "step", state: "skipped" },
+    ],
+  };
+  const entries = [{ kind: "comment", author: "alice", body: 'Approved gate "approve".', created_at: "2026-12-16T10:59:00Z" }];
+  const stitched = stitchExecution([run1, run2], {}, { ticket: { state: "waiting", gate: { step: "approve" } }, entries, isLatest: true });
+  assert.equal(stitched.status, "waiting");
+  assert.deepEqual(stitched.list.map(step => [stepKey(step), step.state]), [
+    ["checkout", "succeeded"],
+    ["batches", "waiting"],
+    ["plan#1", "succeeded"],
+    ["approve#1", "approved"],
+    ["file#1", "succeeded"],
+    ["plan#2", "succeeded"],
+    ["approve#2", "waiting"],
+    ["after", "pending"],
+  ]);
+  assert.equal(stitched.list[3].decided_by, "alice");
+});

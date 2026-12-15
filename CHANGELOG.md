@@ -46,6 +46,16 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- The `plan-to-issues` recipe approves and files a plan a batch at a time, round a loop: the
+  planner outlines the whole goal and writes the first `batch_size` tasks (default 20) in full,
+  a person approves them and they are filed and start, then the planner writes the next batch.
+  A later batch's tasks can wait on an earlier batch's issues, even closed ones, and a plan
+  filed in batches may have 300 tasks, not 100. New
+  `machinist plan-batch`, and `--batch` on `plan-summary` and `file-issues`. See
+  [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
+- A loop's steps can include a gate: the job waits for a person each time round, and approval
+  resumes the loop at the step after the gate. It needs a runner of this version. See
+  [Loops](docs/factory.md#loops)
 - A new `runner-dotnet` image, the runner with the .NET 11 SDK, for .NET projects and steps.
   See [Project images](docs/runners.md#project-images)
 - A project can name the container image its jobs run in (`image`), for the languages and

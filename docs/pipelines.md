@@ -36,7 +36,7 @@ See [Pipelines and agents](factory.md) for what each field means and the rules, 
 | [`release-cut.yaml`](../examples/pipelines/release-cut.yaml) | Parameterized release cuts with downstream handoff | Required & optional `inputs`, gate, trigger step | The [`staged-deploy.yaml`](../examples/pipelines/staged-deploy.yaml) pipeline |
 | [`pr-only-observe.yaml`](../examples/pipelines/pr-only-observe.yaml) | High-sensitivity repos or trial runs that never auto-merge | `extends: default`, step `run` override (`MACHINIST_AUTO_MERGE=false`) | Nothing |
 | [`review-until-accepted.yaml`](../examples/pipelines/review-until-accepted.yaml) | Changes that should pass a fresh review before a pull request opens | `extends: default`, `loop`, step outputs, `if`, gate, `budget` | Nothing |
-| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, gate with `details`, agent `tools`, `machinist file-issues`, issue templates | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) or [Azure Boards](azure-devops.md#azure-boards) set up to start jobs |
+| [`plan-to-issues.yaml`](../examples/pipelines/plan-to-issues.yaml) | Goals too large for one pull request | `inputs`, `loop` with a gate, `keep`, agent `tools`, `machinist file-issues`, issue templates | A `planner` agent, from [`agents/planner.md`](../examples/pipelines/agents/planner.md), and [GitHub Issues](github-issues.md) or [Azure Boards](azure-devops.md#azure-boards) set up to start jobs |
 
 ## Plan, then file issues
 
@@ -49,23 +49,40 @@ instead, linked as predecessors: see [Plans on Azure Boards](azure-devops.md#pla
 itself changes no code:
 
 1. `checkout` clones the repository so the planner can read it.
-2. `plan` runs the `planner` agent, which may only read files and write its plan. It writes
-   `plan.md`: the whole goal in one plan, up to 100 tasks, each one small pull request with
-   the whole prompt for the agent that will do it, and the tasks it waits on. Because the
-   whole backlog is one plan, any task can wait on any earlier one.
-3. `plan-summary` runs `machinist plan-summary`, which checks that the plan will file, so a
-   malformed plan fails here rather than after you approve it, and writes `plan-summary.md`
-   for the gate: the plan itself, or, when the plan is larger than a gate shows (64 KiB), its
-   introduction and each task's title and blockers. The pipeline keeps `plan.md`
-   (`keep: [plan.md]`), so the next step still has the whole plan.
-4. `approve-plan` pauses the job. Read the plan in the job's **Gate** panel and approve it,
-   or deny it and start again with a clearer goal.
-5. `file-issues` runs `machinist file-issues`, which files each task as an issue in the job's
-   repository, in order, with the step's own GitHub token. Each issue says which issues block
-   it, and is linked to them as GitHub's "blocked by" relation where the repository has issue
-   dependencies. A task whose title an open issue already has keeps that issue, so running it
-   again files nothing twice. The job's result is a checklist of them all, which Machinist
-   posts on the GitHub issue the job came from, and each issue says it is part of that one.
+2. The `batches` [loop](factory.md#loops) approves and files the plan a batch at a time, so the
+   first tasks start long before the last are written, and you read about `batch_size` tasks
+   (the input, default 20) at a time. Each time round:
+   1. `next-batch` runs `machinist plan-batch`, which chooses the tasks after those already
+      filed and writes the planner's brief, `batch.md`. It grows a batch past `batch_size` when
+      the tasks left would not otherwise fit in the loop's ten rounds.
+   2. `plan` runs the `planner` agent, which may only read files and write its plan. The first
+      time it writes `plan.md`: the whole goal in one plan, up to 300 tasks, with the first batch
+      written in full, each one small pull request with the whole prompt for the agent that
+      will do it, and every later task outlined in a sentence or two. Each later time it writes
+      the next batch in full to `batch-plan.md`, and may revise the outline after it. Because the
+      whole backlog is one plan, any task can wait on any earlier one.
+   3. `plan-summary` runs `machinist plan-summary --batch`, which puts `batch-plan.md` into
+      `plan.md`, checks that the plan will file, so a malformed plan fails here rather than after
+      you approve it, and writes `plan-summary.md` for the gate: the plan's introduction, this
+      batch's tasks in full, and the later tasks by title. A later batch that changes a task
+      already filed fails here too.
+   4. `approve-plan` pauses the job. Read the batch in the job's **Gate** panel and approve it,
+      or deny it and start again with a clearer goal.
+   5. `file-issues` runs `machinist file-issues --batch`, which files the batch's tasks as
+      issues in the job's repository, in order, with the step's own GitHub token. Each issue says
+      which issues block it, earlier batches' included, and is linked to them as GitHub's
+      "blocked by" relation where the repository has issue dependencies. A task whose title an
+      open issue already has keeps that issue, so running it again files nothing twice. The
+      job's result is a checklist of every batch's issues, which Machinist posts on the GitHub
+      issue the job came from, and each issue says it is part of that one. Its `remaining`
+      output is how many tasks are left, and the loop ends at none.
+
+   The pipeline keeps `plan.md`, `batch.json` (the batch being approved), `filed-issues.json`
+   (each batch's issues) and `issue-template.md` across each gate. Set `batch_size` to 100 to
+   read and approve the whole plan at once.
+
+A batch's issues start once the job reaches its next gate, or ends: while the planner writes
+the next batch, the last one waits.
 
 Machinist then works the issues in order, with no labeling from you. The step hands the
 issues it filed to Machinist as its `filed_issues` output (spread over `filed_issues_2` and
