@@ -17,6 +17,7 @@ its repository.
 | `name` | Up to 80 characters |
 | `repo` | The project's repository, as `owner/name`. It cannot change. To move work to another repository, make a new project |
 | `description` | Optional, up to 2000 characters |
+| `image` | Optional. The container image the project's jobs run in, such as `registry.example.com/machinist/runner-go:0.1.40`. Only a Docker runner that allows it takes them. See [Project images](runners.md#project-images) |
 | `created_by`, `created_at`, `updated_at` | Who made it, and when it was made and last changed |
 
 You cannot remove a repository while a project uses it. Delete the project first.
@@ -67,8 +68,8 @@ repository with no project is ignored, and the control plane logs
 | --- | --- | --- |
 | `GET /api/v1/projects` | `read` | Lists projects by name, as `{"projects": [...]}`. Each has `active_jobs` |
 | `GET /api/v1/projects/{id}` | `read` | Returns one project with `active_jobs`. `404` if there is none |
-| `POST /api/v1/projects` | `run` | Makes a project from `{"name", "repo", "description"}` and returns it with `201` |
-| `PATCH /api/v1/projects/{id}` | `run` | Changes `name` and `description`. `repo` cannot change |
+| `POST /api/v1/projects` | `run` | Makes a project from `{"name", "repo", "description", "image"}` and returns it with `201` |
+| `PATCH /api/v1/projects/{id}` | `run` | Changes `name`, `description` and `image`. Leaving `image` out keeps it, and `""` clears it. `repo` cannot change |
 | `DELETE /api/v1/projects/{id}` | admin | Deletes it and returns `204` |
 
 `run` scope means admins, members and `run` tokens.

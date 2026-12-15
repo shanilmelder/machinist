@@ -70,7 +70,7 @@ func TestSetupListsWhatIsMissingUntilEveryRequiredCheckPasses(t *testing.T) {
 	if setup.InstallURL != "https://github.com/apps/machinistagent/installations/new" || !strings.Contains(check(setup, "GitHub").Detail, "machinistagent[bot]") {
 		t.Fatalf("setup = %+v", setup)
 	}
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if status, setup := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": "https://github.com/owner/repo/"}); status != http.StatusOK || setup.Ready || !check(setup, "Repositories").OK || check(setup, "Projects").OK || len(setup.Repositories) != 1 || setup.Repositories[0] != (RepositoryView{Repo: "owner/repo", Source: "app", AddedBy: "runner-1"}) {
@@ -131,7 +131,7 @@ func TestSetupFlagsConfigReposTheAppCannotReach(t *testing.T) {
 func TestSetupSaysWhenTheAppIsBrokenOrMissing(t *testing.T) {
 	f := newFixture(t)
 	f.connect(t)
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	f.server.app = fakeApp{broken: true}
@@ -179,7 +179,7 @@ func TestSetupRunnerCheckIncludesRepoFlagHint(t *testing.T) {
 	}
 
 	// Stale/offline runner.
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	now = time.Now().UTC().Add(2 * runnerWindow)
@@ -199,28 +199,28 @@ func TestSetupFlagsAPresetNoOnlineRunnerCanRun(t *testing.T) {
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); check(setup, "Agents").Name != "" {
 		t.Fatalf("an agents check with no runner online: %+v", check(setup, "Agents"))
 	}
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "claude"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "claude"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil)
 	if agents := check(setup, "Agents"); agents.OK || agents.Required || !strings.Contains(agents.Detail, "default needs agy and claude") || !strings.Contains(agents.Fix, "Install the missing harness") || strings.Contains(agents.Fix, "runner.yaml") {
 		t.Fatalf("agents = %+v", agents)
 	}
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "agy", "claude"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "agy", "claude"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "Agents").OK {
 		t.Fatalf("agents = %+v", check(setup, "Agents"))
 	}
 	// A runner that looked and found no agents can run none of them.
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); check(setup, "Agents").OK {
 		t.Fatalf("a probed runner with no agents passed: %+v", check(setup, "Agents"))
 	}
 	// One that never looked, from an older Machinist, is taken to run anything.
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "Agents").OK {
@@ -234,14 +234,14 @@ func TestSetupFlagsAPresetNoOnlineRunnerCanRun(t *testing.T) {
 		t.Fatalf("agents (missing label only) = %+v", agents)
 	}
 	// When both a harness and a label are missing across presets, Fix mentions both.
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "claude"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps", "claude"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	_, setup = f.setup(t, http.MethodGet, "/api/v1/setup", nil)
 	if agents := check(setup, "Agents"); agents.OK || !strings.Contains(agents.Fix, "harness") || !strings.Contains(agents.Fix, "runner.yaml") || !strings.Contains(agents.Fix, "runs_on") {
 		t.Fatalf("agents (missing harness and label) = %+v", agents)
 	}
-	if err := f.store.RecordRunner(t.Context(), "mac-mini", "local", []string{"steps", "agy", "claude"}, []string{"macos"}, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "mac-mini", "local", []string{"steps", "agy", "claude"}, []string{"macos"}, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, setup := f.setup(t, http.MethodGet, "/api/v1/setup", nil); !check(setup, "Agents").OK {
@@ -253,7 +253,7 @@ func TestSetupIncludesLinearProjectsHintAndGitHubIssuesCheck(t *testing.T) {
 	t.Setenv("GH_TOKEN", "ghp_testtoken")
 	f := newFixture(t)
 	f.connect(t)
-	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "vm", "local", []string{"steps"}, nil, 1, false, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -187,10 +187,21 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 			writeTicketError(w, err)
 			return
 		}
+		online := s.onlineRunners(runners)
+		// waiting_for_images names the images, from the project and the
+		// pipeline, that keep every online runner from taking the job.
+		projectImage := ""
+		if project, err := s.store.Project(r.Context(), ticket.ProjectID); err == nil {
+			projectImage = project.Image
+		}
+		online, missingImages := allowingImages(online, jobImages(loaded, ticket.Agent, projectImage))
+		if len(missingImages) > 0 {
+			detail["waiting_for_images"] = missingImages
+		}
 		// waiting_for names the harnesses and waiting_for_labels names the
 		// runs_on labels no online runner has, which keep the queued run from
 		// starting.
-		missingH, missingL := waitingForFrom(loaded, s.onlineRunners(runners), ticket.Agent, ticket.Harness, ticket.Model, ticket.RunsOn)
+		missingH, missingL := waitingForFrom(loaded, online, ticket.Agent, ticket.Harness, ticket.Model, ticket.RunsOn)
 		if len(missingH) > 0 {
 			detail["waiting_for"] = missingH
 		}
@@ -1204,6 +1215,7 @@ type presetView struct {
 	OnMerge       []triggerView            `json:"on_merge,omitempty"`
 	Budget        *runner.Budget           `json:"budget,omitempty"`
 	Keep          []string                 `json:"keep,omitempty"`
+	Image         string                   `json:"image,omitempty"`
 	Steps         []presetStepView         `json:"steps"`
 	// Definition is the pipeline as it is edited, when it is in the database.
 	Definition *pipelineDefinition `json:"definition,omitempty"`
@@ -1224,11 +1236,21 @@ type presetStepView struct {
 	Task              string               `json:"task,omitempty"`
 	Prompt            string               `json:"prompt,omitempty"`
 	Hide              []string             `json:"hide,omitempty"`
+	Image             string               `json:"image,omitempty"`
+	Services          []serviceView        `json:"services,omitempty"`
 	Agents            []protocol.Agent     `json:"agents"`
 	// Parallel is a group's branches.
 	Parallel []presetStepView `json:"parallel,omitempty"`
 	// Loop is a loop's limit, condition and steps.
 	Loop *loopView `json:"loop,omitempty"`
+}
+
+// serviceView is a step's service. Its env is left out: it is the
+// pipeline's to show, in the pipeline's definition.
+type serviceView struct {
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	Port  int    `json:"port,omitempty"`
 }
 
 type loopView struct {
@@ -1298,7 +1320,11 @@ func presetStepViewOf(loaded *factory.Factory, step runner.Step) presetStepView 
 		Task:              step.Task,
 		Prompt:            step.Prompt,
 		Hide:              slices.Clone(step.Hide),
+		Image:             step.Image,
 		Agents:            loaded.StepAgents(step),
+	}
+	for _, service := range step.Services {
+		view.Services = append(view.Services, serviceView{Name: service.Name, Image: service.Image, Port: service.Port})
 	}
 	for _, branch := range step.Parallel {
 		view.Parallel = append(view.Parallel, presetStepViewOf(loaded, branch))
@@ -1350,6 +1376,7 @@ func presetViews(loaded *factory.Factory) []presetView {
 			OnMerge:       onMerge,
 			Budget:        preset.Budget,
 			Keep:          slices.Clone(preset.Keep),
+			Image:         preset.Image,
 			Steps:         presetStepViews(loaded, preset),
 		})
 	}

@@ -1,9 +1,15 @@
 package cli
 
 import (
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/dockerrunner"
 	"github.com/owainlewis/machinist/internal/kuberunner"
+	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/spf13/cobra"
 )
 
@@ -34,6 +40,14 @@ func newSandboxCommand(options *commandOptions) *cobra.Command {
 	}})
 	root.AddCommand(&cobra.Command{Use: "docker", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return dockerrunner.Sandbox(cmd.Context(), dockerrunner.ExchangeDirectory, dockerrunner.WorkDirectory, dockerrunner.HomeDirectory)
+	}})
+	root.AddCommand(&cobra.Command{Use: "step <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
+		defer stop()
+		if code := dockerrunner.RunStep(ctx, dockerrunner.ExchangeDirectory, args[0], options.stdin, cmd.OutOrStdout(), cmd.ErrOrStderr()); code != 0 {
+			return &runner.OutcomeError{State: runner.State(fmt.Sprintf("the step's container exited with status %d", code)), ExitCode: code}
+		}
+		return nil
 	}})
 	var allowed []string
 	proxy := &cobra.Command{Use: "proxy", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {

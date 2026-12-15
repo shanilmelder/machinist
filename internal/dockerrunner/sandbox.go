@@ -90,6 +90,8 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 		GitHubToken: token,
 		Environment: stepEnvironment(os.Environ()),
 		Home:        home,
+		Image:       os.Getenv(JobImageVariable),
+		Containers:  sandboxContainers{exchange: exchange, executable: executable()},
 	})
 	if err != nil {
 		return failure(err)
@@ -100,7 +102,7 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 // stepEnvironment keeps the container's environment except variables that
 // PrepareWorkspace sets itself.
 func stepEnvironment(environ []string) []string {
-	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", protocol.MCPTokensEnv}
+	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", protocol.MCPTokensEnv, JobImageVariable}
 	kept := []string{}
 next:
 	for _, entry := range runner.SanitizedEnvironment(environ) {
@@ -133,4 +135,13 @@ func writeResultAtomic(path string, body []byte) error {
 		return fmt.Errorf("publish sandbox result: %w", err)
 	}
 	return nil
+}
+
+// executable is the machinist running the sandbox, which a step in its own
+// image runs to ask for its container.
+func executable() string {
+	if path, err := os.Executable(); err == nil {
+		return path
+	}
+	return "machinist"
 }

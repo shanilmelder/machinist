@@ -154,7 +154,7 @@ func TestQueuedRunsSayWhoseRunnerTheyWaitFor(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range online {
-			if err := f.store.RecordRunner(t.Context(), name, "local", []string{protocol.StepsHarness}, nil, 1, true); err != nil {
+			if err := f.store.RecordRunner(t.Context(), name, "local", []string{protocol.StepsHarness}, nil, 1, true, nil); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -60,6 +60,54 @@ type Step struct {
 	// Loop makes the step a loop: its steps run in turn until its condition
 	// holds or it has run Max times.
 	Loop *Loop `json:"loop,omitempty"`
+	// Image, when set, is the container image a command step runs in,
+	// instead of the job's. Only a runner with Containers can do it.
+	Image string `json:"image,omitempty"`
+	// Services are containers that start before a command step, on a
+	// network only the job reaches, and stop after it.
+	Services []Service `json:"services,omitempty"`
+}
+
+// Service is a container a step reaches by Name, such as a database, or the
+// project's own backend run from the workspace.
+type Service struct {
+	// Name is the service's host name on the job's network.
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	// Run, when set, is a shell command the service runs instead of its
+	// image's own.
+	Run string `json:"run,omitempty"`
+	// Env is the service's environment: plain settings, never secrets.
+	Env map[string]string `json:"env,omitempty"`
+	// Port, when set, is the TCP port that accepts connections once the
+	// service is ready. The step waits for it, up to ReadyTimeoutMillis.
+	Port               int   `json:"port,omitempty"`
+	ReadyTimeoutMillis int64 `json:"ready_timeout_millis,omitempty"`
+	// Workspace mounts the job's workspace, read-only, as the service's
+	// working directory, so it can run what earlier steps built.
+	Workspace bool `json:"workspace,omitempty"`
+}
+
+// DefaultServiceReadyTimeout is how long a step waits for a service's port
+// when the service sets no ready timeout.
+const DefaultServiceReadyTimeout = 2 * time.Minute
+
+// Images lists, once each, the images the steps run in and their services
+// use, groups' branches and loops' steps included.
+func Images(steps []Step) []string {
+	var images []string
+	add := func(image string) {
+		if image != "" && !slices.Contains(images, image) {
+			images = append(images, image)
+		}
+	}
+	for _, step := range Flatten(steps) {
+		add(step.Image)
+		for _, service := range step.Services {
+			add(service.Image)
+		}
+	}
+	return images
 }
 
 // Loop is a loop's steps and when it ends. Until is read after each time
@@ -98,6 +146,12 @@ func (s Step) RequiredFeatures() []string {
 	}
 	if len(s.Rules) > 0 {
 		features = append(features, protocol.FeatureRules)
+	}
+	if s.Image != "" {
+		features = append(features, protocol.FeatureStepImages)
+	}
+	if len(s.Services) > 0 {
+		features = append(features, protocol.FeatureServices)
 	}
 	for _, branch := range s.Body() {
 		for _, feature := range branch.RequiredFeatures() {
@@ -190,7 +244,11 @@ type RunRequest struct {
 	Budget *Budget `json:"budget,omitempty"`
 	// Keep lists control-directory paths, such as orch, that a checkpoint
 	// saves and a resumed run puts back.
-	Keep       []string             `json:"keep,omitempty"`
+	Keep []string `json:"keep,omitempty"`
+	// Image, when set, is the image the run's project asks for, which a
+	// Docker runner runs the job in instead of its own. Other runners are
+	// never given such a run, and refuse one.
+	Image      string               `json:"image,omitempty"`
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 

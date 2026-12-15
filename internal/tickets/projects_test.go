@@ -49,7 +49,7 @@ func TestProjectsAreMadeRenamedAndDeleted(t *testing.T) {
 		t.Fatalf("ProjectForRepo = %+v, err = %v", found, err)
 	}
 
-	renamed, err := store.UpdateProject(ctx, project.ID, "Stock", "")
+	renamed, err := store.UpdateProject(ctx, project.ID, "Stock", "", "")
 	if err != nil || renamed.ID != project.ID || renamed.Name != "Stock" || renamed.Description != "" || renamed.Repo != project.Repo {
 		t.Fatalf("renamed = %+v, err = %v", renamed, err)
 	}
@@ -67,7 +67,7 @@ func TestProjectsAreMadeRenamedAndDeleted(t *testing.T) {
 	if err := store.DeleteProject(ctx, project.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("delete twice: err = %v", err)
 	}
-	if _, err := store.UpdateProject(ctx, project.ID, "x", ""); !errors.Is(err, ErrNotFound) {
+	if _, err := store.UpdateProject(ctx, project.ID, "x", "", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("update deleted: err = %v", err)
 	}
 }

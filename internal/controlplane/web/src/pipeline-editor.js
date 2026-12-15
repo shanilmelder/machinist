@@ -89,6 +89,13 @@ export function emptyStep(kind = "agent") {
     clearPrompt: false,
     hide: "",
     clearHide: false,
+    // image is the container image the step runs in instead of the job's;
+    // services are containers that start beside it. In a pipeline that
+    // extends another, clearImage and clearServices clear the base step's.
+    image: "",
+    clearImage: false,
+    services: [],
+    clearServices: false,
     // branches are a group's steps, which run side by side, or a loop's,
     // which run in turn.
     branches: kind === "group" ? [emptyStep("agent"), emptyStep("agent")] : kind === "loop" ? [emptyStep("agent")] : [],
@@ -107,6 +114,51 @@ export function withKind(step, kind) {
   if (kind === "group" && step.branches.length === 0) return { ...step, kind, branches: [emptyStep("agent"), emptyStep("agent")] };
   if (kind === "loop" && step.branches.length === 0) return { ...step, kind, branches: [emptyStep("agent")] };
   return { ...step, kind };
+}
+
+// emptyService is a service row. env is its variables, one NAME=value a
+// line.
+export function emptyService() {
+  return { key: key(), name: "", image: "", run: "", port: "", readyTimeout: "", workspace: false, env: "" };
+}
+
+function serviceToRow(service) {
+  return {
+    ...emptyService(),
+    name: service.name || "",
+    image: service.image || "",
+    run: service.run || "",
+    port: service.port ? String(service.port) : "",
+    readyTimeout: service.ready_timeout || "",
+    workspace: Boolean(service.workspace),
+    env: Object.entries(service.env || {}).map(([name, value]) => `${name}=${value}`).join("\n"),
+  };
+}
+
+// serviceEnv reads a service's env field: NAME=value, one a line. A line with
+// no = is kept with an empty name, so formProblems can point at it.
+export function serviceEnv(text) {
+  const env = {};
+  const bad = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    const at = line.indexOf("=");
+    const name = at < 0 ? "" : line.slice(0, at).trim();
+    if (!envNamePattern.test(name)) bad.push(line.trim());
+    else env[name] = line.slice(at + 1);
+  }
+  return { env, bad };
+}
+
+function rowToService(row) {
+  const service = { name: row.name.trim(), image: row.image.trim() };
+  if (row.run.trim()) service.run = row.run.trim();
+  const { env } = serviceEnv(row.env);
+  if (Object.keys(env).length > 0) service.env = env;
+  if (row.port.trim()) service.port = Number(row.port.trim());
+  if (row.readyTimeout.trim()) service.ready_timeout = row.readyTimeout.trim();
+  if (row.workspace) service.workspace = true;
+  return service;
 }
 
 export function emptyVar() {
@@ -158,6 +210,10 @@ function stepToRow(step) {
   row.clearPrompt = step.prompt === "";
   row.hide = (step.hide || []).join("\n");
   row.clearHide = Array.isArray(step.hide) && step.hide.length === 0;
+  row.image = step.image || "";
+  row.clearImage = step.image === "";
+  row.services = (step.services || []).map(serviceToRow);
+  row.clearServices = Array.isArray(step.services) && step.services.length === 0;
   row.uses = step.uses || "";
   row.branches = (step.loop?.steps || step.parallel || []).map(stepToRow);
   if (step.loop) {
@@ -183,6 +239,28 @@ export function canContinueOnError(kind) {
 // a command that may.
 export function canHavePrompt(kind) {
   return kind === "agent" || kind === "shell" || kind === "change";
+}
+
+// The kinds of step that can run in an image of their own and have services:
+// those that run a command.
+export function canHaveImage(kind) {
+  return kind === "agent" || kind === "shell" || kind === "change";
+}
+
+// imagePattern mirrors the server's check on an image reference.
+export const imagePattern = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
+export const maxImageLength = 512;
+// serviceNamePattern is a host name a step reaches its service by.
+export const serviceNamePattern = /^[a-z][a-z0-9-]{0,62}$/;
+export const envNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const maxServices = 8;
+
+// imageProblem says what is wrong with an image reference, or "" when
+// nothing is.
+export function imageProblem(image) {
+  if (image.length > maxImageLength) return `must be under ${maxImageLength} characters`;
+  if (!imagePattern.test(image)) return "is not an image reference such as registry.example.com/team/rust:1.92";
+  return "";
 }
 
 // maxStepPrompt is the most a step's prompt may hold, in bytes.
@@ -245,6 +323,9 @@ export function specToForm(name = "", spec = {}) {
     // setKeep is an extending pipeline that replaces its base's kept paths.
     setKeep: Array.isArray(spec.keep),
     keep: (spec.keep || []).join(", "),
+    // setImage is an extending pipeline that replaces its base's image.
+    setImage: typeof spec.image === "string",
+    image: spec.image || "",
     setOnMerge: Array.isArray(spec.on_merge),
     onMerge: (spec.on_merge || []).map(target => ({ key: key(), pipeline: target.pipeline || "", vars: varsToRows(target.vars) })),
     steps: (spec.steps || []).map(stepToRow),
@@ -389,6 +470,13 @@ function rowToStep(row, extending) {
     if (task) step.task = task;
     else if (extending && row.clearTask) step.task = "";
   }
+  if (canHaveImage(row.kind)) {
+    const image = row.image.trim();
+    if (image) step.image = image;
+    else if (extending && row.clearImage) step.image = "";
+    if (row.services.length > 0) step.services = row.services.map(rowToService);
+    else if (extending && row.clearServices) step.services = [];
+  }
   return step;
 }
 
@@ -443,6 +531,8 @@ export function formToSpec(form) {
   if (Object.keys(budget).length > 0) spec.budget = budget;
   const keep = hidePaths(form.keep);
   if (keep.length > 0 || (extending && form.setKeep)) spec.keep = keep;
+  const image = form.image.trim();
+  if (image || (extending && form.setImage)) spec.image = image;
   if (form.steps.length > 0) spec.steps = form.steps.map(row => rowToStep(row, extending));
   const layout = layoutOf(form);
   if (Object.keys(layout).length > 0) spec.layout = layout;
@@ -478,6 +568,11 @@ export function formProblems(form, what = "pipeline") {
     if (problem) problems.push(problem);
   }
   if (keep.length > maxKeptPaths) problems.push(`Keep at most ${maxKeptPaths} paths.`);
+  const pipelineImage = form.image.trim();
+  if (pipelineImage && imageProblem(pipelineImage)) problems.push(`Image "${pipelineImage}" ${imageProblem(pipelineImage)}.`);
+  // serviceOwners finds a name two branches of one group both give a
+  // service: they run at once, so it would answer for both.
+  const serviceOwners = new Map();
   const inputNames = new Set();
   for (const input of form.inputs) {
     const inputName = input.name.trim();
@@ -515,6 +610,30 @@ export function formProblems(form, what = "pipeline") {
       const hide = hidePaths(step.hide);
       for (const path of hide.filter(path => !validStepPath(path))) problems.push(`${label}: hide "${path}" must be a path in the repository, such as .machinist/notes.`);
       if (hide.length > 16) problems.push(`${label}: hide at most 16 paths.`);
+    }
+    if (canHaveImage(step.kind)) {
+      const image = step.image.trim();
+      if (image && imageProblem(image)) problems.push(`${label}: image "${image}" ${imageProblem(image)}.`);
+      if (step.services.length > maxServices) problems.push(`${label}: a step has at most ${maxServices} services.`);
+      const names = new Set();
+      step.services.forEach((service, at) => {
+        const serviceName = service.name.trim();
+        const serviceLabel = `${label}: service ${serviceName || at + 1}`;
+        if (!serviceNamePattern.test(serviceName)) problems.push(`${serviceLabel}: the name is the host name the step reaches it by: lower case letters, digits and dashes, starting with a letter.`);
+        else if (names.has(serviceName)) problems.push(`${label}: service ${serviceName} is listed twice.`);
+        else if (group && !loop && serviceOwners.has(`${group}|${serviceName}`)) problems.push(`${group}: branches ${serviceOwners.get(`${group}|${serviceName}`)} and ${stepName} both have a service ${serviceName}; give each its own name.`);
+        names.add(serviceName);
+        if (group && !loop) serviceOwners.set(`${group}|${serviceName}`, stepName);
+        const serviceImage = service.image.trim();
+        if (!serviceImage) problems.push(`${serviceLabel}: name its image.`);
+        else if (imageProblem(serviceImage)) problems.push(`${serviceLabel}: image "${serviceImage}" ${imageProblem(serviceImage)}.`);
+        const port = service.port.trim();
+        if (port && (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535)) problems.push(`${serviceLabel}: the port is a number from 1 to 65535.`);
+        const ready = service.readyTimeout.trim();
+        if (ready && !durationPattern.test(ready)) problems.push(`${serviceLabel}: ready timeout "${ready}" is not a duration such as 1m.`);
+        if (ready && !port) problems.push(`${serviceLabel}: the ready timeout is how long to wait for its port; give it a port.`);
+        for (const line of serviceEnv(service.env).bad) problems.push(`${serviceLabel}: "${line}" is not NAME=value.`);
+      });
     }
     if (step.kind === "group") {
       if (step.branches.length < minBranches || step.branches.length > maxBranches) problems.push(`${label}: a group has ${minBranches} to ${maxBranches} branches.`);

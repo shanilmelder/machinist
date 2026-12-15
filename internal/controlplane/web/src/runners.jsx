@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, KeyRound, LoaderCircle, Server, Trash2 } from "lucide-react";
+import { Check, Container, Copy, KeyRound, LoaderCircle, Server, Trash2 } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
-import { harnessLabel, harnessList, labelList } from "./agents.js";
+import { harnessLabel, harnessList, labelList, listOf } from "./agents.js";
 import { HarnessMark } from "./harness-mark.jsx";
 import { relativeTime } from "./display.jsx";
 import { formatDuration } from "./jobs.js";
@@ -48,6 +48,12 @@ export function runnerLabels(runner) {
   return runner.labels || [];
 }
 
+// runnerImages is the images a Docker runner lets projects run their jobs in,
+// from docker.allowed_images.
+export function runnerImages(runner) {
+  return runner.images || [];
+}
+
 export function runnerOnline(runner, now = Date.now()) {
   return now - Date.parse(runner.last_contact) < onlineWindowMillis;
 }
@@ -76,9 +82,16 @@ export function harnessWaits(queue) {
 }
 
 // requirementWaits are the blocked runs that wait for harnesses or labels,
-// rather than for a particular person's runner.
+// rather than for a particular person's runner or a project's image.
 function requirementWaits(queue) {
-  return (queue?.blocked || []).filter(wait => !wait.owner && !wait.shared);
+  return (queue?.blocked || []).filter(wait => !wait.owner && !wait.shared && !wait.images?.length);
+}
+
+// imageWaits says which queued runs wait because no online runner allows
+// every image they need, from their project and pipeline.
+export function imageWaits(queue) {
+  return (queue?.blocked || []).filter(wait => wait.images?.length).map(wait =>
+    `${wait.waiting === 1 ? "1 run is" : `${wait.waiting} runs are`} waiting for a runner that allows ${listOf(wait.images)}`);
 }
 
 // ownerWaits says which queued runs wait because of whose they are: a person's
@@ -183,9 +196,10 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
   const slots = runner.slots || 1;
   const kindLabel = runnerKindLabel(runner.kind);
   const labels = runnerLabels(runner);
+  const images = runnerImages(runner);
   return <li>
     <div className="runner-row">
-      <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}<RunnerOwner runner={runner} /></span>
+      <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}{images.length > 0 && <span className="runner-labels" aria-label="Images projects may use">{images.map(image => <span key={image} className="runner-image" title="A project may run its jobs in this image"><Container className="size-3" aria-hidden="true" />{image}</span>)}</span>}<RunnerOwner runner={runner} /></span>
       <span className="runner-slots"><SlotMeter busy={jobs.length} slots={slots} /><span className="ticket-meta">{jobs.length} of {slots} {slotWord(slots)} busy</span></span>
       <time className="ticket-meta" dateTime={runner.last_contact}>Last contact {relativeTime(runner.last_contact)}</time>
       <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : "Not responding"}</span>
@@ -314,6 +328,7 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
   const waiting = queueLine(queue);
   const waits = harnessWaits(queue);
   const ownership = ownerWaits(queue);
+  const imageWaiting = imageWaits(queue);
   const missingH = missingHarnesses(queue);
   const missingL = missingLabels(queue);
   const totalMissing = missingH.length + missingL.length;
@@ -340,6 +355,10 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
     {runners.length > 0 && canHaveRunners(me) && <h2 className="chart-title runners-fleet-title">All runners</h2>}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
     {ownership.length > 0 && <p className="page-warning" role="status">{ownership.join(". ")}.</p>}
+    {imageWaiting.length > 0 && <div className="page-warning" role="status">
+      <p>{imageWaiting.join(". ")}.</p>
+      <p>One Docker runner must allow every image a job needs, its project&rsquo;s or pipeline&rsquo;s and those its steps and services name. Add them to <code>docker.allowed_images</code> in its runner.yaml and restart it, or change the images on the project or pipeline.</p>
+    </div>}
     {waits.length > 0 && <div className="page-warning" role="status">
       <p>{waits.join(". ")}. No online runner has {totalMissing === 1 ? "it" : "them"}.</p>
       <p>{blockedHint}</p>

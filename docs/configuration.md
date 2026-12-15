@@ -204,6 +204,7 @@ See [Runners](runners.md) for each type.
 | `env` | Variables passed from the runner's environment to every step. See [Runners](runners.md#what-steps-can-use) |
 | `login` | Give steps the OS user's home, so a tool can use its login. Local runners only |
 | `docker.*` | Makes this a hardened Docker container runner (with optional `runtime: runsc` for gVisor) |
+| `docker.allowed_images` | The images this runner may run jobs, steps and services in, for projects and pipelines: exact references, or ones ending in `*`. See [Project images](runners.md#project-images) and [Step images and services](runners.md#step-images-and-services) |
 | `kubernetes.*` | Makes this a Kubernetes runner |
 
 ## Tokens, invites and users

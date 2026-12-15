@@ -36,6 +36,10 @@ type Docker struct {
 	PIDsLimit int      `yaml:"pids_limit"`
 	Env       []string `yaml:"env"`
 	Harnesses []string `yaml:"harnesses"`
+	// AllowedImages are the images a project may ask this runner to run its
+	// jobs in, instead of Image. See ImageAllowed for the patterns. Empty
+	// means projects that name an image never run here.
+	AllowedImages []string `yaml:"allowed_images"`
 }
 
 // WithDefaults returns a copy of d with hardened resource defaults applied.
@@ -73,6 +77,15 @@ func (d *Docker) applyDefaults() {
 		}
 		slices.Sort(unique)
 		d.Harnesses = unique
+	}
+	if len(d.AllowedImages) > 0 {
+		allowed := make([]string, 0, len(d.AllowedImages))
+		for _, pattern := range d.AllowedImages {
+			if pattern = strings.TrimSpace(pattern); pattern != "" && !slices.Contains(allowed, pattern) {
+				allowed = append(allowed, pattern)
+			}
+		}
+		d.AllowedImages = allowed
 	}
 }
 
@@ -115,6 +128,9 @@ func (d Docker) Validate() error {
 		if _, ok := harness.Find(name); !ok {
 			return fmt.Errorf("docker.harnesses: unknown harness %q (supported: %s)", name, strings.Join(harness.Names(), ", "))
 		}
+	}
+	if _, err := NormalizeImagePatterns(d.AllowedImages); err != nil {
+		return fmt.Errorf("docker.allowed_images: %w", err)
 	}
 	return nil
 }

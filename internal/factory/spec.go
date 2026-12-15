@@ -32,7 +32,10 @@ type PipelineSpec struct {
 	Budget *BudgetSpec `json:"budget,omitempty" yaml:"budget,omitempty"`
 	// Keep lists control-directory paths a checkpoint saves and a resumed
 	// run puts back. Set but empty, it clears the base pipeline's.
-	Keep  *[]string  `json:"keep,omitempty" yaml:"keep,omitempty"`
+	Keep *[]string `json:"keep,omitempty" yaml:"keep,omitempty"`
+	// Image is the container image the pipeline's jobs run in, in place of
+	// their project's. Set but empty, it clears the base pipeline's.
+	Image *string    `json:"image,omitempty" yaml:"image,omitempty"`
 	Steps []StepSpec `json:"steps,omitempty" yaml:"steps,omitempty"`
 	// Layout is where the web app's canvas draws each step. No job reads it.
 	Layout Layout `json:"layout,omitempty" yaml:"layout,omitempty"`
@@ -137,6 +140,12 @@ type StepSpec struct {
 	// Hide lists workspace paths taken out of the working tree while the
 	// step runs. Set but empty, it clears the base step's.
 	Hide *[]string `json:"hide,omitempty" yaml:"hide,omitempty"`
+	// Image is the container image an agent or run step runs in, in place
+	// of the job's. Set but empty, it clears the base step's.
+	Image *string `json:"image,omitempty" yaml:"image,omitempty"`
+	// Services are containers that start before an agent or run step and
+	// stop after it. Set but empty, it clears the base step's.
+	Services *[]ServiceSpec `json:"services,omitempty" yaml:"services,omitempty"`
 	// Parallel makes the step a group whose branches run side by side.
 	Parallel *[]StepSpec `json:"parallel,omitempty" yaml:"parallel,omitempty"`
 	// Loop makes the step a loop.
@@ -155,6 +164,25 @@ func (s StepSpec) Commands() []StepSpec {
 		all = append(all, s.Loop.Steps...)
 	}
 	return all
+}
+
+// ServiceSpec is a container a step reaches by Name on the job's own
+// network, such as a database, or the project's backend run from the
+// workspace.
+type ServiceSpec struct {
+	Name  string `json:"name" yaml:"name"`
+	Image string `json:"image" yaml:"image"`
+	// Run, when set, is the shell command the service runs instead of its
+	// image's own.
+	Run string            `json:"run,omitempty" yaml:"run,omitempty"`
+	Env map[string]string `json:"env,omitempty" yaml:"env,omitempty"`
+	// Port is the TCP port the step waits for before it starts, up to
+	// ReadyTimeout.
+	Port         int    `json:"port,omitempty" yaml:"port,omitempty"`
+	ReadyTimeout string `json:"ready_timeout,omitempty" yaml:"ready_timeout,omitempty"`
+	// Workspace mounts the job's workspace, read-only, as the service's
+	// working directory.
+	Workspace bool `json:"workspace,omitempty" yaml:"workspace,omitempty"`
 }
 
 // GateSpec stops the job until a person approves it. Its fields are pointers

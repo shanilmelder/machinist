@@ -39,12 +39,12 @@ func TestAControlFlowPipelineGoesOnlyToARunnerThatSupportsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, nil); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, nil, nil); err != nil || request != nil {
 		t.Fatalf("old runner got %+v, err %v, want nothing", request, err)
 	}
 	claimed := map[string]bool{}
 	for range 2 {
-		request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow})
+		request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow}, nil)
 		if err != nil || request == nil {
 			t.Fatalf("new runner got %+v, err %v", request, err)
 		}
@@ -69,7 +69,7 @@ func TestAPlainPipelineStillGoesToAnOlderRunner(t *testing.T) {
 	if err := e.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, false, nil); err != nil || request == nil {
+	if request, err := e.Assign(t.Context(), "old-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, false, nil, nil); err != nil || request == nil {
 		t.Fatalf("old runner got %+v, err %v", request, err)
 	}
 }
@@ -94,10 +94,10 @@ func TestATaskAndHidePipelineNeedsARunnerWithThatFeature(t *testing.T) {
 	if err := e.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if request, err := e.Assign(t.Context(), "stage-1-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow}); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "stage-1-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, []string{protocol.FeatureControlFlow}, nil); err != nil || request != nil {
 		t.Fatalf("stage 1 runner got %+v, err %v, want nothing", request, err)
 	}
-	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features, nil)
 	if err != nil || request == nil {
 		t.Fatalf("new runner got %+v, err %v", request, err)
 	}
@@ -127,10 +127,10 @@ func TestAPipelineWithAGroupNeedsARunnerThatRunsGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage2 := []string{protocol.FeatureControlFlow, protocol.FeatureTaskAndHide}
-	if request, err := e.Assign(t.Context(), "stage-2-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage2); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "stage-2-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage2, nil); err != nil || request != nil {
 		t.Fatalf("stage 2 runner got %+v, err %v, want nothing", request, err)
 	}
-	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features, nil)
 	if err != nil || request == nil {
 		t.Fatalf("new runner got %+v, err %v", request, err)
 	}
@@ -161,10 +161,10 @@ func TestALoopOrABudgetNeedsARunnerThatRunsLoops(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage3 := []string{protocol.FeatureControlFlow, protocol.FeatureTaskAndHide, protocol.FeatureParallel}
-	if request, err := e.Assign(t.Context(), "stage-3-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage3); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "stage-3-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, stage3, nil); err != nil || request != nil {
 		t.Fatalf("stage 3 runner got %+v, err %v, want nothing", request, err)
 	}
-	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features, nil)
 	if err != nil || request == nil {
 		t.Fatalf("new runner got %+v, err %v", request, err)
 	}
@@ -192,10 +192,10 @@ func TestAPipelineThatKeepsPathsNeedsARunnerThatKeepsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	older := slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureKeep })
-	if request, err := e.Assign(t.Context(), "older-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, older); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "older-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, older, nil); err != nil || request != nil {
 		t.Fatalf("older runner got %+v, err %v, want nothing", request, err)
 	}
-	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features)
+	request, err := e.Assign(t.Context(), "new-runner", tickets.RunnerOwner{}, []string{"steps"}, nil, true, protocol.Features, nil)
 	if err != nil || request == nil {
 		t.Fatalf("new runner got %+v, err %v", request, err)
 	}
@@ -237,10 +237,10 @@ func TestARunGetsAccessTokensForItsAgentsOAuthServers(t *testing.T) {
 		t.Fatal(err)
 	}
 	withoutTokens := slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureMCPOAuth })
-	if request, err := e.Assign(t.Context(), "kubernetes", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, withoutTokens); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "kubernetes", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, withoutTokens, nil); err != nil || request != nil {
 		t.Fatalf("a runner that takes no tokens got %+v, err %v", request, err)
 	}
-	request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features)
+	request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features, nil)
 	if err != nil || request == nil {
 		t.Fatalf("local runner got %+v, err %v", request, err)
 	}
@@ -248,7 +248,7 @@ func TestARunGetsAccessTokensForItsAgentsOAuthServers(t *testing.T) {
 		t.Fatalf("tokens = %v", request.MCPTokens)
 	}
 	// A job with no account to use fails and says why.
-	if request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features); err != nil || request != nil {
+	if request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features, nil); err != nil || request != nil {
 		t.Fatalf("the job with no account got %+v, err %v", request, err)
 	}
 	message := lastMessage(t, e, ownerless.ID)

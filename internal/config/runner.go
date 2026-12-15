@@ -111,6 +111,15 @@ func (r Runner) Kind() string {
 	return "local"
 }
 
+// AllowedImages are the images projects may run this runner's jobs in. Only a
+// Docker runner starts a container per job, so only it can allow any.
+func (r Runner) AllowedImages() []string {
+	if r.Docker == nil {
+		return nil
+	}
+	return r.Docker.AllowedImages
+}
+
 // Harnesses lists what this runner runs: a preset's steps.
 func (r Runner) Harnesses() []string { return []string{"steps"} }
 

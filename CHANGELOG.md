@@ -5,6 +5,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 ## Unreleased
 
 ### Breaking changes
+- The runner image has no language toolchain any more: Git, `gh`, `machinist`, `claude`,
+  `codex`, `curl` and `ps` only. Node 22, Python 3, Go and the build tools moved to the new
+  `runner-node`, `runner-python` and `runner-go` images. Run a local runner in the language image
+  its jobs need, or give each project an image. `claude` and `codex` are now native builds, not
+  npm packages. See [Project images](docs/runners.md#project-images)
 - Agents no longer read `prompts/rules.md` on their own. A pipeline's agents follow only the
   prompts its `rules` name, and none when it names none. The starter pipelines and recipes set
   `rules: [rules]`; add it to your own pipelines (Settings → Rules) to keep their rules. See
@@ -41,6 +46,19 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A project can name the container image its jobs run in (`image`), for the languages and
+  tools its repository needs. A Docker runner runs them in that image when it matches its
+  `docker.allowed_images`; other runners leave them, and the Runners page and the job's page say
+  which image a job waits for. See [Project images](docs/runners.md#project-images)
+- A pipeline can name the image its jobs run in, and an `agent` or `run` step can run in an
+  `image` of its own, such as a .NET SDK for the backend while the job runs in Node. A step can
+  also start `services` beside it, such as a database or the backend for end-to-end tests, on a
+  network only the job reaches; the step waits for each service's `port`. Only Docker runners
+  run them, when `docker.allowed_images` covers every image. The pipeline editor has Image and
+  Services on each step. See [Images and services](docs/factory.md#images-and-services)
+- The job's page and the Runners page name every image a waiting job needs that no online
+  runner allows. The job detail's `waiting_for_image` is now `waiting_for_images`, a list, and a
+  blocked queue entry's `image` is now `images`
 - PR Steward keeps a pull request that waits for a person mergeable. Once its checks pass, a
   pull request held by the merge gate or by `github.auto_merge: false` is watched for a merge
   conflict with its base branch, which PR Steward resolves as it does for one waiting to merge.
@@ -204,6 +222,8 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- The pipeline editor no longer fails to show a trigger step that passes input values: its
+  remove button's icon was missing
 - Claude Code agents no longer load the runner user's own settings, plugins or MCP servers on a
   `login: true` runner, nor MCP servers from the repository's `.mcp.json`. Claude now runs with
   `--setting-sources project --strict-mcp-config`, as the design always said

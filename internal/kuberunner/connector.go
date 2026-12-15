@@ -104,6 +104,9 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if !runner.ValidRunID(request.RunID) {
 		return failure(fmt.Errorf("invalid run ID %q", request.RunID))
 	}
+	if request.Image != "" {
+		return failure(fmt.Errorf("the project runs its jobs in %s, which a Kubernetes runner cannot do yet; use a Docker runner that allows the image", request.Image))
+	}
 	if err := c.Config.Validate(); err != nil {
 		return failure(err)
 	}

@@ -28,4 +28,6 @@ test("a queued job says which harnesses and labels it waits for", () => {
   assert.equal(waitingForRunner(["codex"]), "Waiting for a runner with Codex");
   assert.equal(waitingForRunner([], ["macos"]), "Waiting for a runner with label macos");
   assert.equal(waitingForRunner(["codex"], ["arm64", "macos"]), "Waiting for a runner with Codex and labels arm64 and macos");
+  assert.equal(waitingForRunner([], [], ["registry.example.com/team/rust:1.92"]), "Waiting for a runner that allows registry.example.com/team/rust:1.92");
+  assert.equal(waitingForRunner([], [], ["node:22", "postgres:17"]), "Waiting for a runner that allows node:22 and postgres:17");
 });

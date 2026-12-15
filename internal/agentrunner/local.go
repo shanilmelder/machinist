@@ -76,6 +76,11 @@ func (l *Local) Execute(ctx context.Context, request runner.RunRequest) runner.R
 	if !runner.ValidRunID(request.RunID) {
 		return failure(fmt.Errorf("invalid run ID %q", request.RunID))
 	}
+	// A control plane sends a project's image only to a runner that allows
+	// it, which a local runner never does; refuse one all the same.
+	if request.Image != "" {
+		return failure(fmt.Errorf("the project runs its jobs in %s, and a local runner runs them in its own environment; use a Docker runner that allows the image", request.Image))
+	}
 	root := filepath.Join(l.config.DataDirectory, "work", request.RunID)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return failure(err)

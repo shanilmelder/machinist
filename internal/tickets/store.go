@@ -804,6 +804,15 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// The image a project runs its jobs in, and the images a runner allows.
+	if err = addColumns(db, "projects", "image TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runners", "images TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = addColumns(db, "automations", "owner_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err

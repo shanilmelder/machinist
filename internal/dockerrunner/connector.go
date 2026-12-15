@@ -45,6 +45,7 @@ const (
 	containerNamePrefix   = "machinist-"
 	managedByLabel        = "machinist.managed-by=machinist"
 	runnerIDLabel         = "machinist.runner-id"
+	roleLabel             = "machinist.role"
 )
 
 // RunDirs holds the isolated per-run host directories mounted into a container.
@@ -90,13 +91,15 @@ type Connector struct {
 	// Test hooks. Production code leaves these nil.
 	runCmd         func(ctx context.Context, env []string, limit int, args ...string) ([]byte, error)
 	startContainer func(env []string, args ...string) (containerProcess, error)
-	getenv         func(string) string
-	hostEnv        func() []string
-	goos           string
-	user           func() (string, int, int)
-	tailInterval   time.Duration
-	setupAllowance time.Duration
-	cancelGrace    time.Duration
+	// startStepContainer starts a step's own container; see startStep.
+	startStepContainer func(ctx context.Context, env []string, stdin io.Reader, stdout, stderr io.Writer, args ...string) (containerProcess, error)
+	getenv             func(string) string
+	hostEnv            func() []string
+	goos               string
+	user               func() (string, int, int)
+	tailInterval       time.Duration
+	setupAllowance     time.Duration
+	cancelGrace        time.Duration
 }
 
 func (c Connector) getEnv(name string) string {
@@ -302,53 +305,112 @@ func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user 
 // like GH_TOKEN, never in argv or on disk.
 func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTokens, user string) ([]string, []string) {
 	cfg := c.Config.WithDefaults()
-	args := []string{
-		"run",
-		"--rm",
-		"--name", containerName,
-		"--label", managedByLabel,
-		"--label", "machinist.run-id=" + strings.TrimPrefix(containerName, containerNamePrefix),
+	args := []string{"run", "--rm", "--name", containerName}
+	args = append(args, c.labels(strings.TrimPrefix(containerName, containerNamePrefix), "")...)
+	args = append(args, hardened(cfg, user)...)
+	if cfg.Network != "" {
+		args = append(args, "--network="+cfg.Network)
 	}
+	args = append(args, jobMounts(dirs)...)
+	args = append(args, "-v", dirs.Exchange+":"+ExchangeDirectory+":rw")
+	args = append(args, jobEnvironment()...)
+
+	runnerArgs, overrides, names := c.runnerEnvironment(cfg)
+	args = append(args, runnerArgs...)
+	if token != "" {
+		args = append(args, "-e", "GH_TOKEN")
+		overrides["GH_TOKEN"] = token
+	}
+	if mcpTokens != "" {
+		args = append(args, "-e", protocol.MCPTokensEnv)
+		overrides[protocol.MCPTokensEnv] = mcpTokens
+	}
+	// The sandbox leaves these out of a step's environment it hands to
+	// another container, which gets them from here instead. A step in the
+	// job's own image runs in the job's container.
+	args = append(args, "-e", HostEnvVariable+"="+strings.Join(names, ","), "-e", JobImageVariable+"="+cfg.Image)
+
+	args = append(args, "--entrypoint", "machinist", cfg.Image, "sandbox", "docker")
+	return args, mergeEnv(c.baseEnv(), overrides)
+}
+
+// labels mark a container as this runner's, for the run, so a sweep finds
+// what a crashed runner left. role tells a step's or a service's container
+// from the job's own.
+func (c Connector) labels(runID, role string) []string {
+	labels := []string{"--label", managedByLabel, "--label", "machinist.run-id=" + runID}
 	if runnerID := strings.TrimSpace(c.RunnerID); runnerID != "" {
-		args = append(args, "--label", runnerIDLabel+"="+runnerID)
+		labels = append(labels, "--label", runnerIDLabel+"="+runnerID)
 	}
-	args = append(args,
+	if role != "" {
+		labels = append(labels, "--label", roleLabel+"="+role)
+	}
+	return labels
+}
+
+// hardened are the limits of every container a job's steps run in.
+func hardened(cfg config.Docker, user string) []string {
+	args := []string{
 		"--user", user,
 		"--read-only",
 		"--cap-drop=ALL",
 		"--security-opt=no-new-privileges",
-		"--pids-limit="+strconv.Itoa(cfg.PIDsLimit),
-		"--memory="+cfg.Memory,
-		"--cpus="+strconv.FormatFloat(cfg.CPUs, 'f', -1, 64),
-	)
+	}
+	args = append(args, limits(cfg)...)
+	return args
+}
+
+// limits caps a container's processes, memory and CPU, and picks the
+// runtime.
+func limits(cfg config.Docker) []string {
+	args := []string{
+		"--pids-limit=" + strconv.Itoa(cfg.PIDsLimit),
+		"--memory=" + cfg.Memory,
+		"--cpus=" + strconv.FormatFloat(cfg.CPUs, 'f', -1, 64),
+	}
 	if cfg.Runtime != "" {
 		args = append(args, "--runtime="+cfg.Runtime)
 	}
-	if cfg.Network != "" {
-		args = append(args, "--network="+cfg.Network)
+	return args
+}
+
+// jobMounts are the run's own directories, at the same paths in every
+// container its steps run in.
+func jobMounts(dirs RunDirs) []string {
+	return []string{
+		"-v", dirs.Workspace + ":" + WorkDirectory + "/workspace:rw",
+		"-v", dirs.Control + ":" + WorkDirectory + "/control:rw",
+		"-v", dirs.Home + ":" + HomeDirectory + ":rw",
+		"-v", dirs.Tmp + ":/tmp:rw",
+		"-w", WorkDirectory + "/workspace",
 	}
-	args = append(args,
-		"-v", dirs.Workspace+":"+WorkDirectory+"/workspace:rw",
-		"-v", dirs.Control+":"+WorkDirectory+"/control:rw",
-		"-v", dirs.Home+":"+HomeDirectory+":rw",
-		"-v", dirs.Tmp+":/tmp:rw",
-		"-v", dirs.Exchange+":"+ExchangeDirectory+":rw",
-		"-w", WorkDirectory+"/workspace",
-		"-e", "HOME="+HomeDirectory,
-		"-e", "CODEX_HOME="+HomeDirectory+"/.codex",
+}
+
+// jobEnvironment is what the job's container sets for its steps.
+func jobEnvironment() []string {
+	return []string{
+		"-e", "HOME=" + HomeDirectory,
+		"-e", "CODEX_HOME=" + HomeDirectory + "/.codex",
 		"-e", "TMPDIR=/tmp",
 		"-e", "GIT_CONFIG_GLOBAL=/dev/null",
 		"-e", "GIT_CONFIG_NOSYSTEM=1",
 		"-e", "GIT_TERMINAL_PROMPT=0",
-	)
+	}
+}
 
-	overrides := map[string]string{}
+// runnerEnvironment passes the proxy settings and the variables runner.yaml
+// names. Values that may be secret go in the docker process's environment,
+// as bare -e NAME, so they never appear in argv: overrides holds them.
+// names lists every variable it passes this way.
+func (c Connector) runnerEnvironment(cfg config.Docker) (args []string, overrides map[string]string, names []string) {
+	overrides = map[string]string{}
 	if cfg.ProxyURL != "" {
 		parsed, err := url.Parse(cfg.ProxyURL)
 		if err == nil && parsed.User != nil {
 			for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"} {
 				args = append(args, "-e", key)
 				overrides[key] = cfg.ProxyURL
+				names = append(names, key)
 			}
 		} else {
 			args = append(args,
@@ -363,15 +425,6 @@ func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTo
 			"-e", "DISABLE_AUTOUPDATER=1",
 		)
 	}
-
-	if token != "" {
-		args = append(args, "-e", "GH_TOKEN")
-		overrides["GH_TOKEN"] = token
-	}
-	if mcpTokens != "" {
-		args = append(args, "-e", protocol.MCPTokensEnv)
-		overrides[protocol.MCPTokensEnv] = mcpTokens
-	}
 	seenEnv := map[string]struct{}{"GH_TOKEN": {}, "GITHUB_TOKEN": {}, protocol.MCPTokensEnv: {}}
 	for _, name := range c.Env {
 		if _, dup := seenEnv[name]; dup {
@@ -381,11 +434,10 @@ func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTo
 		if value := c.getEnv(name); value != "" {
 			args = append(args, "-e", name)
 			overrides[name] = value
+			names = append(names, name)
 		}
 	}
-
-	args = append(args, "--entrypoint", "machinist", cfg.Image, "sandbox", "docker")
-	return args, mergeEnv(c.baseEnv(), overrides)
+	return args, overrides, names
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {
@@ -431,6 +483,16 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	cfg := c.Config.WithDefaults()
 	if err := cfg.Validate(); err != nil {
 		return failure(err)
+	}
+	// The control plane sends a project's image only to a runner that
+	// allows it; check again, since this runner's file is what decides.
+	if request.Image != "" {
+		if err := config.ValidImage(request.Image); err != nil {
+			return failure(fmt.Errorf("the project's image: %w", err))
+		}
+		if !config.ImageAllowed(cfg.AllowedImages, request.Image) {
+			return failure(fmt.Errorf("the project's image %s is not in this runner's docker.allowed_images", request.Image))
+		}
 	}
 	timeout := time.Duration(request.TimeoutMillis) * time.Millisecond
 	if timeout <= 0 {
@@ -502,11 +564,37 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if strings.TrimSpace(runConnector.RunnerID) == "" && dataDirectory != "" {
 		runConnector.RunnerID = RunnerID(dataDirectory)
 	}
+	if request.Image != "" {
+		runConnector.Config.Image = request.Image
+	}
 	args, cmdEnv := runConnector.buildRunArgs(containerName, dirs, token, mcpTokens, user)
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")
 	stopTail := c.startEventTailer(exchangeRoot, relEvents, dstEvents)
+
+	// A step in an image of its own, and a step's services, run in
+	// containers beside the job's, which the job asks this runner for.
+	stopHost := func() {}
+	if needed(request) {
+		host, err := runConnector.newContainerHost(request, dirs, user, containerName, token, mcpTokens, exchangeRoot)
+		if err != nil {
+			stopTail()
+			return failure(err)
+		}
+		hostCtx, stopServing := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			host.serve(hostCtx)
+		}()
+		stopHost = func() {
+			stopServing()
+			<-served
+			runConnector.cleanUpRun(request.RunID)
+		}
+	}
+	defer func() { stopHost() }()
 
 	proc, err := c.startRun(cmdEnv, args...)
 	if err != nil {
@@ -567,13 +655,23 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	} else {
 		parts = append(parts, fmt.Sprintf("read sandbox result: %v", readErr))
 	}
-	if detail := proc.Stderr(); detail != "" {
+	detail := proc.Stderr()
+	if detail != "" {
 		parts = append(parts, detail)
 	}
 	if rmErr != nil {
 		parts = append(parts, rmErr.Error())
 	}
+	if request.Image != "" && missingMachinist(detail) {
+		parts = append(parts, fmt.Sprintf("the project's image %s has no machinist: build it FROM the Machinist runner image", request.Image))
+	}
 	return runner.RunResult{State: stateFor(runCtx), Error: strings.Join(parts, ": ")}
+}
+
+// missingMachinist reports whether docker run failed because the image has no
+// machinist to start, as an image not built on the runner image does.
+func missingMachinist(stderr string) bool {
+	return strings.Contains(stderr, `"machinist"`) && strings.Contains(stderr, "executable file not found")
 }
 
 func (c Connector) prepareRunDirs(root string) (RunDirs, string, error) {

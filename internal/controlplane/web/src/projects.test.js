@@ -32,8 +32,13 @@ test("a project needs a name and a repository, within limits", () => {
   assert.equal(projectProblem({ name: "Web", repo: "" }, { requireRepo: false }), "", "an edit keeps the repository");
   assert.match(projectProblem({ name: "x".repeat(81), repo: "owner/web" }), /80/);
   assert.match(projectProblem({ name: "Web", repo: "owner/web", description: "d".repeat(2001) }), /2000/);
-  assert.deepEqual(projectBody({ name: " Web ", repo: "owner/web", description: " Shop " }), { name: "Web", repo: "owner/web", description: "Shop" });
-  assert.deepEqual(projectBody({ name: "Web", description: "" }), { name: "Web", description: "" });
+  assert.deepEqual(projectBody({ name: " Web ", repo: "owner/web", description: " Shop " }), { name: "Web", repo: "owner/web", description: "Shop", image: "" });
+  assert.deepEqual(projectBody({ name: "Web", description: "" }), { name: "Web", description: "", image: "" });
+  assert.deepEqual(projectBody({ name: "Web", image: " registry.example.com/team/rust:1.92 " }), { name: "Web", description: "", image: "registry.example.com/team/rust:1.92" });
+  assert.equal(projectProblem({ name: "Web", repo: "owner/web", image: "registry.example.com/team/rust@sha256:" + "a".repeat(64) }), "");
+  assert.match(projectProblem({ name: "Web", repo: "owner/web", image: "--privileged" }), /image/);
+  assert.match(projectProblem({ name: "Web", repo: "owner/web", image: "rust 1.92" }), /image/);
+  assert.match(projectProblem({ name: "Web", repo: "owner/web", image: "r".repeat(513) }), /512/);
   assert.equal(activeJobsLabel(0), "No active jobs");
   assert.equal(activeJobsLabel(1), "1 active job");
   assert.equal(activeJobsLabel(3), "3 active jobs");
@@ -106,7 +111,7 @@ test("New project offers only free repositories, names the project after one, an
   await type("#project-description", "  Backend  ");
   await act(async () => document.querySelector('[role="dialog"] button[type="submit"]').click());
   await eventually(() => assert.equal(window.location.hash, "#/projects/api-service"));
-  assert.deepEqual(created, [{ name: "API service", repo: "owner/api", description: "Backend" }]);
+  assert.deepEqual(created, [{ name: "API service", repo: "owner/api", description: "Backend", image: "" }]);
 });
 
 test("A project's page starts jobs in it, lists them, and admins can delete it", { timeout: 30000 }, async context => {

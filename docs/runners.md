@@ -149,6 +149,7 @@ docker:
   pids_limit: 512        # prevent fork bombs
   env: [ANTHROPIC_API_KEY]
   # harnesses: [claude, codex]  # optional; probed from the image when omitted
+  # allowed_images: [registry.example.com/machinist/*]  # images projects may use
 ```
 
 ### Hardened defaults
@@ -207,6 +208,124 @@ machinist runner start --config runner.yaml
 
 To restrict outbound traffic, attach the container to an internal Docker bridge with `network:`
 and point `proxy_url:` at an HTTP CONNECT egress proxy.
+
+## Project images
+
+The runner image has Git, the GitHub CLI and the agent CLIs (`claude`, `codex`), and no
+language toolchain. A project names the image its jobs run in, with the languages and tools
+its repository needs: set **Image** when you make or edit the project, or `image` in the
+[projects API](projects.md#api).
+
+Machinist publishes one image for each common language, built on the runner image:
+
+| Image | Adds to the runner |
+| --- | --- |
+| `runner` | Nothing: Git, `gh`, `machinist`, `claude`, `codex`, `curl` and `ps` |
+| `runner-node` | Node 22 with npm and corepack, and `gcc`, `g++` and `make` |
+| `runner-python` | Python 3 with pip and venv, and `gcc`, `g++` and `make` |
+| `runner-go` | Go 1.26, and `gcc`, `g++` and `make` |
+
+They are built from the targets of the same name in
+[`deploy/docker/Dockerfile`](../deploy/docker/Dockerfile) and share a version.
+
+### Which runners run them
+
+Only a [Docker runner](#docker-runner) starts a new container for each job, so only it can run a
+job in its project's image. It takes such a job when the image matches one of its
+`docker.allowed_images`:
+
+```yaml
+docker:
+  image: registry.example.com/machinist/runner:0.1.40
+  allowed_images:
+    - registry.example.com/machinist/*          # every image under machinist/
+    - registry.example.com/team/dotnet-node:3   # this image exactly
+```
+
+| Pattern | Allows |
+| --- | --- |
+| `registry.example.com/team/rust:1.92` | that image, with that tag, only |
+| `registry.example.com/team/*` | every image whose name starts with `registry.example.com/team/` |
+| `*` | any image at all. Anyone who can edit a project could then run any image on this host |
+
+A runner checks the image against its own list again before it starts the container. Local and
+Kubernetes runners allow no image: a job whose project names one waits for a Docker runner that
+allows it, and the Runners page and the job's page say which image it waits for. A job whose
+project names no image runs on any runner, in that runner's own image.
+
+The image must be built on the runner image: the job's container starts `machinist`, and the
+agents need `claude`, `gh` and `git`. A job in an image that has no `machinist` fails with
+`build it FROM the Machinist runner image`. Docker pulls the image the first time a job needs
+it, and the pull counts against the job's timeout.
+
+### An image of your own
+
+For a language Machinist does not publish, or for two at once, build on the runner image or a
+language image. A .NET backend with a Node front end:
+
+```dockerfile
+FROM registry.example.com/machinist/runner-node:0.1.40
+USER root
+COPY --from=mcr.microsoft.com/dotnet/sdk:9.0 /usr/share/dotnet /usr/share/dotnet
+RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+USER 1000:1000
+```
+
+Rust:
+
+```dockerfile
+FROM registry.example.com/machinist/runner:0.1.40
+USER root
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
+       --component clippy,rustfmt --default-toolchain 1.92.0 \
+    && chown -R 1000:1000 "$RUSTUP_HOME" "$CARGO_HOME"
+USER 1000:1000
+# The container's root is read-only: Cargo keeps its registry in the job's home.
+ENV CARGO_HOME=/home/agent/.cargo
+```
+
+End as user `1000`, keep the image's entrypoint, and install tools outside `/home/agent`: a job
+gets a fresh home there, which hides whatever the image put in it. Push the image to a registry
+the runner can pull from, and tag it with the Machinist version it is built on, so upgrading
+Machinist means rebuilding it.
+
+### Step images and services
+
+A pipeline can name an image for its jobs, in place of the project's, and a step can run in an
+image of its own beside containers it needs, such as a database for end-to-end tests: see
+[Images and services](factory.md#images-and-services). A Docker runner takes such a job only when
+its `allowed_images` covers every image the job needs: the job's, each step's and each service's.
+Allow public images by name, such as `postgres:*`, or mirror them to your registry.
+
+The job's container asks the runner for these containers through the run's exchange directory,
+naming only the step. The runner starts what the run's pipeline says for that step, checks each
+image against `allowed_images` again, and gives a step's container the job's credentials itself,
+so no token is written to disk:
+
+- A step in its own image gets the job's mounts, user, limits and hardening (`--read-only`,
+  `--cap-drop=ALL`, `no-new-privileges`), and the same network as the job's container.
+- Services go on a Docker network of the job's own, made with `--internal`: they reach each
+  other and the job's containers, and nothing else. The job's container joins it when a step
+  first starts services. Services get the job's limits and `no-new-privileges`, and run as their
+  image says, so a database can set up its data.
+- The runner removes a step's container when the step ends, is cancelled or times out, and a
+  step's services after the step. It removes the job's network and anything left when the job
+  ends, and `docker ps --filter label=machinist.role` shows what a run started.
+
+The first step or service that needs an image waits while Docker pulls it, and the pull counts
+against the step's timeout. Only Docker runners do this. A local or Kubernetes runner does not
+take a job with step images or services; a pipeline that uses them runs only on Docker runners
+from this release on.
+
+### Local runners
+
+A local runner runs every job in its own environment. When it runs in a container, as with
+[Docker Compose](docker.md) or a personal runner's Docker setup, that environment is its image:
+run it in a language image, such as `runner-go`, to give its jobs that language.
 
 ## Kubernetes runner
 

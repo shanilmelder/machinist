@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -27,6 +28,18 @@ type projectRequest struct {
 	Name        string `json:"name"`
 	Repo        string `json:"repo"`
 	Description string `json:"description"`
+	// Image is the container image the project's jobs run in. Left out of a
+	// PATCH, the project keeps its image; "" clears it.
+	Image *string `json:"image"`
+}
+
+// image is the image the request asks for, trimmed, or fallback when it
+// leaves the image out.
+func (request projectRequest) image(fallback string) string {
+	if request.Image == nil {
+		return fallback
+	}
+	return strings.TrimSpace(*request.Image)
 }
 
 func (request projectRequest) validate() error {
@@ -38,6 +51,11 @@ func (request projectRequest) validate() error {
 		return fmt.Errorf("name is longer than %d characters", maxProjectNameRunes)
 	case utf8.RuneCountInString(strings.TrimSpace(request.Description)) > maxProjectDescriptionRunes:
 		return fmt.Errorf("description is longer than %d characters", maxProjectDescriptionRunes)
+	}
+	if image := request.image(""); image != "" {
+		if err := config.ValidImage(image); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -93,6 +111,7 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, tokenName
 		Name:        request.Name,
 		Repo:        repository,
 		Description: request.Description,
+		Image:       request.image(""),
 		CreatedBy:   actorName,
 	})
 	if errors.Is(err, tickets.ErrProjectExists) {
@@ -112,8 +131,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request, tokenName
 	s.writeProject(w, r, http.StatusCreated, project)
 }
 
-// updateProject renames a project or changes its description. Its repository
-// never changes: jobs and automations find their project by repository.
+// updateProject renames a project or changes its description or image. Its
+// repository never changes: jobs and automations find their project by
+// repository.
 func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, tokenName string) {
 	current, ok := s.findProject(w, r)
 	if !ok {
@@ -131,7 +151,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, tokenName
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	project, err := s.store.UpdateProject(r.Context(), current.ID, request.Name, request.Description)
+	project, err := s.store.UpdateProject(r.Context(), current.ID, request.Name, request.Description, request.image(current.Image))
 	if errors.Is(err, tickets.ErrNotFound) {
 		writeError(w, http.StatusNotFound, fmt.Errorf("project %q does not exist", current.ID))
 		return
@@ -141,7 +161,7 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request, tokenName
 		return
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
-	s.audit(r, "project.updated", actorID, actorName, project.ID, "succeeded")
+	s.audit(r, "project.updated", actorID, actorName, project.ID, "succeeded", slog.String("image", project.Image))
 	s.writeProject(w, r, http.StatusOK, project)
 }
 

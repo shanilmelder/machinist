@@ -25,13 +25,17 @@ const maxProjectIDLength = 48
 // project. Its ID is made from the name when it is created and never changes,
 // so links and API callers keep working after a rename.
 type Project struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Repo        string    `json:"repo"`
-	Description string    `json:"description"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Repo        string `json:"repo"`
+	Description string `json:"description"`
+	// Image, when set, is the container image the project's jobs run in,
+	// instead of the runner's own. Only a Docker runner that allows it
+	// takes them.
+	Image     string    `json:"image"`
+	CreatedBy string    `json:"created_by"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // NewProject is what CreateProject needs.
@@ -39,15 +43,16 @@ type NewProject struct {
 	Name        string
 	Repo        string
 	Description string
+	Image       string
 	CreatedBy   string
 }
 
-const projectColumns = `id,name,repo,description,created_by,created_at,updated_at`
+const projectColumns = `id,name,repo,description,image,created_by,created_at,updated_at`
 
 func scanProject(row interface{ Scan(...any) error }) (Project, error) {
 	var project Project
 	var created, updated string
-	if err := row.Scan(&project.ID, &project.Name, &project.Repo, &project.Description, &project.CreatedBy, &created, &updated); err != nil {
+	if err := row.Scan(&project.ID, &project.Name, &project.Repo, &project.Description, &project.Image, &project.CreatedBy, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Project{}, ErrNotFound
 		}
@@ -119,8 +124,8 @@ func (s *Store) CreateProject(ctx context.Context, request NewProject) (Project,
 			return err
 		}
 		now := stamp(s.now())
-		if _, err := q.ExecContext(ctx, `INSERT INTO projects(`+projectColumns+`) VALUES(?,?,?,?,?,?,?)`,
-			id, name, repo, strings.TrimSpace(request.Description), request.CreatedBy, now, now); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO projects(`+projectColumns+`) VALUES(?,?,?,?,?,?,?,?)`,
+			id, name, repo, strings.TrimSpace(request.Description), strings.TrimSpace(request.Image), request.CreatedBy, now, now); err != nil {
 			if isUniqueViolation(err) {
 				return ErrProjectExists
 			}
@@ -132,14 +137,14 @@ func (s *Store) CreateProject(ctx context.Context, request NewProject) (Project,
 	return project, err
 }
 
-// UpdateProject renames a project and replaces its description. Its ID and
-// repository never change.
-func (s *Store) UpdateProject(ctx context.Context, id, name, description string) (Project, error) {
+// UpdateProject renames a project and replaces its description and image. Its
+// ID and repository never change.
+func (s *Store) UpdateProject(ctx context.Context, id, name, description, image string) (Project, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Project{}, errors.New("a project needs a name")
 	}
-	result, err := s.q().ExecContext(ctx, `UPDATE projects SET name=?,description=?,updated_at=? WHERE id=?`, name, strings.TrimSpace(description), stamp(s.now()), id)
+	result, err := s.q().ExecContext(ctx, `UPDATE projects SET name=?,description=?,image=?,updated_at=? WHERE id=?`, name, strings.TrimSpace(description), strings.TrimSpace(image), stamp(s.now()), id)
 	if err != nil {
 		return Project{}, err
 	}
@@ -149,6 +154,24 @@ func (s *Store) UpdateProject(ctx context.Context, id, name, description string)
 		return Project{}, ErrNotFound
 	}
 	return s.Project(ctx, id)
+}
+
+// ProjectImages maps each project that names an image to it.
+func (s *Store) ProjectImages(ctx context.Context) (map[string]string, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT id,image FROM projects WHERE image<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	images := map[string]string{}
+	for rows.Next() {
+		var id, image string
+		if err := rows.Scan(&id, &image); err != nil {
+			return nil, err
+		}
+		images[id] = image
+	}
+	return images, rows.Err()
 }
 
 // DeleteProject removes a project. Jobs that belonged to it keep its ID, so

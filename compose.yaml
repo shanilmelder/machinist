@@ -13,7 +13,7 @@
 name: machinist
 
 # Two images from deploy/docker/Dockerfile: a slim control plane, and a runner
-# that carries the agent CLIs and toolchains its steps use.
+# that carries Git and the agent CLIs its steps use.
 x-control-plane-image: &control-plane-image
   # Set these in .env to run published images instead of building, such as
   # MACHINIST_RUNNER_IMAGE=nexus.example.com/machinist/runner:0.1.1, then
@@ -60,7 +60,11 @@ services:
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile
-      target: runner
+      # The runner image has Git and the agent CLIs, and no language. Its
+      # jobs run in this container, so to work on a Node, Python or Go
+      # repository set MACHINIST_RUNNER_TARGET in .env to runner-node,
+      # runner-python or runner-go, then docker compose up -d --build.
+      target: ${MACHINIST_RUNNER_TARGET:-runner}
     command: ["runner", "start"]
     environment:
       GH_TOKEN: ${GH_TOKEN:-}

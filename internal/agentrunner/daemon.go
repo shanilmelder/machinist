@@ -144,12 +144,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 }
 
 // features is what this runner's steps support. A Kubernetes run gets one
-// token, for its repository, so it cannot take MCP access tokens.
+// token, for its repository, so it cannot take MCP access tokens. Only a
+// Docker runner starts containers, so only it runs steps in their own images
+// and starts services.
 func (d *Daemon) features() []string {
-	if d.config.Kubernetes == nil {
-		return protocol.Features
-	}
-	return slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureMCPOAuth })
+	return slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool {
+		if d.config.Docker == nil && slices.Contains(protocol.ContainerFeatures, feature) {
+			return true
+		}
+		return d.config.Kubernetes != nil && feature == protocol.FeatureMCPOAuth
+	})
 }
 
 func (d *Daemon) serveSlot(ctx context.Context) {
@@ -163,6 +167,7 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,
 			Features:  d.features(),
+			Images:    d.config.AllowedImages(),
 		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {

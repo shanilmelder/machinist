@@ -213,3 +213,15 @@ func bareRemote(t *testing.T) string {
 	gitCommand(t, seed, "push", "--quiet", remote, "main")
 	return remote
 }
+
+// A local runner runs every job in its own environment, so it refuses a run
+// in a project's image rather than run it without the image's tools.
+func TestALocalRunnerRefusesARunInAProjectsImage(t *testing.T) {
+	local, _ := newLocal(t, config.Runner{})
+	request := localRequest(runner.Step{Name: "work", Run: "true"})
+	request.Image = "registry.example.com/team/rust:1.92"
+	result := local.Execute(t.Context(), request)
+	if result.State != runner.StateFailed || !strings.Contains(result.Error, "Docker runner that allows the image") {
+		t.Fatalf("result = %+v", result)
+	}
+}

@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/owainlewis/machinist/internal/azdo"
 	"github.com/owainlewis/machinist/internal/forge"
@@ -21,4 +22,26 @@ func hostEnvironment(token, repository string) ([]string, error) {
 	default:
 		return nil, fmt.Errorf("%s: runs cannot reach %s repositories yet", repository, provider)
 	}
+}
+
+// HostEnvironment is the environment that lets a step reach repository's host
+// with token, as every step of a run on it gets. A Docker runner gives it to
+// a step it runs in the step's own image.
+func HostEnvironment(token, repository string) ([]string, error) {
+	return hostEnvironment(token, repository)
+}
+
+// HostEnvironmentNames are the names of the variables HostEnvironment sets
+// for repository, which hold the token. They are never written to disk.
+func HostEnvironmentNames(repository string) []string {
+	entries, err := hostEnvironment("redacted", repository)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name, _, _ := strings.Cut(entry, "=")
+		names = append(names, name)
+	}
+	return names
 }
