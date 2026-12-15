@@ -126,6 +126,8 @@ test("links in text are split out so they can be clicked", () => {
 test("a job's source has a label, and a link only when it is a web link", () => {
   assert.equal(sourceLabel("linear"), "Linear");
   assert.equal(sourceLabel("api"), "API");
+  assert.equal(sourceLabel("azure-boards"), "Azure Boards");
+  assert.equal(sourceLabel("azure-boards:TIQRI-Corp"), "Azure Boards · TIQRI-Corp");
   assert.equal(sourceLabel("web"), "Web");
   assert.equal(sourceLabel("schedule"), "Schedule");
   assert.equal(sourceLabel("trigger"), "Trigger");

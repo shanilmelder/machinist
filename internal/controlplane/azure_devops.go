@@ -353,42 +353,73 @@ func (a *azureDevOps) problem(ctx context.Context, repository string, refresh bo
 	return found
 }
 
-// azureBoardsPoller builds the Azure Boards poller, when azure_devops.boards
-// is set. Each repository it maps work to must be connected.
-func azureBoardsPoller(ctx context.Context, machinistConfig config.Config, loaded *factory.Factory, intake *sources.Intake, store *tickets.Store, azure *azureDevOps, log io.Writer) (*sources.Poller, error) {
-	if azure == nil || azure.settings.Boards == nil {
+// azureBoardsPollers builds a poller for each organization's Azure Boards:
+// azure_devops.boards, then each in azure_devops.organizations, each reading
+// with Machinist's own token there. Each repository they map work to must be
+// connected.
+func azureBoardsPollers(ctx context.Context, machinistConfig config.Config, loaded *factory.Factory, intake *sources.Intake, store *tickets.Store, azure *azureDevOps, log io.Writer) ([]*sources.Poller, error) {
+	if azure == nil {
 		return nil, nil
 	}
-	boards := *azure.settings.Boards
-	if boards.Pipeline != "" {
-		preset, ok := loaded.Preset(boards.Pipeline)
-		if !ok {
-			return nil, fmt.Errorf("azure_devops.boards.pipeline %q is not in the factory", boards.Pipeline)
-		}
-		if required := preset.RequiredInputs(); len(required) > 0 {
-			return nil, fmt.Errorf("azure_devops.boards.pipeline %q declares required inputs (%s) and cannot be used with Azure Boards", boards.Pipeline, strings.Join(required, ", "))
-		}
+	all := azure.settings.AllBoards()
+	if len(all) == 0 {
+		return nil, nil
 	}
-	routes := sources.BoardsRoutes{Projects: boards.Projects, AreaPaths: boards.AreaPaths}
 	connected, err := intake.Connected(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list connected repositories: %w", err)
 	}
-	for _, repository := range routes.Repositories() {
-		if !slices.ContainsFunc(connected, func(listed string) bool { return strings.EqualFold(listed, repository) }) {
-			return nil, fmt.Errorf("azure_devops.boards: %s is not a connected repository; add it to github.repositories or azure_devops.repositories, or on Settings → Repositories", repository)
+	var pollers []*sources.Poller
+	for _, organization := range all {
+		poller, err := azureBoardsPoller(machinistConfig, loaded, intake, store, azure, organization, connected, log)
+		if err != nil {
+			return nil, err
+		}
+		pollers = append(pollers, poller)
+	}
+	return pollers, nil
+}
+
+// azureBoardsPoller builds the poller for one organization's Azure Boards.
+func azureBoardsPoller(machinistConfig config.Config, loaded *factory.Factory, intake *sources.Intake, store *tickets.Store, azure *azureDevOps, organization config.OrganizationBoards, connected []string, log io.Writer) (*sources.Poller, error) {
+	field, source := "azure_devops.boards", sources.AzureBoardsName
+	if !organization.Home {
+		field, source = "azure_devops.organizations."+organization.Organization+".boards", sources.AzureBoardsSource(organization.Organization)
+	}
+	boards := organization.Boards
+	if boards.Pipeline != "" {
+		preset, ok := loaded.Preset(boards.Pipeline)
+		if !ok {
+			return nil, fmt.Errorf("%s.pipeline %q is not in the factory", field, boards.Pipeline)
+		}
+		if required := preset.RequiredInputs(); len(required) > 0 {
+			return nil, fmt.Errorf("%s.pipeline %q declares required inputs (%s) and cannot be used with Azure Boards", field, boards.Pipeline, strings.Join(required, ", "))
 		}
 	}
-	client := azdo.New(azure.shared)
+	routes := sources.BoardsRoutes{Projects: boards.Projects, AreaPaths: boards.AreaPaths}
+	for _, repository := range routes.Repositories() {
+		if !slices.ContainsFunc(connected, func(listed string) bool { return strings.EqualFold(listed, repository) }) {
+			return nil, fmt.Errorf("%s: %s is not a connected repository; add it to github.repositories or azure_devops.repositories, or on Settings → Repositories", field, repository)
+		}
+	}
+	credentials := azure.shared
+	if !organization.Home {
+		credentials = azure.others[strings.ToLower(organization.Organization)]
+	}
+	if credentials == nil {
+		return nil, fmt.Errorf("%s: Machinist reads Azure Boards with its own token for %s, and has none", field, organization.Organization)
+	}
+	client := azdo.New(credentials)
 	client.BaseURL = azure.forge.Client.BaseURL
 	return &sources.Poller{
 		Tracker: &sources.AzureBoards{
 			Client:        client,
-			Organization:  azure.settings.Organization,
+			Organization:  organization.Organization,
 			Projects:      boards.WatchedProjects(),
 			Routes:        routes,
 			Tag:           boards.Tag,
 			InProgressTag: boards.InProgressTag,
+			Source:        map[bool]string{true: "", false: source}[organization.Home],
 		},
 		Rules: sources.TrackerRules{
 			AllowedUsers:         boards.AllowedUsers,

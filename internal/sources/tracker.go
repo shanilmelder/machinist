@@ -676,13 +676,13 @@ func (p *Poller) unrouted(ctx context.Context, assignment Assignment, reason str
 	}
 	comment := "Machinist cannot start a job for this issue: " + reason + ".\n\n" +
 		"Add the repository to Machinist's config, then hand the issue to Machinist again."
-	switch name {
-	case "linear":
+	switch {
+	case name == "linear":
 		comment = "Machinist cannot start a job for this issue: its " + reason + " to a repository.\n\n" +
 			"Map the project in `linear.projects` or the team in `linear.teams` in Machinist's config, then hand the issue to Machinist again."
-	case AzureBoardsName:
+	case IsAzureBoards(name):
 		comment = "Machinist cannot start a job for this work item: neither its project, " + assignment.Project + ", nor its area path, " + assignment.Team + ", maps to a repository.\n\n" +
-			"Map one in `azure_devops.boards.projects` or `azure_devops.boards.area_paths` in Machinist's config, then tag the work item again."
+			"Map one in the `projects` or `area_paths` of this organization's `boards` in Machinist's config, then tag the work item again."
 	}
 	if err := p.Tracker.Comment(ctx, assignment.Issue, comment); err != nil {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s: comment failed: %v\n", name, assignment.Identifier, err)
@@ -881,7 +881,7 @@ func (p *Poller) owner(ctx context.Context, assignment Assignment) string {
 	if strings.TrimSpace(assignment.Actor) == "" {
 		return ""
 	}
-	if p.Tracker.Name() == AzureBoardsName {
+	if IsAzureBoards(p.Tracker.Name()) {
 		// Only an Azure DevOps identity is proven, by the token it came from:
 		// Microsoft does not vouch for a sign-in email, so it names no owner.
 		id, err := p.Store.UserByLinkedEmail(ctx, assignment.Actor, tickets.ProviderAzureDevOps)

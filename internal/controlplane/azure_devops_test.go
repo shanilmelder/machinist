@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +15,7 @@ import (
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
 
@@ -223,14 +225,56 @@ func TestAzureBoardsNeedsItsRepositoriesConnected(t *testing.T) {
 			Tag: "machinist", AllowedUsers: []string{"a@contoso.com"}, Projects: map[string]string{"Platform": repository}, PollSeconds: 60, MaxJobsPerHour: 10,
 		}}, nil)
 	}
-	if _, err := azureBoardsPoller(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, boards("owner/elsewhere"), io.Discard); err == nil || !strings.Contains(err.Error(), "owner/elsewhere") {
+	if _, err := azureBoardsPollers(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, boards("owner/elsewhere"), io.Discard); err == nil || !strings.Contains(err.Error(), "owner/elsewhere") {
 		t.Fatalf("err = %v, want it to name the repository that is not connected", err)
 	}
-	poller, err := azureBoardsPoller(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, boards("owner/repo"), io.Discard)
-	if err != nil || poller == nil || poller.Tracker.Name() != "azure-boards" || !poller.Rules.CaseInsensitiveUsers {
-		t.Fatalf("poller = %+v, err = %v", poller, err)
+	pollers, err := azureBoardsPollers(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, boards("owner/repo"), io.Discard)
+	if err != nil || len(pollers) != 1 || pollers[0].Tracker.Name() != "azure-boards" || !pollers[0].Rules.CaseInsensitiveUsers {
+		t.Fatalf("pollers = %+v, err = %v", pollers, err)
 	}
-	if poller, err := azureBoardsPoller(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, testAzure(), io.Discard); poller != nil || err != nil {
-		t.Fatalf("with no boards: poller = %v, err = %v", poller, err)
+	if pollers, err := azureBoardsPollers(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, testAzure(), io.Discard); pollers != nil || err != nil {
+		t.Fatalf("with no boards: pollers = %v, err = %v", pollers, err)
+	}
+}
+
+func TestEachOrganizationsAzureBoardsHasItsOwnPoller(t *testing.T) {
+	f := newFixture(t)
+	f.connectBare("owner/repo")
+	if err := f.store.AddRepository(t.Context(), "dev.azure.com/Fabrikam/Q/s", "test"); err != nil {
+		t.Fatal(err)
+	}
+	boards := func(repository string) *config.AzureBoards {
+		return &config.AzureBoards{Tag: "machinist", AllowedUsers: []string{"a@contoso.com"}, Projects: map[string]string{"P": repository}, PollSeconds: 60, MaxJobsPerHour: 10}
+	}
+	settings := config.AzureDevOps{
+		Organization: "contoso", PAT: "pat", Boards: boards("owner/repo"),
+		Organizations: map[string]*config.AzureOrganization{
+			"Fabrikam":  {PATEnv: "FABRIKAM_PAT", PAT: "fabrikam-pat", Boards: boards("dev.azure.com/Fabrikam/Q/s")},
+			"Northwind": {PATEnv: "NORTHWIND_PAT", PAT: "northwind-pat"},
+		},
+	}
+	pollers, err := azureBoardsPollers(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, newAzureDevOps(settings, nil), io.Discard)
+	if err != nil || len(pollers) != 2 {
+		t.Fatalf("pollers = %+v, err = %v", pollers, err)
+	}
+	// Machinist's own organization keeps the name its jobs already have; the
+	// other reads its own organization, with its own token.
+	home, fabrikam := pollers[0].Tracker.(*sources.AzureBoards), pollers[1].Tracker.(*sources.AzureBoards)
+	if home.Name() != "azure-boards" || home.Organization != "contoso" {
+		t.Fatalf("home = %s in %s", home.Name(), home.Organization)
+	}
+	if fabrikam.Name() != "azure-boards:Fabrikam" || fabrikam.Organization != "Fabrikam" || !sources.IsAzureBoards(fabrikam.Name()) {
+		t.Fatalf("fabrikam = %s in %s", fabrikam.Name(), fabrikam.Organization)
+	}
+	if got, _ := fabrikam.Client.Credentials.Authorization(t.Context()); got != azdo.Authorization("fabrikam-pat") {
+		t.Fatalf("fabrikam's Boards signs in with %q", got)
+	}
+	if fmt.Sprint(pollers[1].Rules.Repositories) != "[dev.azure.com/Fabrikam/Q/s]" {
+		t.Fatalf("fabrikam routes = %v", pollers[1].Rules.Repositories)
+	}
+
+	settings.Organizations["Fabrikam"].Boards = boards("dev.azure.com/Fabrikam/Q/missing")
+	if _, err := azureBoardsPollers(t.Context(), f.server.config, f.server.factory, f.server.intake, f.store, newAzureDevOps(settings, nil), io.Discard); err == nil || !strings.Contains(err.Error(), "azure_devops.organizations.Fabrikam.boards") {
+		t.Fatalf("err = %v, want it to name Fabrikam's boards", err)
 	}
 }

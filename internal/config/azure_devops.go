@@ -117,6 +117,9 @@ func (b AzureBoards) WatchedProjects() []string {
 type AzureOrganization struct {
 	// PATEnv names the environment variable that holds the token.
 	PATEnv string `yaml:"pat_env"`
+	// Boards starts jobs from the organization's Azure Boards work items,
+	// read with the token.
+	Boards *AzureBoards `yaml:"boards"`
 
 	// PAT is the token read from PATEnv.
 	PAT string `yaml:"-"`
@@ -164,8 +167,40 @@ func (azure *AzureDevOps) readOrganizations(getenv func(string) string) error {
 		if organization.PAT == "" {
 			return fmt.Errorf("%s: set %s in the environment to a personal access token made in %s", field, organization.PATEnv, name)
 		}
+		if organization.Boards != nil {
+			boards, err := applyBoardsDefaults(*organization.Boards, name, field+".boards")
+			if err != nil {
+				return err
+			}
+			organization.Boards = &boards
+		}
 	}
 	return nil
+}
+
+// OrganizationBoards is an organization's Azure Boards: where it is read from,
+// and with what.
+type OrganizationBoards struct {
+	// Organization is the organization, as config.yaml spells it.
+	Organization string
+	// Home is whether it is azure_devops.organization.
+	Home   bool
+	Boards AzureBoards
+}
+
+// AllBoards lists each organization's Azure Boards: azure_devops.boards for
+// azure_devops.organization first, then the others' by name.
+func (a AzureDevOps) AllBoards() []OrganizationBoards {
+	var all []OrganizationBoards
+	if a.Boards != nil {
+		all = append(all, OrganizationBoards{Organization: a.Organization, Home: true, Boards: *a.Boards})
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.Organizations)) {
+		if other := a.Organizations[name]; other != nil && other.Boards != nil {
+			all = append(all, OrganizationBoards{Organization: name, Boards: *other.Boards})
+		}
+	}
+	return all
 }
 
 // AzureServicePrincipal is an Entra ID app registration with a client secret.
@@ -262,7 +297,7 @@ func applyAzureDevOpsDefaults(azure AzureDevOps, getenv func(string) string) (Az
 		return azure, err
 	}
 	if azure.Boards != nil {
-		boards, err := applyBoardsDefaults(*azure.Boards, azure)
+		boards, err := applyBoardsDefaults(*azure.Boards, azure.Organization, "azure_devops.boards")
 		if err != nil {
 			return azure, err
 		}
@@ -347,7 +382,8 @@ func (azure *AzureDevOps) readUserPATs(getenv func(string) string) error {
 	return nil
 }
 
-func applyBoardsDefaults(boards AzureBoards, azure AzureDevOps) (AzureBoards, error) {
+// applyBoardsDefaults checks the Azure Boards of organization, set at field.
+func applyBoardsDefaults(boards AzureBoards, organization, field string) (AzureBoards, error) {
 	boards.Tag = strings.TrimSpace(boards.Tag)
 	if boards.Tag == "" {
 		boards.Tag = DefaultBoardsTag
@@ -355,29 +391,29 @@ func applyBoardsDefaults(boards AzureBoards, azure AzureDevOps) (AzureBoards, er
 	boards.InProgressTag = strings.TrimSpace(boards.InProgressTag)
 	for _, tag := range []string{boards.Tag, boards.InProgressTag} {
 		if strings.ContainsAny(tag, ";,") {
-			return boards, fmt.Errorf("azure_devops.boards: tag %q may not hold ; or ,", tag)
+			return boards, fmt.Errorf("%s: tag %q may not hold ; or ,", field, tag)
 		}
 	}
 	if boards.InProgressTag != "" && strings.EqualFold(boards.InProgressTag, boards.Tag) {
-		return boards, errors.New("azure_devops.boards: in_progress_tag must differ from tag")
+		return boards, fmt.Errorf("%s: in_progress_tag must differ from tag", field)
 	}
 	if len(boards.AllowedUsers) == 0 {
-		return boards, errors.New("azure_devops.boards.allowed_users: list who may hand work to Machinist, by the email they sign in to Azure DevOps with")
+		return boards, fmt.Errorf("%s.allowed_users: list who may hand work to Machinist, by the email they sign in to Azure DevOps with", field)
 	}
 	for i, user := range boards.AllowedUsers {
 		boards.AllowedUsers[i] = strings.TrimSpace(user)
 		if boards.AllowedUsers[i] == "" {
-			return boards, errors.New("azure_devops.boards.allowed_users: an entry is empty")
+			return boards, fmt.Errorf("%s.allowed_users: an entry is empty", field)
 		}
 	}
 	if len(boards.Projects) == 0 && len(boards.AreaPaths) == 0 {
-		return boards, errors.New("azure_devops.boards: map at least one project or area path to a repository")
+		return boards, fmt.Errorf("%s: map at least one project or area path to a repository", field)
 	}
 	var err error
-	if boards.Projects, err = boardsRoutes("projects", boards.Projects, azure, false); err != nil {
+	if boards.Projects, err = boardsRoutes(field, "projects", boards.Projects, organization, false); err != nil {
 		return boards, err
 	}
-	if boards.AreaPaths, err = boardsRoutes("area_paths", boards.AreaPaths, azure, true); err != nil {
+	if boards.AreaPaths, err = boardsRoutes(field, "area_paths", boards.AreaPaths, organization, true); err != nil {
 		return boards, err
 	}
 	boards.Pipeline = strings.TrimSpace(boards.Pipeline)
@@ -385,20 +421,20 @@ func applyBoardsDefaults(boards AzureBoards, azure AzureDevOps) (AzureBoards, er
 		boards.PollSeconds = 60
 	}
 	if boards.PollSeconds < 10 {
-		return boards, errors.New("azure_devops.boards.poll_seconds must be at least 10")
+		return boards, fmt.Errorf("%s.poll_seconds must be at least 10", field)
 	}
 	if boards.MaxJobsPerHour == 0 {
 		boards.MaxJobsPerHour = 10
 	}
 	if boards.MaxJobsPerHour < 0 {
-		return boards, errors.New("azure_devops.boards.max_jobs_per_hour must not be negative")
+		return boards, fmt.Errorf("%s.max_jobs_per_hour must not be negative", field)
 	}
 	return boards, nil
 }
 
 // boardsRoutes checks a Boards mapping and writes each repository as
 // Machinist names it.
-func boardsRoutes(key string, routes map[string]string, azure AzureDevOps, areas bool) (map[string]string, error) {
+func boardsRoutes(field, key string, routes map[string]string, organization string, areas bool) (map[string]string, error) {
 	written := make(map[string]string, len(routes))
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
 		trimmed := strings.TrimSpace(name)
@@ -406,11 +442,11 @@ func boardsRoutes(key string, routes map[string]string, azure AzureDevOps, areas
 			trimmed = strings.Trim(trimmed, `\`)
 		}
 		if trimmed == "" || strings.ContainsAny(trimmed, "/'") {
-			return nil, fmt.Errorf("azure_devops.boards.%s: %q is not a %s", key, name, map[bool]string{false: "project name", true: `area path like Project\Team`}[areas])
+			return nil, fmt.Errorf("%s.%s: %q is not a %s", field, key, name, map[bool]string{false: "project name", true: `area path like Project\Team`}[areas])
 		}
-		repository, err := RoutedRepository(azure.Organization, routes[name])
+		repository, err := RoutedRepository(organization, routes[name])
 		if err != nil {
-			return nil, fmt.Errorf("azure_devops.boards.%s.%s: %w", key, name, err)
+			return nil, fmt.Errorf("%s.%s.%s: %w", field, key, name, err)
 		}
 		written[trimmed] = repository
 	}
