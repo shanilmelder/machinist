@@ -87,10 +87,11 @@ github:
 | `checkpoint_retention_days` | Days to keep workspace checkpoints for terminal/non-waiting tickets (`1` to `3650`, default `7`). Superseded checkpoints are also cleaned up immediately when a ticket finishes, cancels, or a newer run succeeds; active `waiting` gates and resumable active jobs are never pruned |
 | `tls_cert`, `tls_key` | Serve HTTPS, and mark the sign-in cookie Secure |
 | `auth.github.enabled` | Turn on GitHub OAuth sign-in for people. Needs `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the environment |
-| `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when `auth.github.enabled` is `true`, and `false` otherwise |
+| `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when people sign in with GitHub, Microsoft or a password, and `false` otherwise |
 | `auth.allow_token_only_public` | Allow token-only sign-in when `public_url` is not loopback. Defaults to `false` |
 | `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
 | `auth.microsoft.enabled` | Turn on [Microsoft sign-in](sign-in.md#sign-in-with-microsoft) for people. Needs `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in the environment. People join through an email invite's link |
+| `auth.password.enabled` | Turn on [email and password sign-in](sign-in.md#sign-in-with-an-email-and-password). People choose a password through an email invite's link, or add one on My Account. Reset links go out by email when a mail server is set up, or come from `machinist user reset-password` |
 | `auth.microsoft.tenants` | Optional. The tenant IDs whose accounts may sign in with Microsoft. `9188040d-6c67-4c5b-b112-36a304b66dad` stands for personal Microsoft accounts. Empty lets any account try |
 | `email.smtp_host`, `email.smtp_port`, `email.from`, `email.username` | Optional. The mail server [invite links](sign-in.md#invite-emails) are sent through. Port `587` (the default) needs STARTTLS; `465` speaks TLS. The password goes in `MACHINIST_SMTP_PASSWORD`. Without this, an admin can set up a mail server on Settings → Team |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
@@ -160,7 +161,7 @@ Environment variables read by the control plane process (`DATABASE_URL`, `GH_TOK
 `LINEAR_API_TOKEN`) also need a restart when changed.
 
 `MACHINIST_SECRET_KEY` (32 random bytes in base64 or hex, such as from
-`openssl rand -base64 32`) encrypts the Azure DevOps tokens people link on My Account, the
+`openssl rand -base64 32`) encrypts the GitHub and Azure DevOps tokens people link on My Account, the
 tokens of accounts connected to [MCP servers that sign in with OAuth](factory.md#servers-that-sign-in-with-oauth),
 and a mail password saved in the web app. Keep it: without it, Machinist cannot open what it
 encrypted.
@@ -246,12 +247,20 @@ and can do both; replace it with one of each.
 Every route needs `Authorization: Bearer <token>` or the sign-in cookie, except `GET /healthz`,
 `GET /api/v1/auth/status`, `GET /auth/github/start`, `GET /auth/github/callback`,
 `GET /auth/microsoft/start`, `GET /auth/microsoft/callback`, `POST /api/v1/invites/prepare`,
-`POST /api/v1/session`, and static assets. See the [design](designs/machinist-redesign.md#access)
+`POST /api/v1/session`, the password routes below, and static assets. See the [design](designs/machinist-redesign.md#access)
 for the routes.
 
-A signed-in person reads their linked accounts at `GET /api/v1/me/linked-accounts`, links an
-Azure DevOps token with `POST /api/v1/me/linked-accounts/azure-devops` and `{"token": "..."}`,
-and unlinks one with `DELETE /api/v1/me/linked-accounts/{github|microsoft|azure-devops}`.
+With `auth.password.enabled`, `POST /api/v1/auth/password` and `{"email", "password"}` signs
+in; `POST /api/v1/invites/accept-password` and `{"name", "password"}` accepts the email invite
+prepared on that browser; `POST /api/v1/auth/password/forgot` and `{"email"}` emails a reset
+link; and `POST /api/v1/auth/password/reset/check` and `POST /api/v1/auth/password/reset`, with
+`{"token"}` and `{"token", "password"}`, use one.
+
+A signed-in person reads their linked accounts at `GET /api/v1/me/linked-accounts`, links a
+token with `POST /api/v1/me/linked-accounts/{github|azure-devops}` and `{"token": "...",
+"email": "..."}` (the email is optional, and must be the account's), sets or changes their
+password with `PUT /api/v1/me/password` and `{"email", "current_password", "password"}`, and
+removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-token|microsoft|azure-devops}`.
 `GET /auth/github/start?link=1` and `GET /auth/microsoft/start?link=1` link a GitHub or
 Microsoft account to the signed-in person.
 

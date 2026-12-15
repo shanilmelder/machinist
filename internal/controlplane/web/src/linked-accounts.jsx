@@ -3,40 +3,111 @@ import { Boxes, CheckCircle2, ExternalLink, KeyRound, Link2, LoaderCircle, Mail,
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
-import { accountNotice, azureTokenLink, smtpPorts } from "./accounts.js";
+import { accountNotice, azureTokenLink, githubTokenLink, passwordReady, providerNames, smtpPorts } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { accountLine, connectHref, mcpNotice } from "./mcp-servers.js";
+import { NewPasswordFields } from "./password-forms.jsx";
 import { dayLabel } from "./settings.js";
 import { useMcpAccounts, useResource } from "./settings-pages.jsx";
 import { ProviderMark } from "./sign-in.jsx";
 
 const rows = [
-  ["github", "GitHub", "Sign in with GitHub, and use your own GitHub App if one is set up for you."],
+  ["password", "Email and password", "Sign in with an email address and a password of your own."],
+  ["github", "GitHub", "Sign in with GitHub, or add a token so your jobs act as you on GitHub."],
   ["microsoft", "Microsoft", "Sign in with your work or personal Microsoft account."],
   ["azure_devops", "Azure DevOps", "Your jobs on Azure Repos sign in as you, and work items you tag on Azure Boards are yours."],
 ];
 
 function AccountMark({ provider }) {
-  return provider === "azure_devops" ? <Boxes className="size-4 linked-mark-azure" aria-hidden="true" /> : <ProviderMark provider={provider} />;
+  if (provider === "azure_devops") return <Boxes className="size-4 linked-mark-azure" aria-hidden="true" />;
+  if (provider === "password") return <Mail className="size-4" aria-hidden="true" />;
+  return <ProviderMark provider={provider} />;
 }
+
+// accountLineOf is the line under a linked account's name.
+function accountLineOf(provider, account) {
+  const parts = [account.login && `@${account.login}`, account.name, account.email];
+  if (provider === "github" && account.token) parts.push(account.token_email ? `Token for ${account.token_email}` : "Token added");
+  const when = provider === "password" ? "Set" : "Linked";
+  return parts.filter(Boolean).join(" · ") + (account.linked_at ? ` · ${when} ${dayLabel(account.linked_at)}` : "");
+}
+
+// TokenForm takes a personal access token, and the email of the account it is
+// for when that differs from the one the member signs in with.
+function TokenForm({ id, provider, working, onSubmit, onCancel, children }) {
+  const [token, setToken] = useState("");
+  const [email, setEmail] = useState("");
+  const name = providerNames[provider];
+  return <form className="linked-token-form" onSubmit={event => { event.preventDefault(); if (token.trim()) onSubmit({ token: token.trim(), email: email.trim() }); }}>
+    <label className="field-label" htmlFor={`${id}-token`}>Personal access token</label>
+    <input id={`${id}-token`} className="field-control" type="password" autoComplete="off" spellCheck="false" value={token} onChange={event => setToken(event.target.value)} disabled={working} autoFocus aria-describedby={`${id}-token-hint`} />
+    <p id={`${id}-token-hint`} className="field-hint">{children}</p>
+    <label className="field-label" htmlFor={`${id}-email`}>{name} account email <span className="field-optional">optional</span></label>
+    <input id={`${id}-email`} className="field-control" type="email" autoComplete="off" placeholder="If it differs from the one you sign in with" value={email} onChange={event => setEmail(event.target.value)} disabled={working} aria-describedby={`${id}-email-hint`} />
+    <p id={`${id}-email-hint`} className="field-hint">Machinist asks {name} whose token this is, and refuses it if that account does not have this email.</p>
+    <div className="linked-token-actions">
+      <Button type="submit" size="sm" disabled={working || !token.trim()} aria-busy={working || undefined}>
+        {working && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+        {working ? "Checking" : `Link ${name}`}
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={working}>Cancel</Button>
+    </div>
+  </form>;
+}
+
+// PasswordForm sets the member's password, or changes it and the email they
+// sign in with.
+function PasswordForm({ account, profileEmail, working, onSubmit, onCancel }) {
+  const changing = Boolean(account.linked);
+  const [email, setEmail] = useState(account.email || profileEmail || "");
+  const [current, setCurrent] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const emailChanged = changing && email.trim().toLowerCase() !== (account.email || "");
+  // Changing only the email keeps the password, which still needs proving.
+  const ready = email.trim() && (changing ? current && (passwordReady(password, confirm) || (!password && emailChanged)) : passwordReady(password, confirm));
+  return <form className="linked-token-form" onSubmit={event => { event.preventDefault(); if (ready) onSubmit({ email: email.trim(), current_password: current, password }); }}>
+    <label className="field-label" htmlFor="password-email">Email to sign in with</label>
+    <input id="password-email" className="field-control" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} disabled={working} autoFocus={!changing} required />
+    {changing && <>
+      <label className="field-label" htmlFor="current-password">Current password</label>
+      <input id="current-password" className="field-control" type="password" autoComplete="current-password" value={current} onChange={event => setCurrent(event.target.value)} disabled={working} autoFocus />
+    </>}
+    <NewPasswordFields label={changing ? "New password" : "Password"} password={password} confirm={confirm} onPassword={setPassword} onConfirm={setConfirm} disabled={working} />
+    {changing && <p className="field-hint">Leave the new password empty to change only the email. Saving signs you out of your other browsers.</p>}
+    <div className="linked-token-actions">
+      <Button type="submit" size="sm" disabled={working || !ready} aria-busy={working || undefined}>
+        {working && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+        {working ? "Saving" : changing ? "Save" : "Set password"}
+      </Button>
+      <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={working}>Cancel</Button>
+    </div>
+  </form>;
+}
+
+const savedMessages = {
+  password: "Your password is saved. You can sign in with it.",
+  github: "Your GitHub token is linked. Your jobs on GitHub now act as you.",
+  azure_devops: "Azure DevOps is linked. Your jobs on Azure Repos now sign in as you.",
+};
 
 // LinkedAccountsPanel lists the accounts a member can link to theirs, and
 // links and unlinks them.
-export function LinkedAccountsPanel({ onSignedOut }) {
+export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
   const { data, error: loadError, retrying, retry, reload } = useResource(["/api/v1/me/linked-accounts"], onSignedOut, { formatError: msg => msg });
   const accounts = data?.[0] || null;
   const [notice, setNotice] = useState(() => accountNotice(window.location.hash));
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
-  const [token, setToken] = useState("");
-  const [addingToken, setAddingToken] = useState(false);
+  // editing is the row whose form is open, if any.
+  const [editing, setEditing] = useState("");
 
   useEffect(() => {
     // The notice is shown once: keep it out of history.
     if (window.location.hash.includes("?")) window.history.replaceState(null, "", window.location.hash.split("?")[0]);
   }, []);
 
-  const signIns = accounts ? ["github", "microsoft"].filter(provider => accounts[provider]?.linked).length : 0;
+  const signIns = accounts ? ["password", "github", "microsoft"].filter(provider => accounts[provider]?.linked && accounts[provider]?.sign_in).length : 0;
 
   async function act(provider, work) {
     setBusy(provider);
@@ -55,21 +126,19 @@ export function LinkedAccountsPanel({ onSignedOut }) {
     }
   }
 
-  async function linkToken(event) {
-    event.preventDefault();
-    if (!token.trim()) return;
-    const linked = await act("azure_devops", () => api("/api/v1/me/linked-accounts/azure-devops", { method: "POST", body: { token: token.trim() } }));
-    if (linked) {
-      setToken("");
-      setAddingToken(false);
-      setNotice({ ok: true, message: "Azure DevOps is linked. Your jobs on Azure Repos now sign in as you." });
+  async function save(provider, path, method, body) {
+    if (await act(provider, () => api(path, { method, body }))) {
+      setEditing("");
+      setNotice({ ok: true, message: savedMessages[provider] });
     }
   }
 
-  const unlink = provider => act(provider, () => api(`/api/v1/me/linked-accounts/${provider === "azure_devops" ? "azure-devops" : provider}`, { method: "DELETE" }));
+  const unlink = path => act(path, () => api(`/api/v1/me/linked-accounts/${path}`, { method: "DELETE" }));
+  const open = provider => { setActionError(""); setNotice(null); setEditing(provider); };
+  const close = () => setEditing("");
 
   return <section className="panel" aria-labelledby="account-linked-heading">
-    <h2 id="account-linked-heading" className="label"><Link2 className="size-3.5" aria-hidden="true" /> Linked accounts</h2>
+    <h2 id="account-linked-heading" className="label"><Link2 className="size-3.5" aria-hidden="true" /> Sign-in and linked accounts</h2>
     {notice && <p className={notice.ok ? "linked-notice" : "form-error"} role={notice.ok ? "status" : "alert"}>
       {notice.ok && <CheckCircle2 className="size-4" aria-hidden="true" />}{notice.message}
     </p>}
@@ -77,51 +146,58 @@ export function LinkedAccountsPanel({ onSignedOut }) {
     {actionError && <ErrorBanner message={actionError} />}
     {!accounts && !loadError && <p className="page-note" role="status">Loading linked accounts…</p>}
     {accounts && <ul className="list linked-list">
-      {rows.map(([provider, name, purpose]) => {
+      {rows.filter(([provider]) => accounts[provider]).map(([provider, name, purpose]) => {
         const account = accounts[provider] || {};
-        const working = busy === provider;
+        const path = provider === "azure_devops" ? "azure-devops" : provider;
+        const working = busy === provider || busy === path || (provider === "github" && busy === "github-token");
         const lastSignIn = account.sign_in && account.linked && signIns <= 1;
+        const isEditing = editing === provider;
         return <li key={provider} className="linked-item">
           <div className="linked-mark"><AccountMark provider={provider} /></div>
           <div className="linked-info">
             <div className="session-title">
               <strong>{name}</strong>
-              {account.linked && <span className="pill pill-success">Linked</span>}
+              {account.linked && <span className="pill pill-success">{provider === "password" ? "Set" : "Linked"}</span>}
+              {provider === "github" && account.token && <span className="pill">Token</span>}
             </div>
             {account.linked
-              ? <p className="ticket-meta">
-                {[account.login && `@${account.login}`, account.name, account.email].filter(Boolean).join(" · ")}
-                {account.linked_at ? ` · Linked ${dayLabel(account.linked_at)}` : ""}
-              </p>
+              ? <p className="ticket-meta">{accountLineOf(provider, account)}</p>
               : <p className="ticket-meta">{account.available ? purpose : account.reason}</p>}
           </div>
           <div className="linked-actions">
-            {account.linked && <Button variant="outline" size="sm" onClick={() => unlink(provider)} disabled={Boolean(busy) || lastSignIn} aria-busy={working || undefined} title={lastSignIn ? "This is how you sign in. Link another account first." : undefined}>
-              {working ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
-              Unlink
+            {provider === "password" && account.available && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
+              <KeyRound className="size-3.5" aria-hidden="true" />{account.linked ? "Change" : "Set password"}
             </Button>}
-            {!account.linked && account.available && provider !== "azure_devops" && <a className="btn-link-account" href={`/auth/${provider}/start?link=1`}>
-              <Link2 className="size-3.5" aria-hidden="true" />Link {name}
-            </a>}
-            {!account.linked && account.available && provider === "azure_devops" && !addingToken && <Button variant="outline" size="sm" onClick={() => setAddingToken(true)} disabled={Boolean(busy)}>
+            {provider === "github" && account.token && <Button variant="outline" size="sm" onClick={() => unlink("github-token")} disabled={Boolean(busy)} aria-busy={busy === "github-token" || undefined}>
+              {busy === "github-token" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
+              Remove token
+            </Button>}
+            {provider === "github" && account.token_available && !account.token && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
               <KeyRound className="size-3.5" aria-hidden="true" />Add token
             </Button>}
+            {provider === "azure_devops" && account.available && !account.linked && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
+              <KeyRound className="size-3.5" aria-hidden="true" />Add token
+            </Button>}
+            {account.linked && <Button variant="outline" size="sm" onClick={() => unlink(path)} disabled={Boolean(busy) || lastSignIn} aria-busy={busy === path || undefined} title={lastSignIn ? "This is how you sign in. Add another way first." : undefined}>
+              {busy === path ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
+              {provider === "password" ? "Remove" : "Unlink"}
+            </Button>}
+            {!account.linked && account.sign_in && (provider === "github" || provider === "microsoft") && account.available && <a className="btn-link-account" href={`/auth/${provider}/start?link=1`}>
+              <Link2 className="size-3.5" aria-hidden="true" />Link {name}
+            </a>}
           </div>
-          {provider === "azure_devops" && addingToken && !account.linked && <form className="linked-token-form" onSubmit={linkToken}>
-            <label className="field-label" htmlFor="azure-token">Personal access token</label>
-            <input id="azure-token" className="field-control" type="password" autoComplete="off" spellCheck="false" value={token} onChange={event => setToken(event.target.value)} disabled={working} autoFocus aria-describedby="azure-token-hint" />
-            <p id="azure-token-hint" className="field-hint">
-              Make one in <a href={azureTokenLink(account.organization)} target="_blank" rel="noreferrer">{account.organization || "Azure DevOps"} → Personal access tokens <ExternalLink className="inline size-3" aria-hidden="true" /></a> with
-              {" "}<strong>Code (Read &amp; write)</strong> and <strong>Work Items (Read &amp; write)</strong>. Machinist checks it with Azure DevOps and keeps it encrypted; when it expires, add a new one.
-            </p>
-            <div className="linked-token-actions">
-              <Button type="submit" size="sm" disabled={working || !token.trim()} aria-busy={working || undefined}>
-                {working && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
-                {working ? "Checking" : "Link Azure DevOps"}
-              </Button>
-              <Button type="button" variant="ghost" size="sm" onClick={() => { setAddingToken(false); setToken(""); }} disabled={working}>Cancel</Button>
-            </div>
-          </form>}
+          {isEditing && provider === "password" && <PasswordForm account={account} profileEmail={profileEmail} working={working} onCancel={close}
+            onSubmit={body => save(provider, "/api/v1/me/password", "PUT", body)} />}
+          {isEditing && provider === "github" && <TokenForm id="github" provider="github" working={working} onCancel={close}
+            onSubmit={body => save(provider, "/api/v1/me/linked-accounts/github", "POST", body)}>
+            Make a <a href={githubTokenLink} target="_blank" rel="noreferrer">fine-grained token <ExternalLink className="inline size-3" aria-hidden="true" /></a> for the repositories Machinist works on, with
+            {" "}<strong>Contents</strong>, <strong>Pull requests</strong> and <strong>Issues</strong> (Read &amp; write). Machinist checks it with GitHub and keeps it encrypted; your jobs then commit and open pull requests as you.
+          </TokenForm>}
+          {isEditing && provider === "azure_devops" && <TokenForm id="azure" provider="azure_devops" working={working} onCancel={close}
+            onSubmit={body => save(provider, "/api/v1/me/linked-accounts/azure-devops", "POST", body)}>
+            Make one in <a href={azureTokenLink(account.organization)} target="_blank" rel="noreferrer">{account.organization || "Azure DevOps"} → Personal access tokens <ExternalLink className="inline size-3" aria-hidden="true" /></a> with
+            {" "}<strong>Code (Read &amp; write)</strong> and <strong>Work Items (Read &amp; write)</strong>. Machinist checks it with Azure DevOps and keeps it encrypted; when it expires, add a new one.
+          </TokenForm>}
         </li>;
       })}
     </ul>}

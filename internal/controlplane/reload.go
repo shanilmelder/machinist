@@ -187,7 +187,7 @@ func (s *Server) prepare(ctx context.Context, nextConfig config.Config, nextFact
 // commit swaps in a prepared configuration and factory. Callers hold
 // reloadMu.
 func (s *Server) commit(next candidate) {
-	tokens, identity := wireGitHubApps(s.client, newGitHubApps(next.app, next.userApps, s.store))
+	tokens, identity := wireGitHubApps(s.client, newGitHubApps(next.app, next.userApps, s.store, s.githubTokens()))
 	tokens, identity = runTokens(tokens, s.azure), runIdentities(identity, s.azure)
 
 	s.engine.Reload(

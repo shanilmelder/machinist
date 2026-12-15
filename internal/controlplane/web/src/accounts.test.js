@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountNotice, azureTokenLink, memberHandle, memberName, signInMethods } from "./accounts.js";
+import { accountNotice, azureTokenLink, memberHandle, memberName, passwordProblem, passwordReady, resetSecret, signInMethods } from "./accounts.js";
 
 test("account notices say what linking did", () => {
   assert.deepEqual(accountNotice("#/settings/account?linked=github"), { ok: true, message: "GitHub is linked. You can sign in with it too." });
@@ -28,4 +28,23 @@ test("the sign-in page offers each enabled account, and what an invite takes", (
 
 test("Azure DevOps tokens are made in the organization's settings", () => {
   assert.equal(azureTokenLink("shanil melder"), "https://dev.azure.com/shanil%20melder/_usersSettings/tokens");
+});
+
+test("a new password is long enough and confirmed before it is sent", () => {
+  assert.equal(passwordProblem("", ""), "");
+  assert.match(passwordProblem("short", ""), /at least 12/);
+  assert.match(passwordProblem("            ", ""), /only spaces/);
+  assert.equal(passwordProblem("long enough pass", ""), "", "no complaint until a confirmation is typed");
+  assert.match(passwordProblem("long enough pass", "long enough"), /do not match/);
+  assert.equal(passwordReady("long enough pass", "long enough pass"), true);
+  assert.equal(passwordReady("long enough pass", ""), false);
+  assert.equal(passwordReady("short", "short"), false);
+  // Characters, not bytes: twelve accented letters are enough.
+  assert.equal(passwordReady("ééééééééééé1", "ééééééééééé1"), true);
+});
+
+test("a reset link's secret is read from its address alone", () => {
+  assert.equal(resetSecret("#/reset-password#mpwr_abc"), "mpwr_abc");
+  assert.equal(resetSecret("#/invite#minv_abc"), "");
+  assert.equal(resetSecret("#/sign-in"), "");
 });

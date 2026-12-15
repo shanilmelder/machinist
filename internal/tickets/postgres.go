@@ -554,6 +554,27 @@ var postgresMigrations = []postgresMigration{
   PRIMARY KEY (server, user_id))`,
 		},
 	},
+	{
+		// Signing in with an email and a password, resetting one, and the
+		// GitHub personal access tokens people link to their accounts.
+		version: 23,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS passwords (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  email TEXT NOT NULL UNIQUE CHECK (email != ''),
+  hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL)`,
+			`CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id)`,
+			`ALTER TABLE linked_accounts DROP CONSTRAINT IF EXISTS linked_accounts_provider_check`,
+			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_check CHECK (provider IN ('github', 'microsoft', 'azure_devops'))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

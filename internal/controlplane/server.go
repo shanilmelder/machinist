@@ -76,9 +76,13 @@ type Server struct {
 	app        githubApp
 	appKeyHash [32]byte
 	// userApps are the apps in github.user_apps, by login.
-	userApps           []*userApp
-	csrf               *http.CrossOriginProtection
-	authLimiter        *ipRateLimiter
+	userApps    []*userApp
+	csrf        *http.CrossOriginProtection
+	authLimiter *ipRateLimiter
+	// passwordAttempts limits password sign-ins per email address, and
+	// passwordResets the reset links sent to each.
+	passwordAttempts   *ipRateLimiter
+	passwordResets     *ipRateLimiter
 	auditLog           *auditLogger
 	githubOAuthBase    string
 	githubAPIBase      string
@@ -215,11 +219,15 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		return nil, err
 	}
 	client := ghclient.New()
-	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store))
 	secrets, err := loadSecretBox(machinistConfig)
 	if err != nil {
 		return nil, err
 	}
+	var githubTokens linkedGitHubToken
+	if secrets != nil && store != nil {
+		githubTokens = linkedGitHubTokens(store, secrets)
+	}
+	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store, githubTokens))
 	azure := newAzureDevOps(machinistConfig.AzureDevOps, store.UserLogin)
 	if azure != nil && secrets != nil {
 		azure.linked = linkedAzureTokens(store, secrets)
@@ -227,6 +235,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	tokens, identity = runTokens(tokens, azure), runIdentities(identity, azure)
 	forges := newForges(client, azure)
 	oauthHTTPClient := &http.Client{Timeout: 10 * time.Second}
+	attempts, resets := newPasswordLimiters(time.Now)
 	mcp := newMCPAccounts(store, secrets, oauthHTTPClient)
 	var mcpTokens engine.MCPTokenSource
 	if mcp != nil {
@@ -316,6 +325,8 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		log:                 log,
 		csrf:                http.NewCrossOriginProtection(),
 		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
+		passwordAttempts:    attempts,
+		passwordResets:      resets,
 		auditLog:            newAuditLogger(log),
 		githubOAuthBase:     defaultGitHubOAuthBase,
 		githubAPIBase:       defaultGitHubAPIBase,
@@ -355,9 +366,11 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 }
 
 // validateAuthStartup enforces fail-closed public deployment guardrails:
-//   - Non-loopback server.public_url requires people to sign in with GitHub
-//     or Microsoft unless auth.allow_token_only_public: true is explicitly set.
-//   - Either sign-in requires server.public_url and its OAuth env secrets.
+//   - Non-loopback server.public_url requires people to sign in with GitHub,
+//     Microsoft or a password unless auth.allow_token_only_public: true is
+//     explicitly set.
+//   - Any of those requires server.public_url, and GitHub and Microsoft their
+//     OAuth env secrets.
 func validateAuthStartup(cfg config.Config) error {
 	if svc := strings.TrimSpace(os.Getenv("K_SERVICE")); svc != "" {
 		if !config.IsPostgresURL(cfg.Server.Database) {
@@ -368,11 +381,11 @@ func validateAuthStartup(cfg config.Config) error {
 		}
 	}
 	if isPublicNonLoopback(cfg.Server.PublicURL) && !cfg.Auth.PeopleSignIn() && !cfg.Auth.AllowTokenOnlyPublic {
-		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled: true or auth.microsoft.enabled: true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
+		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled, auth.microsoft.enabled or auth.password.enabled set to true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
 	}
 	if cfg.Auth.PeopleSignIn() {
 		if cfg.Server.PublicURL == "" {
-			return errors.New("server.public_url is required when auth.github.enabled or auth.microsoft.enabled is true")
+			return errors.New("server.public_url is required when people sign in with GitHub, Microsoft or a password")
 		}
 		if err := cfg.Auth.CheckCredentials(); err != nil {
 			return err
@@ -634,6 +647,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/mcp/{name}/start", s.mcpOAuthStart)
 	mux.HandleFunc("GET /auth/mcp/callback", s.mcpOAuthCallback)
 	mux.HandleFunc("POST /api/v1/invites/prepare", s.prepareInvite)
+	mux.HandleFunc("POST /api/v1/invites/accept-password", s.acceptInviteWithPassword)
+	mux.HandleFunc("POST /api/v1/auth/password", s.passwordSignIn)
+	mux.HandleFunc("POST /api/v1/auth/password/forgot", s.forgotPassword)
+	mux.HandleFunc("POST /api/v1/auth/password/reset/check", s.checkPasswordReset)
+	mux.HandleFunc("POST /api/v1/auth/password/reset", s.resetPassword)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("POST /api/v1/session", s.signIn)
 	mux.HandleFunc("DELETE /api/v1/session", s.requireScope(tickets.ScopeRead, s.signOut))
@@ -642,6 +660,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.requireScope(tickets.ScopeRead, s.revokeMySession))
 	mux.HandleFunc("GET /api/v1/me/linked-accounts", s.requireScope(tickets.ScopeRead, s.listLinkedAccounts))
 	mux.HandleFunc("POST /api/v1/me/linked-accounts/azure-devops", s.requireScope(tickets.ScopeRead, s.linkAzureDevOps))
+	mux.HandleFunc("POST /api/v1/me/linked-accounts/github", s.requireScope(tickets.ScopeRead, s.linkGitHubToken))
+	mux.HandleFunc("PUT /api/v1/me/password", s.requireScope(tickets.ScopeRead, s.setMyPassword))
 	mux.HandleFunc("DELETE /api/v1/me/linked-accounts/{provider}", s.requireScope(tickets.ScopeRead, s.unlinkAccount))
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))

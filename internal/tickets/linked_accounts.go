@@ -17,6 +17,10 @@ const (
 	// ProviderAzureDevOps is the person's Azure DevOps identity, proven by a
 	// personal access token they gave, which Machinist keeps sealed.
 	ProviderAzureDevOps = "azure_devops"
+	// ProviderGitHub is a personal access token for the member's GitHub
+	// account, which Machinist keeps sealed and their jobs use. The account
+	// itself is the users row's.
+	ProviderGitHub = "github"
 )
 
 var (
@@ -26,6 +30,9 @@ var (
 	ErrAlreadyLinked = errors.New("another account of that kind is linked; unlink it first")
 	// ErrLastSignIn means unlinking would leave the member no way to sign in.
 	ErrLastSignIn = errors.New("this is your only way to sign in; link another account before unlinking it")
+	// ErrOtherGitHubAccount means a GitHub token is for an account other than
+	// the one the member linked.
+	ErrOtherGitHubAccount = errors.New("that token is for another GitHub account than the one linked to yours; unlink GitHub first to change accounts")
 )
 
 // LinkedAccount is an account a member linked to theirs.
@@ -186,8 +193,56 @@ func (s *Store) LinkGitHub(ctx context.Context, userID string, profile GitHubPro
 	return user, err
 }
 
-// UnlinkGitHub takes a member's GitHub account off theirs, when they can sign
-// in with Microsoft.
+// LinkGitHubToken keeps a sealed personal access token for a member's GitHub
+// account, proven by GitHub to be profile's. A member with no GitHub account
+// gets profile's linked too, so they can sign in with it and own its issues.
+func (s *Store) LinkGitHubToken(ctx context.Context, userID string, profile GitHubProfile, sealed string) (User, error) {
+	if strings.TrimSpace(profile.ID) == "" || strings.TrimSpace(profile.Login) == "" || sealed == "" {
+		return User{}, errors.New("a GitHub token needs the account it is for")
+	}
+	nowStamp := stamp(s.now().UTC())
+	var user User
+	err := s.inTx(ctx, func(tx querier) error {
+		var owner string
+		err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE github_id = ?`, profile.ID).Scan(&owner)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil && owner != userID {
+			return ErrAccountTaken
+		}
+		if user, err = userInTx(ctx, tx, userID); err != nil {
+			return err
+		}
+		if user.GitHubID != "" && user.GitHubID != profile.ID {
+			return ErrOtherGitHubAccount
+		}
+		user.GitHubID = profile.ID
+		user.GitHubLogin = strings.TrimSpace(profile.Login)
+		if avatar := sanitizeAvatarURL(profile.AvatarURL); avatar != "" && user.AvatarURL == "" {
+			user.AvatarURL = avatar
+		}
+		if user.Name == "" {
+			user.Name = truncateField(profile.Name, 256)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET github_id = ?, github_login = ?, avatar_url = ?, name = ?, updated_at = ? WHERE id = ?`,
+			user.GitHubID, user.GitHubLogin, user.AvatarURL, user.Name, nowStamp, user.ID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM linked_accounts WHERE user_id = ? AND provider = ?`, userID, ProviderGitHub); err != nil {
+			return err
+		}
+		email := strings.ToLower(strings.TrimSpace(profile.PrimaryEmail))
+		return insertLinkedAccount(ctx, tx, LinkedAccount{
+			UserID: userID, Provider: ProviderGitHub, Subject: profile.ID,
+			Name: truncateField(user.GitHubLogin, 256), Email: truncateField(email, 320), Secret: sealed,
+		}, nowStamp)
+	})
+	return user, err
+}
+
+// UnlinkGitHub takes a member's GitHub account, and any token for it, off
+// theirs, when they can sign in with Microsoft or a password.
 func (s *Store) UnlinkGitHub(ctx context.Context, userID string) error {
 	return s.inTx(ctx, func(tx querier) error {
 		user, err := userInTx(ctx, tx, userID)
@@ -197,8 +252,12 @@ func (s *Store) UnlinkGitHub(ctx context.Context, userID string) error {
 		if user.GitHubID == "" {
 			return ErrNotFound
 		}
-		if !hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) {
+		if !hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) && !hasPassword(ctx, tx, userID) {
 			return ErrLastSignIn
+		}
+		// The token was for the account going away.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM linked_accounts WHERE user_id = ? AND provider = ?`, userID, ProviderGitHub); err != nil {
+			return err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE users SET github_id = NULL, github_login = '', updated_at = ? WHERE id = ?`, stamp(s.now().UTC()), userID)
 		return err
@@ -237,7 +296,8 @@ func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 }
 
 // UnlinkAccount takes a member's account of provider off theirs. A Microsoft
-// account they sign in with stays unless they can sign in with GitHub.
+// account they sign in with stays unless they can sign in with GitHub or a
+// password.
 func (s *Store) UnlinkAccount(ctx context.Context, userID, provider string) error {
 	return s.inTx(ctx, func(tx querier) error {
 		if provider == ProviderMicrosoft {
@@ -245,7 +305,7 @@ func (s *Store) UnlinkAccount(ctx context.Context, userID, provider string) erro
 			if err != nil {
 				return err
 			}
-			if user.GitHubID == "" && hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) {
+			if user.GitHubID == "" && !hasPassword(ctx, tx, userID) && hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) {
 				return ErrLastSignIn
 			}
 		}

@@ -104,6 +104,72 @@ test("a member who signs in with Microsoft links an Azure DevOps token on My Acc
   assert.equal(document.querySelectorAll(".linked-item .pill-success").length, 2);
 });
 
+test("a member who signs in with a password links a GitHub token for another email, and changes the password", { timeout: 30000 }, async context => {
+  let accounts = {
+    password: { available: true, linked: true, sign_in: true, email: "ada@contoso.com", linked_at: "2026-12-14T10:00:00Z" },
+    github: { available: true, linked: false, sign_in: false, token_available: true },
+    azure_devops: { available: true, linked: false, organization: "shanilmelder" },
+  };
+  const calls = [];
+  const env = await setupDOM(context, {
+    url: "http://localhost/#/settings/account",
+    fetchImpl: async (url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      calls.push([`${options.method || "GET"} ${url}`, body]);
+      if (url === "/api/v1/me/sessions") return reply(200, { sessions: [] });
+      if (url === "/api/v1/me/linked-accounts") return reply(200, accounts);
+      if (url === "/api/v1/me/linked-accounts/github" && options.method === "POST") {
+        if (body.email === "ada@contoso.com") return reply(400, { error: "that token is for @ada-codes, whose verified email addresses on GitHub do not include ada@contoso.com" });
+        accounts = { ...accounts, github: { ...accounts.github, linked: true, login: "ada-codes", token: true, token_email: body.email } };
+        return reply(200, accounts.github);
+      }
+      if (url === "/api/v1/me/password" && options.method === "PUT") return reply(200, accounts.password);
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+  const { AccountPage } = await env.server.ssrLoadModule("/src/team-pages.jsx");
+  await env.render(React.createElement(AccountPage, {
+    me: { role: "member", user: { id: "usr_1", github_login: "", name: "Ada Lovelace", email: "ada@contoso.com" } },
+    onSignedOut: () => {},
+  }));
+
+  await eventually(() => assert.equal(document.querySelectorAll(".linked-item").length, 3));
+  const [password, github] = document.querySelectorAll(".linked-item");
+  assert.match(password.textContent, /ada@contoso\.com/);
+  // The password is her only way in, so it stays; GitHub sign-in is off, so
+  // only a token can link it.
+  assert.equal(button("Remove").disabled, true);
+  assert.equal(document.querySelector('a[href="/auth/github/start?link=1"]'), null);
+
+  await act(async () => [...github.querySelectorAll("button")].find(element => element.textContent === "Add token").click());
+  assert.match(document.querySelector("#github-token-hint a").href, /github\.com\/settings\/personal-access-tokens/);
+  await act(async () => type("#github-token", "ghp_token"));
+  await act(async () => type("#github-email", "ada@contoso.com"));
+  await act(async () => document.querySelector(".linked-token-form").requestSubmit());
+  await eventually(() => assert.match(document.querySelector(".page-error")?.textContent || "", /do not include ada@contoso\.com/));
+  await act(async () => type("#github-email", "ada@home.example"));
+  await act(async () => document.querySelector(".linked-token-form").requestSubmit());
+  await eventually(() => assert.match(document.querySelector(".linked-notice")?.textContent || "", /GitHub token is linked/));
+  assert.match(document.querySelectorAll(".linked-item")[1].textContent, /@ada-codes.*Token for ada@home\.example/);
+  assert.ok(button("Remove token"));
+
+  // Changing the password asks for the current one and a confirmed new one.
+  await act(async () => button("Change").click());
+  assert.equal(document.querySelector("#password-email").value, "ada@contoso.com");
+  await act(async () => type("#current-password", "the old password"));
+  await act(async () => type("#new-password", "short"));
+  assert.match(document.querySelector("#new-password-hint").textContent, /at least 12 characters/i);
+  await act(async () => type("#new-password", "a brand new password"));
+  await act(async () => type("#confirm-password", "a brand new passwor"));
+  assert.match(document.querySelector("#new-password-hint").textContent, /do not match/);
+  assert.equal(button("Save").disabled, true);
+  await act(async () => type("#confirm-password", "a brand new password"));
+  await act(async () => document.querySelector(".linked-token-form").requestSubmit());
+  await eventually(() => assert.match(document.querySelector(".linked-notice")?.textContent || "", /password is saved/));
+  const put = calls.find(([what]) => what === "PUT /api/v1/me/password");
+  assert.deepEqual(put[1], { email: "ada@contoso.com", current_password: "the old password", password: "a brand new password" });
+});
+
 test("an email invite asks for a mail server, then emails a fresh link", { timeout: 30000 }, async context => {
   const calls = [];
   let emailReady = false;

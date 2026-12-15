@@ -203,7 +203,7 @@ CREATE TABLE IF NOT EXISTS oauth_transactions (
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS linked_accounts (
   user_id TEXT NOT NULL REFERENCES users(id),
-  provider TEXT NOT NULL CHECK (provider IN ('microsoft', 'azure_devops')),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'azure_devops')),
   subject TEXT NOT NULL CHECK (subject != ''),
   name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
@@ -213,6 +213,18 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
   PRIMARY KEY (user_id, provider),
   UNIQUE (provider, subject));
 CREATE INDEX IF NOT EXISTS idx_linked_accounts_email ON linked_accounts(provider, email);
+CREATE TABLE IF NOT EXISTS passwords (
+  user_id TEXT PRIMARY KEY REFERENCES users(id),
+  email TEXT NOT NULL UNIQUE CHECK (email != ''),
+  hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS password_resets (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_password_resets_user ON password_resets(user_id);
 CREATE TABLE IF NOT EXISTS app_settings (
   name TEXT PRIMARY KEY,
   value TEXT NOT NULL,
@@ -660,6 +672,57 @@ func renewOAuthTransactions(db *sql.DB) error {
 	return err
 }
 
+// linkedAccountsBefore is where widenLinkedAccounts puts the accounts of a
+// database made before GitHub tokens could be linked, for the schema to make
+// the table again and copyLinkedAccounts to fill it.
+const linkedAccountsBefore = "linked_accounts_before_github"
+
+// widenLinkedAccounts moves aside a linked accounts table whose providers do
+// not take github: SQLite cannot change a CHECK in place.
+func widenLinkedAccounts(db *sql.DB) error {
+	var definition string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'linked_accounts'`).Scan(&definition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil || strings.Contains(definition, "'github'") {
+		return err
+	}
+	for _, statement := range []string{
+		`DROP INDEX IF EXISTS idx_linked_accounts_email`,
+		`ALTER TABLE linked_accounts RENAME TO ` + linkedAccountsBefore,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyLinkedAccounts fills the linked accounts table the schema made again
+// with the accounts widenLinkedAccounts moved aside.
+func copyLinkedAccounts(db *sql.DB) error {
+	var found int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, linkedAccountsBefore).Scan(&found); err != nil || found == 0 {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, statement := range []string{
+		`INSERT INTO linked_accounts(user_id, provider, subject, name, email, secret, created_at, updated_at)
+		 SELECT user_id, provider, subject, name, email, secret, created_at, updated_at FROM ` + linkedAccountsBefore,
+		`DROP TABLE ` + linkedAccountsBefore,
+	} {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func openSQLite(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
@@ -680,9 +743,17 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("renew the sign-in handshakes table: %w", err)
 	}
+	if err = widenLinkedAccounts(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("make room for linked GitHub tokens: %w", err)
+	}
 	if _, err = db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err
+	}
+	if err = copyLinkedAccounts(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("make room for linked GitHub tokens: %w", err)
 	}
 	if err = addColumns(db, "run_stages", "agents TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()

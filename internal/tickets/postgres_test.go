@@ -984,10 +984,7 @@ func TestPostgresMigrationV21KeepsCheckpointPaths(t *testing.T) {
 }
 
 func TestPostgresMigrationV22ConnectsMCPAccounts(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 22 {
-		t.Fatalf("latest postgres migration = v%d, want v22", last.version)
-	}
+	last := migrationTo(t, 22)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`CHECK (provider IN ('github', 'microsoft', 'mcp'))`,
@@ -999,6 +996,25 @@ func TestPostgresMigrationV22ConnectsMCPAccounts(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v22 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV23SignsInWithPasswords(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 23 {
+		t.Fatalf("latest postgres migration = v%d, want v23", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS passwords (`,
+		`email TEXT NOT NULL UNIQUE`,
+		`CREATE TABLE IF NOT EXISTS password_resets (`,
+		`DROP CONSTRAINT IF EXISTS linked_accounts_provider_check`,
+		`CHECK (provider IN ('github', 'microsoft', 'azure_devops'))`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v23 migration missing %q:\n%s", want, joined)
 		}
 	}
 }
