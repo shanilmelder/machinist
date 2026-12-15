@@ -160,3 +160,83 @@ func TestRerunWhileWaitingReturnsConflict(t *testing.T) {
 		t.Fatalf("rerun from_step while waiting: status=%d body=%s, want 409", resp.StatusCode, body)
 	}
 }
+
+// A job that failed in a loop can be retried from one of the loop's steps, the
+// time round it failed in, as well as from the loop itself, which starts it
+// again from the first time round.
+func TestRetryFromAStepOfTheLoopThatFailed(t *testing.T) {
+	preset := factory.Preset{Name: "batches", Steps: []runner.Step{
+		{Name: "checkout", Run: "true"},
+		{Name: "batches", Loop: &runner.Loop{Max: 3, Until: "true", Steps: []runner.Step{
+			{Name: "next-batch", Run: "true"},
+			{Name: "plan", Run: "true"},
+			{Name: "plan-summary", Run: "true"},
+		}}},
+		{Name: "checks", Parallel: []runner.Step{{Name: "lint", Run: "true"}, {Name: "test", Run: "true"}}},
+		{Name: "after", Run: "true"},
+	}}
+	for _, tc := range []struct {
+		step, failed, want string
+	}{
+		{"plan", "batches", ""},
+		{"next-batch", "batches", ""},
+		{"plan-summary", "batches", ""},
+		{"batches", "batches", ""},
+		{"plan", "", ""},
+		{"plan", "after", "did not stop in loop"},
+		{"lint", "after", "branch of group"},
+		{"after", "batches", "after failed step"},
+		{"checkout", "batches", "cannot resume from step"},
+	} {
+		err := checkResumeStep(preset, preset.Name, tc.step, tc.failed)
+		if (tc.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("checkResumeStep(%s, failed at %q) = %v, want %q", tc.step, tc.failed, err, tc.want)
+		}
+	}
+
+	f := newFixture(t)
+	loaded := &factory.Factory{Presets: map[string]factory.Preset{"default": preset}, Files: map[string]string{}}
+	f.server.factory = loaded
+	f.server.engine.Factory = loaded
+	ticket := f.assign(t, "loop-retry")
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assign := func() *runner.RunRequest {
+		t.Helper()
+		request, err := f.server.engine.Assign(t.Context(), "runner-1", tickets.RunnerOwner{}, []string{protocol.StepsHarness}, nil, false, protocol.Features, nil)
+		if err != nil || request == nil {
+			t.Fatalf("assign = %+v, %v", request, err)
+		}
+		return request
+	}
+	first := assign()
+	completion := protocol.Completion{
+		State:      tickets.RunFailed,
+		Error:      "step batches: plan-summary (time 2): exit 2",
+		FailedStep: "batches",
+		Checkpoint: &protocol.Checkpoint{
+			FailedStep:   "batches",
+			HeadSHA:      "1111111",
+			ControlFiles: map[string]string{protocol.StepsFile: `{"steps":{"batches":{"outputs":{"iteration":"2"}}}}`},
+		},
+		Stages: []protocol.StageResult{
+			{Name: "checkout", Kind: "step", State: "succeeded"},
+			{Name: "batches", Kind: protocol.StageKindLoop, State: "failed"},
+			{Name: "plan-summary", Kind: "step", State: "failed", Group: "batches", Iteration: 2},
+		},
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/runs/"+first.RunID+"/complete", f.token, completion); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete status = %d: %s", resp.StatusCode, body)
+	}
+	if resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+ticket.ID+"/rerun", f.token, map[string]string{"from_step": "next-batch"}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("rerun from next-batch: status = %d: %s", resp.StatusCode, body)
+	}
+	if err := f.server.engine.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	resumed := assign()
+	if resumed.ResumeFromStep != "next-batch" || resumed.Checkpoint == nil || resumed.Checkpoint.ControlFiles[protocol.StepsFile] == "" {
+		t.Fatalf("resumed run = %+v", resumed)
+	}
+}

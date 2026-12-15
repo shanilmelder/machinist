@@ -53,6 +53,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   filed in batches may have 300 tasks, not 100. New
   `machinist plan-batch`, and `--batch` on `plan-summary` and `file-issues`. See
   [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
+- A job that fails in a loop can be retried the time round it failed in: **Retry round N**
+  from that round's first step, or **Retry from `<step>`, round N** from the step that failed,
+  not from the first time round. See [Loops](docs/factory.md#loops)
 - A loop's steps can include a gate: the job waits for a person each time round, and approval
   resumes the loop at the step after the gate. It needs a runner of this version. See
   [Loops](docs/factory.md#loops)

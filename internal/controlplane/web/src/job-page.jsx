@@ -494,13 +494,37 @@ export function resumableStep(state, latestRun, presetSteps = []) {
   return step;
 }
 
+// retryOptions lists where a failed job can be retried from its saved
+// checkpoint, each as { step, label }. A job that failed in a loop goes on
+// the time round it failed in: from that round's first step, or from the
+// step that failed. Otherwise it is the failed step, if any.
+export function retryOptions(state, latestRun, presetSteps = []) {
+  const step = resumableStep(state, latestRun, presetSteps);
+  if (!step) return [];
+  const loopSteps = presetSteps
+    .filter(entry => typeof entry === "object" && entry.group === step)
+    .map(entry => entry.name);
+  const failed = (latestRun.stages || [])
+    .filter(stage => stage.group === step && (stage.state === "failed" || stage.state === "timed_out") && stage.iteration > 0)
+    .at(-1);
+  if (loopSteps.length === 0 || !failed || !loopSteps.includes(failed.name)) {
+    return [{ step, label: `Retry from ${step}` }];
+  }
+  const round = failed.iteration;
+  const options = [{ step: loopSteps[0], label: `Retry round ${round}` }];
+  if (failed.name !== loopSteps[0]) {
+    options.push({ step: failed.name, label: `Retry from ${failed.name}, round ${round}` });
+  }
+  return options;
+}
+
 // RunAgain starts the pipeline again from its first step, or resumes from a
 // failed step when a saved checkpoint is available.
-function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
+function RunAgain({ ticketID, retries = [], onDone, onSignedOut }) {
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   async function rerun(step = "") {
-    setBusy(step ? "resume" : "full");
+    setBusy(step || "full");
     setError("");
     try {
       const options = step ? { method: "POST", body: { from_step: step } } : { method: "POST" };
@@ -518,10 +542,10 @@ function RunAgain({ ticketID, fromStep = "", onDone, onSignedOut }) {
   }
   return <div className="run-again">
     <div className="run-again-buttons">
-      {fromStep && <Button variant="default" size="sm" onClick={() => rerun(fromStep)} disabled={Boolean(busy)} aria-busy={busy === "resume" || undefined}>
-        {busy === "resume" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
-        {busy === "resume" ? "Starting" : `Retry from ${fromStep}`}
-      </Button>}
+      {retries.map((retry, index) => <Button key={retry.step} variant={index === 0 ? "default" : "outline"} size="sm" onClick={() => rerun(retry.step)} disabled={Boolean(busy)} aria-busy={busy === retry.step || undefined}>
+        {busy === retry.step ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Play className="size-3.5" aria-hidden="true" />}
+        {busy === retry.step ? "Starting" : retry.label}
+      </Button>)}
       <Button variant="outline" size="sm" onClick={() => rerun("")} disabled={Boolean(busy)} aria-busy={busy === "full" || undefined}>
         {busy === "full" ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
         {busy === "full" ? "Starting" : "Run again"}
@@ -823,7 +847,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
     }))
     .reverse();
-  const retryStep = resumableStep(state, runs[runs.length - 1], presetSteps);
+  const retries = retryOptions(state, runs[runs.length - 1], presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
@@ -847,7 +871,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
-        {canRun && finished && <RunAgain ticketID={ticket.id} fromStep={retryStep} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && finished && <RunAgain ticketID={ticket.id} retries={retries} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} back={project.id && !project.gone ? projectHref(project.id) : projectsHref} onSignedOut={onSignedOut} />}
       </div>
