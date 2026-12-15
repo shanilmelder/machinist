@@ -1,5 +1,5 @@
 # Plan, then file issues: a planner agent breaks a goal too large for one pull
-# request into small tasks, a person approves the plan, and `machinist
+# request, up to a whole application's backlog, into small tasks (at most 100), a person approves the plan, and `machinist
 # file-issues` files each task with what blocks it: as a GitHub issue in the
 # job's repository, or, on Azure DevOps, as an Azure Boards work item in the
 # repository's project. The job changes no code itself.
@@ -21,8 +21,10 @@
 # template of that name in .github/ISSUE_TEMPLATE wins; else Machinist's shared
 # prompt prompts/<name>.md, edited in Settings -> Pipelines and agents.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue or Azure Boards work item for Machinist to work in order.
-timeout: 1h
+timeout: 2h
 rules: [rules]
+# The whole plan, past the gate: a large plan's gate shows only its index.
+keep: [plan.md]
 
 inputs:
   template:
@@ -44,17 +46,23 @@ steps:
       fi
 
   - name: plan
-    timeout: 30m
+    timeout: 60m
     agent: planner
+
+  # Checks the plan will file, and writes what the gate shows: the plan, or,
+  # when it is larger than a gate shows, each task by title.
+  - name: plan-summary
+    timeout: 1m
+    run: machinist plan-summary
 
   - name: approve-plan
     gate:
       message: File these tasks?
-      details: plan.md
+      details: plan-summary.md
       timeout: 72h
 
   - name: file-issues
-    timeout: 10m
+    timeout: 30m
     run: |
       set --
       if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then

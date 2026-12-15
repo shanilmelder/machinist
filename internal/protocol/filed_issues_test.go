@@ -38,3 +38,42 @@ func TestFiledIssuesMustNameOnlyIssuesTheyList(t *testing.T) {
 		}
 	}
 }
+
+// A whole backlog's list is longer than one output's value, so it spreads
+// over several outputs, each ending at an entry, and joins back whole.
+func TestALongListSpreadsOverOutputs(t *testing.T) {
+	var issues []FiledIssue
+	for number := 10001; number < 10001+MaxFiledIssues; number++ {
+		issue := FiledIssue{Number: number}
+		if number > 10001 {
+			issue.BlockedBy = []int{10001, number - 1}
+		}
+		issues = append(issues, issue)
+	}
+	outputs := FiledIssuesOutputs(issues)
+	if len(outputs) < 2 || len(outputs) > maxFiledIssuesParts {
+		t.Fatalf("%d outputs", len(outputs))
+	}
+	for name, value := range outputs {
+		if len(value) > filedIssuesPartBytes {
+			t.Errorf("%s is %d bytes", name, len(value))
+		}
+	}
+	value, ok := JoinFiledIssues(outputs)
+	if !ok || value != FormatFiledIssues(issues) {
+		t.Fatalf("joined = %q, %v", value, ok)
+	}
+	if _, err := ParseFiledIssues(value); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAShortListIsOneOutput(t *testing.T) {
+	outputs := FiledIssuesOutputs([]FiledIssue{{Number: 1}, {Number: 2, BlockedBy: []int{1}}})
+	if len(outputs) != 1 || outputs[FiledIssuesOutput] != "1 2<1" {
+		t.Fatalf("outputs = %v", outputs)
+	}
+	if _, ok := JoinFiledIssues(map[string]string{"other": "1"}); ok {
+		t.Fatal("joined a list from a step that set none")
+	}
+}

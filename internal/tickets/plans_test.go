@@ -38,6 +38,24 @@ func filed(value string) []protocol.StageResult {
 	}
 }
 
+// A whole backlog's list spreads over filed_issues, filed_issues_2 and on;
+// every part counts.
+func TestAPlanSpreadOverOutputsFilesEveryIssue(t *testing.T) {
+	store := openStore(t)
+	plan := createTicket(t, store, "api:plan")
+	stages := filed("4 5<4")
+	stages[1].Outputs[protocol.FiledIssuesOutput+"_2"] = "6<4,5 7"
+	finishPlan(t, store, plan, true, stages)
+
+	issues, err := store.OpenPlannedIssues(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(issues) != 4 || issues[2].Number != 6 || !slices.Equal(issues[2].BlockedBy, []int{4, 5}) {
+		t.Fatalf("issues = %+v", issues)
+	}
+}
+
 func TestAnApprovedPlansIssuesWaitToStart(t *testing.T) {
 	store := openStore(t)
 	plan := createTicket(t, store, "api:plan")

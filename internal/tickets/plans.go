@@ -41,7 +41,7 @@ func recordFiledIssues(ctx context.Context, tx querier, ticket Ticket, stages []
 		return nil
 	}
 	for _, stage := range stages {
-		value, ok := stage.Outputs[protocol.FiledIssuesOutput]
+		value, ok := protocol.JoinFiledIssues(stage.Outputs)
 		if !ok || stage.State != RunSucceeded || len(stage.Agents) > 0 {
 			continue
 		}

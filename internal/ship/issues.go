@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,8 +21,9 @@ import (
 // control directory.
 const PlanFile = "plan.md"
 
-// maxPlanTasks bounds how many issues one plan files.
-const maxPlanTasks = 20
+// maxPlanTasks bounds how many issues one plan files: as many as Machinist
+// takes from one plan.
+const maxPlanTasks = protocol.MaxFiledIssues
 
 // Task is one task of a plan: a small pull request's worth of work.
 type Task struct {
@@ -285,7 +287,12 @@ func writeFiledIssues(output string, filed []filedIssue) error {
 	if err != nil {
 		return fmt.Errorf("hand the issues to Machinist: %w", err)
 	}
-	_, err = fmt.Fprintf(file, "%s=%s\n", protocol.FiledIssuesOutput, protocol.FormatFiledIssues(issues))
+	outputs := protocol.FiledIssuesOutputs(issues)
+	for _, name := range slices.Sorted(maps.Keys(outputs)) {
+		if _, err = fmt.Fprintf(file, "%s=%s\n", name, outputs[name]); err != nil {
+			break
+		}
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
