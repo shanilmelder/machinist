@@ -41,6 +41,9 @@ func newSandboxCommand(options *commandOptions) *cobra.Command {
 	root.AddCommand(&cobra.Command{Use: "docker", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return dockerrunner.Sandbox(cmd.Context(), dockerrunner.ExchangeDirectory, dockerrunner.WorkDirectory, dockerrunner.HomeDirectory)
 	}})
+	root.AddCommand(&cobra.Command{Use: "tokens", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		return dockerrunner.ReceiveTokens(dockerrunner.TokenDirectory, os.Getenv)
+	}})
 	root.AddCommand(&cobra.Command{Use: "step <name>", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM, os.Interrupt)
 		defer stop()

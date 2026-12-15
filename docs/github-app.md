@@ -197,8 +197,8 @@ permissions, and Machinist's request fails with the `422` above.
 
 ## Limits
 
-- A token lasts one hour. A local runner asks the control plane for a new one before each
-  step, for the same repository, so a late step such as `merge` starts with a full hour.
+- A token lasts one hour. A local or Docker runner asks the control plane for a new one
+  before each step, for the same repository, so a late step such as `merge` starts with a full hour.
   So no step may run longer than an hour, but a whole run may. A step runs for its own
   `timeout` or, without one, for the rest of the run: the pipeline's `timeout`, else
   `run_timeout`. Startup stops and names the step and the setting when a step could outlast

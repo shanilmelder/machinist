@@ -1127,8 +1127,8 @@ never hold its tokens.
 
 Some limits apply:
 
-- A Docker run gets its tokens once, when it starts. A step that starts after its token
-  expires cannot reach the server. Most access tokens last an hour or more.
+- Like a local run, a Docker run gets fresh tokens before each step. A step that runs past
+  its token's expiry loses the server partway. Most access tokens last an hour or more.
 - A Kubernetes runner does not take jobs whose agents use OAuth servers.
 - A server that only accepts clients it approved does not work this way, unless you
   register Machinist there yourself and set `client_id`. Machinist registers itself as a public
