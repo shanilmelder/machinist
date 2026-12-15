@@ -401,6 +401,64 @@ func TestAMemberLinksATokenForEachAzureDevOpsOrganization(t *testing.T) {
 	}
 }
 
+func TestMachinistsTokenForAnotherOrganizationCoversWorkNoOneLinkedATokenFor(t *testing.T) {
+	of, _, admin := newLinkingFixture(t)
+	fake := fakeAzureDevOps(t, map[string]string{"shared-pat": "Machinist Bot", "fabrikam/fabrikam-shared": "Machinist Fabrikam", "fabrikam/owain-fabrikam": "Owain Fabrikam"})
+	settings := config.AzureDevOps{
+		Organization: "contoso", PAT: "shared-pat", PATEnv: "AZURE_DEVOPS_PAT",
+		Organizations: map[string]*config.AzureOrganization{"Fabrikam": {PATEnv: "FABRIKAM_PAT", PAT: "fabrikam-shared"}},
+	}
+	azure := newAzureDevOps(settings, of.store.UserLogin)
+	azure.forge.Client.BaseURL = fake.URL
+	of.server.azure = azure
+	box, err := secretbox.New(testSecretKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	of.server.secrets = box
+	azure.linked = linkedAzureTokens(of.store, box)
+	me, err := of.store.FindUserByIDOrLogin(t.Context(), "owainlewis")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Work no one linked a token for signs in with Machinist's own for its
+	// organization; an organization Machinist has none for still fails.
+	tokens := runTokens(nil, azure)
+	if token, err := tokens(t.Context(), "usr_someone_else", "dev.azure.com/fabrikam/Q/s"); err != nil || token != "fabrikam-shared" {
+		t.Fatalf("someone else's fabrikam job = %q, %v", token, err)
+	}
+	if token, err := tokens(t.Context(), "", "dev.azure.com/Fabrikam/Q/s"); err != nil || token != "fabrikam-shared" {
+		t.Fatalf("no one's fabrikam job = %q, %v", token, err)
+	}
+	if _, err := tokens(t.Context(), me.ID, "dev.azure.com/northwind/P/r"); !errors.Is(err, errNoAzureSignIn) || !strings.Contains(err.Error(), "azure_devops.organizations") {
+		t.Fatalf("northwind job: err = %v", err)
+	}
+	// A member's own token for the organization comes first.
+	if status, reply := of.call(t, http.MethodPost, "/api/v1/me/linked-accounts/azure-devops", map[string]string{"token": "owain-fabrikam", "organization": "fabrikam"}, admin); status != http.StatusOK || reply["organization"] != "Fabrikam" {
+		t.Fatalf("link for fabrikam = %d %v", status, reply)
+	}
+	if token, err := tokens(t.Context(), me.ID, "dev.azure.com/fabrikam/Q/s"); err != nil || token != "owain-fabrikam" {
+		t.Fatalf("owner's fabrikam job = %q, %v", token, err)
+	}
+	_, linked := of.call(t, http.MethodGet, "/api/v1/me/linked-accounts", nil, admin)
+	if view := linked["azure_devops"].(map[string]any); fmt.Sprint(view["known_organizations"]) != "[contoso Fabrikam]" {
+		t.Fatalf("known organizations = %v", view["known_organizations"])
+	}
+
+	// The setup page signs in to each organization, and names the variable
+	// to replace when Azure DevOps refuses one.
+	if check := azure.signInCheck(t.Context(), true); !check.OK || !strings.Contains(check.Detail, "Signs in to Fabrikam as Machinist Fabrikam.") {
+		t.Fatalf("check = %+v", check)
+	}
+	settings.Organizations["Fabrikam"].PAT = "expired"
+	refused := newAzureDevOps(settings, of.store.UserLogin)
+	refused.forge.Client.BaseURL = fake.URL
+	if check := refused.signInCheck(t.Context(), true); check.OK || !strings.Contains(check.Fix, "Fabrikam") || !strings.Contains(check.Fix, "FABRIKAM_PAT") {
+		t.Fatalf("check with a refused token = %+v", check)
+	}
+}
+
 // fakeMailer keeps what it is asked to send.
 type fakeMailer struct {
 	mu   sync.Mutex

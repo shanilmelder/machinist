@@ -32,6 +32,11 @@ type azureDevOps struct {
 	// shared is Machinist's own sign-in, or nil when only people's own
 	// tokens are set.
 	shared azdo.Credentials
+	// others are Machinist's own tokens for other organizations, from
+	// azure_devops.organizations, by lower-case name; names spell each as
+	// config.yaml does.
+	others map[string]azdo.Credentials
+	names  map[string]string
 	// people are the tokens in azure_devops.user_pats, by lower-case login.
 	people map[string]azdo.Credentials
 	// logins spell each login as config.yaml does, by lower-case login.
@@ -65,12 +70,12 @@ type azureAccess struct {
 var errNoAzureSignIn = errors.New("azure_devops: there is no shared sign-in, and this job's owner has linked no Azure DevOps token on My Account")
 
 // noOrganizationToken means work in an organization other than
-// azure_devops.organization has no one's token to sign in with: Machinist's
-// own sign-in is for that organization alone.
+// azure_devops.organization has no token to sign in with: its owner linked
+// none for it, and azure_devops.organizations gives Machinist none there.
 type noOrganizationToken struct{ organization, home string }
 
 func (e noOrganizationToken) Error() string {
-	return fmt.Sprintf("azure_devops: no token signs in to %s: Machinist's own sign-in is for %s only, so work in %s signs in with its owner's token, which they link for %s on My Account", e.organization, e.home, e.organization, e.organization)
+	return fmt.Sprintf("azure_devops: no token signs in to %s: this job's owner has linked none for it on My Account, and Machinist has none of its own there (its sign-in is for %s; give it one for %s in azure_devops.organizations)", e.organization, e.home, e.organization)
 }
 
 func (e noOrganizationToken) Is(target error) bool { return target == errNoAzureSignIn }
@@ -88,11 +93,19 @@ func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context,
 	azure := &azureDevOps{
 		settings: settings,
 		shared:   settings.Credentials(),
+		others:   map[string]azdo.Credentials{},
+		names:    map[string]string{},
 		people:   map[string]azdo.Credentials{},
 		logins:   map[string]string{},
 		login:    login,
 		access:   map[string]azureAccess{},
 		now:      time.Now,
+	}
+	for name := range settings.Organizations {
+		if credentials := settings.OrganizationCredentials(name); credentials != nil {
+			azure.others[strings.ToLower(name)] = credentials
+			azure.names[strings.ToLower(name)] = name
+		}
 	}
 	for login, token := range settings.UserTokens {
 		azure.people[strings.ToLower(login)] = azdo.PAT(token)
@@ -107,8 +120,9 @@ func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context,
 // azure_devops.organization) that a job owned by owner (empty for no one)
 // does, and whose token they are: a login, "linked" for the token the owner
 // linked on My Account, or "" for Machinist's own. A person who brought a
-// token uses it alone: the one they linked, else theirs in user_pats. Other
-// organizations take only the tokens people link for them.
+// token uses it alone: the one they linked, else theirs in user_pats. In
+// another organization, work no one linked a token for signs in with
+// Machinist's token there from azure_devops.organizations, if it has one.
 func (a *azureDevOps) forOwner(ctx context.Context, owner, organization string) (azdo.Credentials, string, error) {
 	if organization == "" {
 		organization = a.settings.Organization
@@ -123,6 +137,9 @@ func (a *azureDevOps) forOwner(ctx context.Context, owner, organization string) 
 		}
 	}
 	if !a.home(organization) {
+		if credentials, ok := a.others[strings.ToLower(organization)]; ok {
+			return credentials, "", nil
+		}
 		return nil, "", noOrganizationToken{organization: organization, home: a.settings.Organization}
 	}
 	if owner != "" && len(a.people) > 0 && a.login != nil {
@@ -216,7 +233,8 @@ func runIdentities(github engine.IdentityFinder, azure *azureDevOps) engine.Iden
 }
 
 // signInCheck is the setup page's Azure DevOps check: Machinist's own
-// sign-in, and each person's token.
+// sign-in, each person's token, and Machinist's token for each other
+// organization.
 func (a *azureDevOps) signInCheck(ctx context.Context, refresh bool) SetupCheck {
 	check := SetupCheck{Name: "Azure DevOps", Required: true, Link: docs + "azure-devops.md"}
 	var parts, broken []string
@@ -225,7 +243,7 @@ func (a *azureDevOps) signInCheck(ctx context.Context, refresh bool) SetupCheck 
 		if a.settings.ServicePrincipal != nil {
 			how = "a service principal"
 		}
-		name, err := a.signedIn(ctx, "", a.shared, refresh)
+		name, err := a.signedIn(ctx, "", a.settings.Organization, a.shared, refresh)
 		if err != nil {
 			check.Detail = "Machinist cannot sign in to Azure DevOps: " + err.Error()
 			check.Fix = "Check azure_devops in config.yaml and the secret it names in the environment."
@@ -239,14 +257,31 @@ func (a *azureDevOps) signInCheck(ctx context.Context, refresh bool) SetupCheck 
 		parts = append(parts, fmt.Sprintf("Signs in to %s only with people's own tokens: jobs by anyone else fail.", a.settings.Organization))
 	}
 	for _, key := range slices.Sorted(maps.Keys(a.people)) {
-		if _, err := a.signedIn(ctx, key, a.people[key], refresh); err != nil {
+		if _, err := a.signedIn(ctx, key, a.settings.Organization, a.people[key], refresh); err != nil {
 			broken = append(broken, a.logins[key])
 		}
 	}
 	if len(a.people) > 0 {
 		parts = append(parts, fmt.Sprintf("%d of %d people's tokens work.", len(a.people)-len(broken), len(a.people)))
 	}
+	var refused []string
+	for _, key := range slices.Sorted(maps.Keys(a.others)) {
+		name, err := a.signedIn(ctx, "org:"+key, a.names[key], a.others[key], refresh)
+		if err != nil {
+			refused = append(refused, a.names[key])
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("Signs in to %s as %s.", a.names[key], name))
+	}
 	check.Detail = strings.Join(parts, " ")
+	if len(refused) > 0 {
+		variables := make([]string, 0, len(refused))
+		for _, name := range refused {
+			variables = append(variables, a.settings.Organizations[name].PATEnv)
+		}
+		check.Fix = "Azure DevOps refused Machinist's token for " + strings.Join(refused, ", ") + " in azure_devops.organizations: it may have expired. Replace it in " + strings.Join(variables, ", ") + "."
+		return check
+	}
 	if len(broken) > 0 {
 		check.Fix = "Azure DevOps refused the tokens of " + strings.Join(broken, ", ") + " in azure_devops.user_pats: they may have expired. Each person makes a new one, and it goes in the variable their entry names."
 		return check
@@ -263,8 +298,9 @@ func (a *azureDevOps) forget() {
 	a.mu.Unlock()
 }
 
-// signedIn reads who credentials sign in as, keeping the answer a few minutes.
-func (a *azureDevOps) signedIn(ctx context.Context, key string, credentials azdo.Credentials, refresh bool) (string, error) {
+// signedIn reads who credentials sign in to organization as, keeping the
+// answer a few minutes.
+func (a *azureDevOps) signedIn(ctx context.Context, key, organization string, credentials azdo.Credentials, refresh bool) (string, error) {
 	cacheKey := "signin:" + key
 	a.mu.Lock()
 	cached, ok := a.access[cacheKey]
@@ -277,7 +313,7 @@ func (a *azureDevOps) signedIn(ctx context.Context, key string, credentials azdo
 	}
 	client := azdo.New(credentials)
 	client.BaseURL = a.forge.Client.BaseURL
-	name, err := client.SignedIn(ctx, a.settings.Organization)
+	name, err := client.SignedIn(ctx, organization)
 	entry := azureAccess{name: name, at: a.now()}
 	if err != nil {
 		entry.problem = err.Error()

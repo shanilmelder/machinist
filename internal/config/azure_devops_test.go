@@ -200,3 +200,39 @@ func TestAzureDevOpsTakesRepositoriesInOtherOrganizations(t *testing.T) {
 		t.Fatal("ValidAzureOrganization")
 	}
 }
+
+func TestAzureDevOpsReadsMachinistsTokenForOtherOrganizations(t *testing.T) {
+	secrets := env(map[string]string{"AZURE_DEVOPS_PAT": "home-pat", "TIQRI_PAT": " tiqri-pat "})
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization:  "contoso",
+		Organizations: map[string]*AzureOrganization{"TIQRI-Corp": {PATEnv: "TIQRI_PAT"}},
+	}, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for organization, want := range map[string]azdo.Credentials{"": azdo.PAT("home-pat"), "Contoso": azdo.PAT("home-pat"), "tiqri-corp": azdo.PAT("tiqri-pat"), "fabrikam": nil} {
+		if got := azure.OrganizationCredentials(organization); got != want {
+			t.Errorf("OrganizationCredentials(%q) = %v, want %v", organization, got, want)
+		}
+	}
+
+	for name, test := range map[string]struct {
+		organizations map[string]*AzureOrganization
+		want          string
+	}{
+		"not a name":       {map[string]*AzureOrganization{"not/one": {PATEnv: "TIQRI_PAT"}}, "not an Azure DevOps organization"},
+		"its own":          {map[string]*AzureOrganization{"CONTOSO": {PATEnv: "TIQRI_PAT"}}, "that is azure_devops.organization"},
+		"twice":            {map[string]*AzureOrganization{"Tiqri": {PATEnv: "TIQRI_PAT"}, "tiqri": {PATEnv: "TIQRI_PAT"}}, "same organization"},
+		"no pat_env":       {map[string]*AzureOrganization{"tiqri": {}}, "pat_env"},
+		"empty entry":      {map[string]*AzureOrganization{"tiqri": nil}, "pat_env"},
+		"variable not set": {map[string]*AzureOrganization{"tiqri": {PATEnv: "MISSING_PAT"}}, "set MISSING_PAT"},
+	} {
+		_, err := applyAzureDevOpsDefaults(AzureDevOps{Organization: "contoso", Organizations: test.organizations}, secrets)
+		if err == nil || !strings.Contains(err.Error(), test.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, test.want)
+		}
+	}
+	if _, err := applyAzureDevOpsDefaults(AzureDevOps{Organizations: map[string]*AzureOrganization{"tiqri": {PATEnv: "TIQRI_PAT"}}}, secrets); err == nil {
+		t.Error("took other organizations without azure_devops.organization")
+	}
+}

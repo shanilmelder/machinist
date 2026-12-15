@@ -71,22 +71,27 @@ func linkedAzureTokens(store *tickets.Store, box *secretbox.Box) func(context.Co
 
 // azureOrganizations are the Azure DevOps organizations a member may link a
 // token for that Machinist knows of: azure_devops.organization first, then
-// those of the connected repositories, by name.
+// those in azure_devops.organizations and of the connected repositories, by
+// name.
 func (s *Server) azureOrganizations(ctx context.Context) []string {
 	if s.azure == nil {
 		return nil
 	}
 	organizations := []string{s.azure.settings.Organization}
 	var others []string
+	add := func(organization string) {
+		if !slices.ContainsFunc(append(organizations, others...), func(seen string) bool { return strings.EqualFold(seen, organization) }) {
+			others = append(others, organization)
+		}
+	}
+	for _, name := range s.azure.names {
+		add(name)
+	}
 	if s.intake != nil {
 		connected, _ := s.intake.Connected(ctx)
 		for _, repository := range connected {
-			repo, err := forge.ParseRepo(repository)
-			if err != nil || repo.Provider != forge.AzureDevOps {
-				continue
-			}
-			if !slices.ContainsFunc(append(organizations, others...), func(seen string) bool { return strings.EqualFold(seen, repo.Owner) }) {
-				others = append(others, repo.Owner)
+			if repo, err := forge.ParseRepo(repository); err == nil && repo.Provider == forge.AzureDevOps {
+				add(repo.Owner)
 			}
 		}
 	}

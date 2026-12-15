@@ -74,6 +74,9 @@ github:
 #   #                             # linked on My Account (needs MACHINIST_SECRET_KEY)
 #   # user_pats:                  # a token for each person, by GitHub login
 #   #   <login>: AZURE_DEVOPS_PAT_<NAME>
+#   # organizations:              # Machinist's token for another organization,
+#   #   <other organization>:     # for work there no one linked a token for
+#   #     pat_env: AZURE_DEVOPS_PAT_<ORGANIZATION>
 #   # service_principal:
 #   #   tenant_id: <tenant ID>
 #   #   client_id: <client ID>

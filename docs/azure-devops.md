@@ -119,13 +119,30 @@ have a token in `user_pats` or linked on My Account.
 
 A repository may be in another organization than `organization`: list it in full, or paste
 its link on **Settings → Repositories**, such as
-`https://dev.azure.com/fabrikam/Platform/_git/api`. Machinist's own sign-in, `user_pats` and
-Azure Boards are for `organization` alone, so work in another organization signs in only with
-its owner's token for that organization, which each person links on **My Account → Azure
-DevOps → Add organization**. A person is a different account in each organization, so they
-link a token for each, made while signed in to that organization. A job there whose owner
-linked no token for it fails, saying so, and the repository is added without a check when the
-person adding it has none.
+`https://dev.azure.com/fabrikam/Platform/_git/api`. `pat_env`, `service_principal`,
+`user_pats` and Azure Boards are for `organization` alone. Work in another organization signs
+in with its owner's token for that organization, which each person links on **My Account →
+Azure DevOps → Add organization**. A person is a different account in each organization, so
+they link a token for each, made while signed in to that organization.
+
+Work no one linked a token for, such as a job whose owner has none or an automation with no
+owner, signs in with Machinist's own token for the organization, when `organizations` gives it
+one:
+
+```yaml
+azure_devops:
+  organization: contoso
+  pat_env: AZURE_DEVOPS_PAT
+  organizations:
+    fabrikam:
+      pat_env: AZURE_DEVOPS_PAT_FABRIKAM
+```
+
+Make that token in the other organization, signed in as an account there, with the same scopes
+as `pat_env`'s, and set the variable it names in the control plane's environment. The setup
+page checks each one. Without one, a job in that organization whose owner linked no token for
+it fails, saying so, and a repository there is added without a check when the person adding it
+has none.
 
 `github.auto_merge`, `github.steward_retries` and the [merge policy](merge-policies.md) apply
 to Azure DevOps pull requests too. Without `commit_name`, runs commit as `github.handle`.
