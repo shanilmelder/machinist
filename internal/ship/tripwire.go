@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -36,9 +37,19 @@ var skippedTestMarkers = []skippedTestMarker{
 	{needle: "#[ignore", label: "#[ignore]"},
 }
 
+// xUnit skips a test through an attribute's Skip property, such as
+// [Fact(Skip = "flaky")] or [InlineData(1, Skip = "flaky")], and, from v3, by
+// calling Assert.Skip, Assert.SkipWhen or Assert.SkipUnless. These are only
+// looked for in C# files.
+var (
+	xunitSkipAttribute = regexp.MustCompile(`\[[^\]]*\bSkip\s*=[^=]`)
+	xunitSkipCall      = regexp.MustCompile(`\bAssert\.Skip(When|Unless)?\s*\(`)
+)
+
 // CheckTripwire runs deterministic checks on the branch diff against base
 // (defaulting to origin/HEAD) that no LLM judgment can override:
-//   - changes to CI/CD workflow files (.github/workflows/)
+//   - changes to CI/CD workflow files (.github/workflows/) and Azure Pipelines
+//     files (azure-pipelines*.yml, .azure-pipelines/)
 //   - changes to the merge policy (.machinist/merge-policy.md, MERGE_POLICY.md)
 //   - changes to database/SQL migration files
 //   - added skipped/disabled tests in test files
@@ -113,6 +124,8 @@ func protectedPathReason(path string) string {
 	switch {
 	case strings.HasPrefix(lower, ".github/workflows/"):
 		return "modifies workflow file " + clean
+	case isAzurePipelinesPath(lower):
+		return "modifies pipeline file " + clean
 	case lower == ".machinist/merge-policy.md" || lower == "merge_policy.md":
 		return "modifies merge policy " + clean
 	case isMigrationPath(lower):
@@ -132,9 +145,24 @@ func isMigrationPath(lower string) bool {
 	return false
 }
 
+// isAzurePipelinesPath reports whether a lower-cased path is an Azure Pipelines
+// definition by its usual names: azure-pipelines.yml (or a variant such as
+// azure-pipelines-release.yaml) anywhere, or any file in .azure-pipelines/.
+// Azure Pipelines can name a definition anything, so others go unseen.
+func isAzurePipelinesPath(lower string) bool {
+	if strings.HasPrefix(lower, ".azure-pipelines/") || strings.Contains(lower, "/.azure-pipelines/") {
+		return true
+	}
+	base := filepath.Base(lower)
+	return strings.HasPrefix(base, "azure-pipelines") && (strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml"))
+}
+
 func isTestFile(path string) bool {
 	clean := strings.ToLower(filepath.ToSlash(strings.TrimPrefix(path, "./")))
 	base := filepath.Base(clean)
+	if strings.HasSuffix(base, ".cs") {
+		return isDotNetTestPath(clean, filepath.Base(filepath.ToSlash(path)))
+	}
 	if strings.HasSuffix(base, "_test.go") ||
 		strings.Contains(base, ".test.") ||
 		strings.Contains(base, ".spec.") ||
@@ -152,9 +180,36 @@ func isTestFile(path string) bool {
 	return false
 }
 
+// isDotNetTestPath reports whether a C# file is a test: its name ends in
+// Test.cs or Tests.cs, matched in its own case so Contest.cs is not one, or a
+// folder on its lower-cased path is a test project or folder, such as tests/,
+// IntegrationTests/ or Api.Tests/.
+func isDotNetTestPath(clean, name string) bool {
+	if strings.HasSuffix(name, "Test.cs") || strings.HasSuffix(name, "Tests.cs") ||
+		strings.EqualFold(name, "test.cs") || strings.EqualFold(name, "tests.cs") {
+		return true
+	}
+	folders := strings.Split(clean, "/")
+	for _, folder := range folders[:len(folders)-1] {
+		if folder == "test" || strings.HasSuffix(folder, "tests") || strings.HasSuffix(folder, ".test") {
+			return true
+		}
+	}
+	return false
+}
+
 func findSkippedTests(patch string) []string {
 	var findings []string
 	var currentFile string
+	add := func(label string) {
+		entry := fmt.Sprintf("skips tests in %s (%s)", currentFile, label)
+		if currentFile == "" {
+			entry = fmt.Sprintf("skips tests (%s)", label)
+		}
+		if !slices.Contains(findings, entry) {
+			findings = append(findings, entry)
+		}
+	}
 	for raw := range strings.Lines(patch) {
 		line := strings.TrimRight(raw, "\r\n")
 		if after, ok := strings.CutPrefix(line, "+++ b/"); ok {
@@ -167,13 +222,15 @@ func findSkippedTests(patch string) []string {
 		added := line[1:]
 		for _, marker := range skippedTestMarkers {
 			if containsSkippedMarker(added, marker.needle) {
-				entry := fmt.Sprintf("skips tests in %s (%s)", currentFile, marker.label)
-				if currentFile == "" {
-					entry = fmt.Sprintf("skips tests (%s)", marker.label)
-				}
-				if !slices.Contains(findings, entry) {
-					findings = append(findings, entry)
-				}
+				add(marker.label)
+			}
+		}
+		if strings.HasSuffix(strings.ToLower(currentFile), ".cs") {
+			if xunitSkipAttribute.MatchString(added) {
+				add("xUnit Skip")
+			}
+			if xunitSkipCall.MatchString(added) {
+				add("Assert.Skip")
 			}
 		}
 	}

@@ -88,6 +88,98 @@ func TestCheckTripwireCatchesProtectedPathsAndSkippedTests(t *testing.T) {
 	}
 }
 
+// tripwireGit answers CheckTripwire's two git calls with the changed files and
+// the test files' patch.
+func tripwireGit(t *testing.T, files []string, patch []string) Git {
+	return func(_ context.Context, stdout io.Writer, args ...string) (string, error) {
+		switch {
+		case len(args) >= 4 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--name-only" && args[3] == "-z":
+			_, _ = io.WriteString(stdout, strings.Join(files, "\x00")+"\x00")
+		case len(args) >= 3 && args[0] == "diff" && args[1] == "--no-renames" && args[2] == "--unified=0":
+			_, _ = io.WriteString(stdout, strings.Join(patch, "\n")+"\n")
+		default:
+			t.Fatalf("unexpected git call: %v", args)
+		}
+		return "", nil
+	}
+}
+
+func TestCheckTripwireCatchesAzurePipelinesAndSkippedXunitTests(t *testing.T) {
+	git := tripwireGit(t, []string{
+		"azure-pipelines.yml",
+		"build/Azure-Pipelines-Release.yaml",
+		".azure-pipelines/templates/test.yml",
+		"tests/IntegrationTests/Interview/SelectSlotTests.cs",
+		"tests/ArchitectureTests/Boundaries.cs",
+		"src/Api.Tests/Fixture.cs",
+	}, []string{
+		"+++ b/tests/IntegrationTests/Interview/SelectSlotTests.cs",
+		"@@ -10,0 +11,2 @@",
+		"+    [Fact(Skip = \"flaky\")]",
+		"+    [Theory(DisplayName = \"slots\", Skip=\"later\")]",
+		"+++ b/tests/ArchitectureTests/Boundaries.cs",
+		"@@ -3,0 +4 @@",
+		"+    [InlineData(1, Skip = \"x\")]",
+		"+++ b/src/Api.Tests/Fixture.cs",
+		"@@ -8,0 +9 @@",
+		"+        Assert.SkipWhen(OperatingSystem.IsWindows(), \"Linux only\");",
+	})
+	findings, err := CheckTripwire(t.Context(), git, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"modifies pipeline file azure-pipelines.yml",
+		"modifies pipeline file build/Azure-Pipelines-Release.yaml",
+		"modifies pipeline file .azure-pipelines/templates/test.yml",
+		"skips tests in tests/IntegrationTests/Interview/SelectSlotTests.cs (xUnit Skip)",
+		"skips tests in tests/ArchitectureTests/Boundaries.cs (xUnit Skip)",
+		"skips tests in src/Api.Tests/Fixture.cs (Assert.Skip)",
+	}
+	if strings.Join(findings, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("findings =\n%s\nwant:\n%s", strings.Join(findings, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestCheckTripwireIgnoresXunitLookalikes(t *testing.T) {
+	git := tripwireGit(t, []string{
+		"docs/azure-pipelines.md",
+		"src/Modules/Interview/Features/SelectSlot/SelectSlotHandler.cs",
+		"tests/IntegrationTests/Interview/SelectSlotTests.cs",
+	}, []string{
+		"+++ b/tests/IntegrationTests/Interview/SelectSlotTests.cs",
+		"@@ -10,0 +11,4 @@",
+		"+    [Fact]",
+		"+    [Theory, InlineData(1)]",
+		"+    var skipped = items[Skip == 0 ? 1 : 2];",
+		"+    Assert.Equal(expected, actual);",
+	})
+	findings, err := CheckTripwire(t.Context(), git, "origin/main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("expected no tripwire findings, got %v", findings)
+	}
+}
+
+func TestIsTestFileFindsDotNetTests(t *testing.T) {
+	for path, want := range map[string]bool{
+		"tests/IntegrationTests/Interview/SelectSlotTests.cs": true,
+		"src/Foo/BarTest.cs":                      true,
+		"tests/Helpers/Seed.cs":                   true,
+		"src/TiqView.Api.Tests/Fixture.cs":        true,
+		"src/TiqView.Api.Test/Fixture.cs":         true,
+		"src/Modules/Interview/Domain/Slot.cs":    false,
+		"src/Latest/Contest.cs":                   false,
+		"src/Modules/Interview/Features/Tests.md": false,
+	} {
+		if got := isTestFile(path); got != want {
+			t.Errorf("isTestFile(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
 func TestApplyTripwireOverridesApprovedGateAndPersists(t *testing.T) {
 	dir := t.TempDir()
 	original := Gate{Decision: GateApprove, Risk: RiskLow, Reason: "Looks tiny."}
