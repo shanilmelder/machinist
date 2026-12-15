@@ -309,6 +309,9 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		checkoutIdx = stepIndex(request.Steps, "checkout")
 	}
 	restored := false
+	// pauseRefused says the run could not save a checkpoint to pause with,
+	// so it stops trying.
+	pauseRefused := false
 	steps := newStepFlow(workspace.Control, request.Inputs)
 	// stoppedBy names the step that wrote MACHINIST_STOP, and stopReason is
 	// what it wrote. Every step after it is skipped.
@@ -358,6 +361,21 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		if stoppedBy != "" {
 			_ = skip(index, protocol.StageOutcomeStopped, "Stopped by "+stoppedBy+".")
 			continue
+		}
+		if !pauseRefused && request.PauseRequested != nil && canCheckpointStep(request.Steps, index) && request.PauseRequested() {
+			// Someone paused the job: stop here with a checkpoint, and the
+			// job resumes at this step. A workspace too large to save goes
+			// on running instead, as if nobody had paused it.
+			checkpoint, err := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, request.Keep)
+			if err == nil {
+				_ = log.append("run.paused", "", "name="+step.Name)
+				output.State = StatePaused
+				output.PausedStep = step.Name
+				output.Checkpoint = checkpoint
+				break
+			}
+			pauseRefused = true
+			_ = log.appendOutput("stderr", []byte(fmt.Sprintf("machinist: cannot pause before step %s: %v\n", step.Name, err)))
 		}
 		if allowed, err := steps.allows(step); err != nil {
 			fail(index, err.Error())

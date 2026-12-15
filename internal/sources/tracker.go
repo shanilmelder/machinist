@@ -462,7 +462,7 @@ func (p *Poller) replies(ctx context.Context) error {
 			// Discussion from before Machinist had the issue.
 		case !p.Rules.isAllowed(reply.Author):
 			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
-		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting:
+		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting || ticket.State == tickets.StatePaused:
 			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
 			return p.runReplies(ctx, order, batches, first, cursor)
 		default:
@@ -744,7 +744,7 @@ func (p *Poller) sync(ctx context.Context) error {
 		}
 		// Only a job whose issue Machinist moved to In Progress on an
 		// earlier poll is watched, so a slow write is never read as a move.
-		if (job.State == tickets.StateWorking || job.State == tickets.StateWaiting) && job.Reported[tickets.ReportStarted] {
+		if (job.State == tickets.StateWorking || job.State == tickets.StateWaiting || job.State == tickets.StatePaused) && job.Reported[tickets.ReportStarted] {
 			watched[issue] = job
 		}
 	}
@@ -764,7 +764,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 		return p.Store.MarkReported(ctx, job.TicketID, kind)
 	}
-	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting {
+	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting || job.State == tickets.StatePaused {
 		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
 		}

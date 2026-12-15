@@ -99,7 +99,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
-				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled."},
+				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, paused, waiting_for_ci, needs_you, done, failed, or cancelled."},
 				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, trigger, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
@@ -177,7 +177,7 @@ var mcpTools = []mcpTool{
 	},
 	{
 		Name:        "cancel_job",
-		Description: "Cancel an active (queued, running, or waiting) job. Its pull request stays open.",
+		Description: "Cancel an active (queued, running, waiting, or paused) job. Its pull request stays open.",
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -187,6 +187,34 @@ var mcpTools = []mcpTool{
 			"additionalProperties": false,
 		},
 		Annotations: &mcpToolAnnotation{DestructiveHint: true},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "pause_job",
+		Description: "Pause a queued or running job. A running job finishes its current step, saves a checkpoint, and stops before the next step; resume_job picks it up there.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{"type": "string", "description": "Job ID to pause (e.g. t_...)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{},
+		scope:       tickets.ScopeRun,
+	},
+	{
+		Name:        "resume_job",
+		Description: "Resume a paused job from the step it stopped before.",
+		InputSchema: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"id": map[string]any{"type": "string", "description": "Paused job ID (e.g. t_...)."},
+			},
+			"required":             []string{"id"},
+			"additionalProperties": false,
+		},
+		Annotations: &mcpToolAnnotation{},
 		scope:       tickets.ScopeRun,
 	},
 	{
@@ -437,6 +465,10 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 		result, err = s.mcpGetJobOutput(ctx, args)
 	case "cancel_job":
 		result, err = s.mcpCancelJob(r, auth, args)
+	case "pause_job":
+		result, err = s.mcpPauseJob(r, auth, args)
+	case "resume_job":
+		result, err = s.mcpResumeJob(r, auth, args)
 	case "approve_job":
 		result, err = s.mcpApproveJob(r, auth, args)
 	case "deny_job":
@@ -673,13 +705,13 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	var prReadySubstate string
 	if state := strings.TrimSpace(args.State); state != "" {
 		switch state {
-		case JobQueued, JobRunning, JobWaiting, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
+		case JobQueued, JobRunning, JobWaiting, JobPaused, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
 			filter.States = []string{state}
 		case mcpJobWaitingForCI, mcpJobNeedsYou:
 			filter.States = []string{tickets.StatePRReady}
 			prReadySubstate = state
 		default:
-			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, waiting_for_ci, needs_you, done, failed, or cancelled", state)
+			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, paused, waiting_for_ci, needs_you, done, failed, or cancelled", state)
 		}
 	}
 

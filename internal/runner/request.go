@@ -251,6 +251,10 @@ type RunRequest struct {
 	// local runner sets it, so each step starts with fresh ones. It is never
 	// sent.
 	RefreshMCPTokens func(ctx context.Context) (map[string]string, error) `json:"-"`
+	// PauseRequested, when set, says whether someone has paused the job.
+	// The run asks it before each step after checkout, and when it says yes
+	// stops there with a checkpoint. It is never sent.
+	PauseRequested func() bool `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.
 	ResumeFromStep string `json:"resume_from_step,omitempty"`
@@ -284,6 +288,9 @@ type RunResult struct {
 	GateStep string `json:"gate_step,omitempty"`
 	// GateDetails holds the optional details file body read at a gate step.
 	GateDetails string `json:"gate_details,omitempty"`
+	// PausedStep names the step the run stopped before, when State is
+	// StatePaused.
+	PausedStep string `json:"paused_step,omitempty"`
 	// Checkpoint holds workspace commits, uncommitted changes and control files
 	// captured when a step after checkout fails or pauses at a gate.
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`

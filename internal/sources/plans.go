@@ -123,7 +123,7 @@ func (p *Poller) plannedIssueClosed(ctx context.Context, reader issueReader, iss
 			if ticket.PRState == tickets.PRMerged {
 				return true, nil
 			}
-			if ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting {
+			if ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting || ticket.State == tickets.StatePaused {
 				return false, nil
 			}
 		}

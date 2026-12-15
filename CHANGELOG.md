@@ -46,6 +46,12 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A queued or running job can be paused: **Pause** on its page, `POST /machinist/jobs/{id}/pause`,
+  `POST /api/v1/tickets/{id}/pause` or MCP `pause_job`. A running job finishes its step, saves
+  its work and stops before the next one, freeing its runner. **Resume** (or `/resume`,
+  `resume_job`) goes on from that step on any runner, with the time left on its timeout. Pausing
+  a running job needs a runner of this version; older runners finish the job. See
+  [Run API](docs/run-api.md)
 - The `plan-to-issues` recipe approves and files a plan a batch at a time, round a loop: the
   planner outlines the whole goal and writes the first `batch_size` tasks (default 20) in full,
   a person approves them and they are filed and start, then the planner writes the next batch.

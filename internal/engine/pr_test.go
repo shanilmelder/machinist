@@ -113,7 +113,7 @@ func TestCancelFromEveryActiveStateStopsWorkAndKeepsThePR(t *testing.T) {
 				t.Fatalf("ticket = %+v, message = %q", got, lastMessage(t, e, ticket.ID))
 			}
 			if running != "" {
-				if cancel, err := e.Heartbeat(t.Context(), running); err != nil || !cancel {
+				if cancel, err := e.Heartbeat(t.Context(), running); err != nil || !cancel.Cancel {
 					t.Fatalf("cancel = %v, err = %v", cancel, err)
 				}
 			}

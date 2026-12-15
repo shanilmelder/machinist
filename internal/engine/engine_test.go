@@ -511,13 +511,13 @@ func TestRunnerIsToldToStopAfterCancel(t *testing.T) {
 	e := newEngine(t)
 	ticket := newTicket(t, e, "api")
 	request := assignRun(t, e)
-	if cancel, err := e.Heartbeat(t.Context(), request.RunID); err != nil || cancel {
+	if cancel, err := e.Heartbeat(t.Context(), request.RunID); err != nil || cancel.Cancel {
 		t.Fatalf("cancel = %v, err = %v", cancel, err)
 	}
 	if _, err := e.Store.Cancel(t.Context(), ticket.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if cancel, err := e.Heartbeat(t.Context(), request.RunID); err != nil || !cancel {
+	if cancel, err := e.Heartbeat(t.Context(), request.RunID); err != nil || !cancel.Cancel {
 		t.Fatalf("cancel = %v, err = %v", cancel, err)
 	}
 	if err := e.Complete(t.Context(), request.RunID, protocol.Completion{State: tickets.RunCancelled}); err != nil {

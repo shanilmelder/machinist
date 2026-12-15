@@ -606,6 +606,8 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	go func() {
 		waitDone <- proc.Wait()
 	}()
+	stopPause := passPause(request.PauseRequested, dirs.Exchange)
+	defer stopPause()
 
 	var waitErr error
 	select {
@@ -1015,4 +1017,37 @@ func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// passPause makes the pause file in the run's exchange directory once
+// paused says someone paused the job, so the run inside the container stops
+// before its next step. The returned func stops the watch.
+func passPause(paused func() bool, exchange string) func() {
+	if paused == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(pollInterval * 10)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if !paused() {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(exchange, runner.PauseFile), nil, 0o644); err == nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
 }

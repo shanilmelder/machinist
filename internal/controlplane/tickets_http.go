@@ -41,7 +41,8 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
+		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -397,7 +398,7 @@ func buildChildSteps(preset []stepView, child tickets.Ticket, runs []tickets.Run
 	}
 
 	unreached := protocol.StageSkipped
-	if going || child.State == tickets.StateWaiting || resumingAfterGate {
+	if going || child.State == tickets.StateWaiting || child.State == tickets.StatePaused || resumingAfterGate {
 		unreached = "pending"
 	}
 	steps := make([]childStepView, 0, len(preset))
@@ -609,7 +610,7 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false
 	}
-	if existing.State == tickets.StateWorking || existing.State == tickets.StateWaiting {
+	if existing.State == tickets.StateWorking || existing.State == tickets.StateWaiting || existing.State == tickets.StatePaused {
 		writeTicketError(w, tickets.ErrStillWorking)
 		return tickets.Ticket{}, false
 	}

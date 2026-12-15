@@ -15,6 +15,7 @@ const (
 	JobQueued    = "queued"
 	JobRunning   = "running"
 	JobWaiting   = "waiting"
+	JobPaused    = "paused"
 	JobDone      = "done"
 	JobFailed    = "failed"
 	JobCancelled = "cancelled"
@@ -57,6 +58,9 @@ type job struct {
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`
 	MergeGateRisk     string `json:"merge_gate_risk,omitempty"`
 	MergeGateReason   string `json:"merge_gate_reason,omitempty"`
+	// Pausing says someone paused the running job: it stops before its next
+	// step.
+	Pausing bool `json:"pausing,omitempty"`
 	// CurrentStep is the preset step a running job is on, or empty.
 	CurrentStep string `json:"current_step"`
 	// Tokens and CostUSD add up what the job's ended runs reported. CostUSD is
@@ -81,6 +85,8 @@ func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 		return JobQueued
 	case tickets.StateWaiting:
 		return JobWaiting
+	case tickets.StatePaused:
+		return JobPaused
 	case tickets.StatePRReady, tickets.StateDone:
 		return JobDone
 	case tickets.StateCancelled:
@@ -132,6 +138,11 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		CreatedBy:         ticket.CreatedBy,
 		CreatedAt:         ticket.CreatedAt,
 		UpdatedAt:         ticket.UpdatedAt,
+	}
+	for _, run := range runs {
+		if run.Status == tickets.RunRunning && run.PauseRequested && !run.CancelRequested {
+			view.Pausing = true
+		}
 	}
 	if view.State == JobRunning {
 		if view.CurrentStep, err = s.store.CurrentStep(r.Context(), ticket.ID); err != nil {

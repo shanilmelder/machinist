@@ -579,3 +579,43 @@ test("stitchExecution shows each time round of a loop whose gate splits it over 
   ]);
   assert.equal(stitched.list[3].decided_by, "alice");
 });
+
+test("a paused run and the run that resumes it are one attempt, marking where it stopped", () => {
+  assert.deepEqual(
+    groupExecutions([
+      { id: "run_1", status: "paused", paused_step: "implement" },
+      { id: "run_2", status: "succeeded", resume_from_step: "implement" },
+      { id: "run_3", status: "failed" },
+    ]).map(g => [g.number, g.runs.map(r => r.id)]),
+    [[1, ["run_1", "run_2"]], [2, ["run_3"]]],
+  );
+
+  const paused = {
+    id: "run_1",
+    status: "paused",
+    paused_step: "implement",
+    stages: [
+      { name: "checkout", state: "succeeded" },
+      { name: "plan", state: "succeeded" },
+      { name: "implement", state: "skipped" },
+      { name: "review", state: "skipped" },
+    ],
+  };
+  const stopped = stitchExecution([paused], {}, { ticket: { state: "paused" }, isLatest: true });
+  assert.equal(stopped.status, "paused");
+  assert.deepEqual(stopped.list.map(step => [step.name, step.state]), [["checkout", "succeeded"], ["plan", "succeeded"], ["implement", "paused"], ["review", "pending"]]);
+  assert.equal(stepTime({ state: "paused", duration_millis: 0 }), "");
+
+  // Resumed and queued: nothing is paused any more, and the rest waits to run.
+  const resuming = stitchExecution([paused, { id: "run_2", status: "queued", resume_from_step: "implement" }], {}, { ticket: { state: "working" }, isLatest: true });
+  assert.equal(resuming.status, "queued");
+  assert.deepEqual(resuming.list.map(step => [step.name, step.state]), [["checkout", "succeeded"], ["plan", "succeeded"], ["implement", "pending"], ["review", "pending"]]);
+
+  // Cancelled while paused: the steps that never ran stay skipped.
+  const cancelled = stitchExecution([paused], {}, { ticket: { state: "cancelled" }, isLatest: true });
+  assert.equal(cancelled.status, "cancelled");
+  assert.deepEqual(cancelled.list.map(step => step.state), ["succeeded", "succeeded", "skipped", "skipped"]);
+
+  // The graph shows the steps a paused job has yet to run as pending.
+  assert.deepEqual(pipeline(["a", "b"], [{ name: "a", state: "succeeded" }], "paused").map(step => step.state), ["succeeded", "pending"]);
+});

@@ -34,7 +34,7 @@ type TrackerJob struct {
 	Reported map[string]bool
 }
 
-// TrackerJobs lists a source's tickets that are working or waiting at a gate,
+// TrackerJobs lists a source's tickets that are working, waiting at a gate or paused,
 // or whose pull request, its merge or close, or a failure has not been reported
 // to the source yet.
 func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, error) {
@@ -43,13 +43,13 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.repo,t.state,COALESCE(t.pr_number,0),COALESCE(t.pr_state,''),COALESCE(t.gate_message,''),e.source_key
   FROM tickets t JOIN ticket_entries e ON e.ticket_id=t.id AND e.kind=? AND e.source_key IS NOT NULL
-  WHERE t.source=? AND (t.state IN (?,?)
+  WHERE t.source=? AND (t.state IN (?,?,?)
     OR (COALESCE(t.pr_number,0)>0 AND `+unreported+`)
     OR (t.state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
     OR (t.state=? AND COALESCE(t.pr_number,0)=0 AND `+unreported+`))
-  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, ReportFinished)
+  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, StatePaused, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, ReportFinished)
 		if err != nil {
 			return err
 		}

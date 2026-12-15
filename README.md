@@ -163,11 +163,13 @@ under **Assumptions** in the pull request.
 | Projects | Every project. Create one for a connected repository. A project's page shows its repository and description, a **New job** form (pick a pipeline, fill any declared pipeline `inputs`, write a prompt, and start a job), and the project's jobs as a board or list. Members and admins can edit a project; admins can delete one |
 | Jobs | Every job as a 4-column board (**Queued**, **Running**, **Review**, **Done**) or paginated list, with source (`Web`, `API`, `Schedule`, `Trigger`, `GitHub`, `Linear`), repository, pipeline, pull request, project, state (`Waiting` with a `Gate` badge for approval gates, `Waiting for CI`, or `Needs you`), and merge-gate risk badge (`Low`, `Medium`, `High`) |
 | Automations | Saved and scheduled jobs. Create, edit, and run them on demand, as-is or with one-off prompt, harness, model, `runs_on`, or pipeline input overrides |
-| Job | One job: result, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
+| Job | One job: result, **Pause** while it is queued or running, a **Paused** panel with **Resume** once it has stopped, **Gate** panel when `Waiting` (showing details and **Approve** / **Deny** controls), merge-gate verdict and reason, parent and triggered child job links, prompt, steps and their status (including `Waiting` and `Held`), and every run with live step output. **Run again** starts an ended job again |
 | Runners | Each runner (`local`, `docker`, `docker (runsc)`, or `kubernetes`), its labels, harnesses, busy slots, and queue wait times |
 | Settings | Setup checks (`Overview`), connected repositories (`Repositories`), GitHub App and auto-merge mode (`GitHub`), Linear, tokens (including `read` and `run` scopes), team and invites, pipelines and agents (admins create and edit pipelines, agents, scripts and prompts here), and account |
 
-To stop a job, call `POST /machinist/jobs/{id}/cancel`. To run an ended job again, call
+To stop a job, call `POST /machinist/jobs/{id}/cancel`. To pause one between steps, call
+`POST /machinist/jobs/{id}/pause`, and `POST /machinist/jobs/{id}/resume` to go on from where it
+stopped. To run an ended job again, call
 `POST /machinist/jobs/{id}/rerun`. After editing `config.yaml`, run `machinist reload` to apply
 changes without restarting the control plane. A saved pipeline takes effect for the next job. Set `notify.webhook`
 and `server.public_url` in `config.yaml` to send a Slack-compatible webhook when a job needs a
