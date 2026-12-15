@@ -21,7 +21,7 @@
 # template of that name in .github/ISSUE_TEMPLATE wins; else Machinist's shared
 # prompt prompts/<name>.md, edited in Settings -> Pipelines and agents.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue or Azure Boards work item for Machinist to work in order.
-timeout: 2h
+timeout: 1h
 rules: [rules]
 # The whole plan, past the gate: a large plan's gate shows only its index.
 keep: [plan.md]
@@ -46,7 +46,7 @@ steps:
       fi
 
   - name: plan
-    timeout: 60m
+    timeout: 45m
     agent: planner
 
   # Checks the plan will file, and writes what the gate shows: the plan, or,
@@ -62,7 +62,7 @@ steps:
       timeout: 72h
 
   - name: file-issues
-    timeout: 30m
+    timeout: 15m
     run: |
       set --
       if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
