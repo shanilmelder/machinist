@@ -2,7 +2,7 @@ name: Publish images
 
 # Builds the compose images from deploy/docker/Dockerfile, the control plane,
 # the runner and the runner's language images (runner-node, runner-python,
-# runner-go), and pushes them to Nexus, where the machinist Portainer stack
+# runner-go, runner-dotnet), and pushes them to Nexus, where the machinist Portainer stack
 # pulls them from. All get the same version. Every push to main
 # publishes the next patch version; run it by hand to publish an exact one.
 #
@@ -38,7 +38,7 @@ env:
   RUNNER_IMAGE: nexus.shanilmelder.com/machinist/runner
   # The runner plus one toolchain each, published beside it as
   # nexus.shanilmelder.com/machinist/<target>.
-  LANGUAGE_TARGETS: runner-node runner-python runner-go
+  LANGUAGE_TARGETS: runner-node runner-python runner-go runner-dotnet
   # Nexus serves the repository's Docker API under a path, which curl can use.
   # The image reference uses the host root, which is what Docker can address.
   # Every image shares a version, so the control plane's tags decide the next.

@@ -61,9 +61,10 @@ services:
       context: .
       dockerfile: deploy/docker/Dockerfile
       # The runner image has Git and the agent CLIs, and no language. Its
-      # jobs run in this container, so to work on a Node, Python or Go
+      # jobs run in this container, so to work on a Node, Python, Go or .NET
       # repository set MACHINIST_RUNNER_TARGET in .env to runner-node,
-      # runner-python or runner-go, then docker compose up -d --build.
+      # runner-python, runner-go or runner-dotnet, then
+      # docker compose up -d --build.
       target: ${MACHINIST_RUNNER_TARGET:-runner}
     command: ["runner", "start"]
     environment:

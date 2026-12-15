@@ -12,7 +12,7 @@ from its own image built from [`deploy/docker/Dockerfile`](../deploy/docker/Dock
 | Service | Image | Runs | Storage |
 | --- | --- | --- | --- |
 | `control-plane` | `control-plane` target: the binary, `gh` and CA certificates | `machinist start`, on `http://127.0.0.1:7331` | the configuration directory, and the `state` volume for the database |
-| `runner` | `runner` target: adds Git, `claude` and `codex`. Set `MACHINIST_RUNNER_TARGET` to `runner-node`, `runner-python` or `runner-go` to add a language | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
+| `runner` | `runner` target: adds Git, `claude` and `codex`. Set `MACHINIST_RUNNER_TARGET` to `runner-node`, `runner-python`, `runner-go` or `runner-dotnet` to add a language | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
 
 The control plane runs no agent steps, so its image carries no agent CLIs or toolchains. A
 runner needs only `runner.yaml`, so it can run on another machine than the control plane.
