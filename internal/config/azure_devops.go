@@ -50,6 +50,11 @@ type AzureDevOps struct {
 	UserPATs map[string]string `yaml:"user_pats"`
 	// Boards starts jobs from Azure Boards work items.
 	Boards *AzureBoards `yaml:"boards"`
+	// Organizations are other organizations Machinist has a token of its own
+	// for, by name: work there that no one's own token covers signs in with
+	// it. Without one, work in another organization signs in only with its
+	// owner's token.
+	Organizations map[string]*AzureOrganization `yaml:"organizations"`
 
 	// PAT is the token read from PATEnv. It is empty when Machinist has no
 	// shared sign-in, only people's own tokens.
@@ -107,6 +112,62 @@ func (b AzureBoards) WatchedProjects() []string {
 	return projects
 }
 
+// AzureOrganization is Machinist's own sign-in to another Azure DevOps
+// organization: a personal access token, made by an account in it.
+type AzureOrganization struct {
+	// PATEnv names the environment variable that holds the token.
+	PATEnv string `yaml:"pat_env"`
+
+	// PAT is the token read from PATEnv.
+	PAT string `yaml:"-"`
+}
+
+// OrganizationCredentials signs Machinist in for itself to organization:
+// its own sign-in for azure_devops.organization, the token in
+// azure_devops.organizations for another, or nil when it has none there.
+func (a AzureDevOps) OrganizationCredentials(organization string) azdo.Credentials {
+	if organization == "" || strings.EqualFold(organization, a.Organization) {
+		return a.Credentials()
+	}
+	for name, other := range a.Organizations {
+		if strings.EqualFold(name, organization) && other != nil && other.PAT != "" {
+			return azdo.PAT(other.PAT)
+		}
+	}
+	return nil
+}
+
+// readOrganizations reads Machinist's token for each other organization.
+func (azure *AzureDevOps) readOrganizations(getenv func(string) string) error {
+	seen := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(azure.Organizations)) {
+		field := "azure_devops.organizations." + name
+		if !azureOrganization.MatchString(name) {
+			return fmt.Errorf("%s: %q is not an Azure DevOps organization name", field, name)
+		}
+		if strings.EqualFold(name, azure.Organization) {
+			return fmt.Errorf("%s: that is azure_devops.organization, whose sign-in is pat_env or service_principal", field)
+		}
+		if other, ok := seen[strings.ToLower(name)]; ok {
+			return fmt.Errorf("azure_devops.organizations lists %s and %s, which are the same organization", other, name)
+		}
+		seen[strings.ToLower(name)] = name
+		organization := azure.Organizations[name]
+		if organization == nil {
+			return fmt.Errorf("%s: set pat_env to the environment variable that holds Machinist's token for %s", field, name)
+		}
+		organization.PATEnv = strings.TrimSpace(organization.PATEnv)
+		if !envName.MatchString(organization.PATEnv) {
+			return fmt.Errorf("%s.pat_env: name the environment variable that holds Machinist's token for %s", field, name)
+		}
+		organization.PAT = strings.TrimSpace(getenv(organization.PATEnv))
+		if organization.PAT == "" {
+			return fmt.Errorf("%s: set %s in the environment to a personal access token made in %s", field, organization.PATEnv, name)
+		}
+	}
+	return nil
+}
+
 // AzureServicePrincipal is an Entra ID app registration with a client secret.
 type AzureServicePrincipal struct {
 	TenantID        string `yaml:"tenant_id"`
@@ -158,7 +219,7 @@ var (
 func applyAzureDevOpsDefaults(azure AzureDevOps, getenv func(string) string) (AzureDevOps, error) {
 	azure.Organization = strings.TrimSpace(azure.Organization)
 	if !azure.Enabled() {
-		if len(azure.Repositories) > 0 || azure.PATEnv != "" || azure.ServicePrincipal != nil || len(azure.UserPATs) > 0 || azure.Boards != nil {
+		if len(azure.Repositories) > 0 || azure.PATEnv != "" || azure.ServicePrincipal != nil || len(azure.UserPATs) > 0 || azure.Boards != nil || len(azure.Organizations) > 0 {
 			return azure, errors.New("azure_devops: set azure_devops.organization")
 		}
 		return azure, nil
@@ -195,6 +256,9 @@ func applyAzureDevOpsDefaults(azure AzureDevOps, getenv func(string) string) (Az
 		return azure, err
 	}
 	if err := azure.readSharedSignIn(getenv); err != nil {
+		return azure, err
+	}
+	if err := azure.readOrganizations(getenv); err != nil {
 		return azure, err
 	}
 	if azure.Boards != nil {
