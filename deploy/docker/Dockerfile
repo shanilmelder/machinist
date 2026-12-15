@@ -7,6 +7,7 @@
 #   runner-node    the runner plus Node 22 and build tools
 #   runner-python  the runner plus Python 3 and build tools
 #   runner-go      the runner plus Go and build tools
+#   runner-dotnet  the runner plus the .NET 11 SDK
 #
 #   docker build -f deploy/docker/Dockerfile --target control-plane .
 #   docker build -f deploy/docker/Dockerfile --target runner .
@@ -165,4 +166,25 @@ RUN ln -s /usr/local/go/bin/go /usr/local/bin/go \
     && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
     && go version
 ENV PATH="/usr/local/go/bin:${PATH}"
+USER 1000:1000
+
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101 AS dotnet-sdk
+
+# The SDK is Microsoft's portable build, so it runs on the runner's Debian
+# given the libraries it loads: ICU for globalization, OpenSSL, zlib and the
+# C++ runtime. NuGet's cache and the CLI's first-run files go in the job's
+# home, since the container's root is read-only.
+FROM runner AS runner-dotnet
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libicu72 libssl3 libstdc++6 tzdata zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=dotnet-sdk /usr/share/dotnet /usr/share/dotnet
+RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet
+ENV DOTNET_ROOT=/usr/share/dotnet \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+RUN dotnet --info >/dev/null && dotnet --version
 USER 1000:1000

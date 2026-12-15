@@ -224,6 +224,7 @@ Machinist publishes one image for each common language, built on the runner imag
 | `runner-node` | Node 22 with npm and corepack, and `gcc`, `g++` and `make` |
 | `runner-python` | Python 3 with pip and venv, and `gcc`, `g++` and `make` |
 | `runner-go` | Go 1.26, and `gcc`, `g++` and `make` |
+| `runner-dotnet` | The .NET 11 SDK (`dotnet`), with ASP.NET Core |
 
 They are built from the targets of the same name in
 [`deploy/docker/Dockerfile`](../deploy/docker/Dockerfile) and share a version.
@@ -264,13 +265,18 @@ For a language Machinist does not publish, or for two at once, build on the runn
 language image. A .NET backend with a Node front end:
 
 ```dockerfile
-FROM registry.example.com/machinist/runner-node:0.1.40
+FROM registry.example.com/machinist/runner-dotnet:0.1.40
 USER root
-COPY --from=mcr.microsoft.com/dotnet/sdk:9.0 /usr/share/dotnet /usr/share/dotnet
-RUN ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet
-ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 USER 1000:1000
 ```
+
+Or keep the two apart: run the job in `runner-node`, and give the backend's steps
+`image: registry.example.com/machinist/runner-dotnet:0.1.40` (see
+[Step images and services](#step-images-and-services)).
 
 Rust:
 

@@ -46,6 +46,8 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A new `runner-dotnet` image, the runner with the .NET 11 SDK, for .NET projects and steps.
+  See [Project images](docs/runners.md#project-images)
 - A project can name the container image its jobs run in (`image`), for the languages and
   tools its repository needs. A Docker runner runs them in that image when it matches its
   `docker.allowed_images`; other runners leave them, and the Runners page and the job's page say
