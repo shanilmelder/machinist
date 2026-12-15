@@ -131,7 +131,7 @@ export function AccountPage({ me, onSignedOut }) {
       </div>
     </section>
 
-    {user && <LinkedAccountsPanel onSignedOut={onSignedOut} />}
+    {user && <LinkedAccountsPanel profileEmail={user.email} onSignedOut={onSignedOut} />}
 
     {user && <McpAccountsPanel onSignedOut={onSignedOut} />}
 

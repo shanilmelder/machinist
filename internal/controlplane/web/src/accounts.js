@@ -2,6 +2,7 @@
 // and work with: GitHub, Microsoft and Azure DevOps.
 
 export const providerNames = {
+  password: "Email and password",
   github: "GitHub",
   microsoft: "Microsoft",
   azure_devops: "Azure DevOps",
@@ -56,6 +57,33 @@ export function signInMethods(authStatus, invite) {
     .filter(method => !starts || Boolean(starts[method]))
     .map(method => ({ method, label: `Continue with ${providerNames[method]}`, start: starts?.[method] || `/auth/${method}/start` }));
 }
+
+// minPasswordLength is the shortest password the control plane takes.
+export const minPasswordLength = 12;
+
+// passwordProblem says what is wrong with a new password and its confirmation
+// before they are sent, or "" when nothing is. The control plane checks again.
+export function passwordProblem(password, confirm) {
+  if (!password) return "";
+  if ([...password].length < minPasswordLength) return `Use at least ${minPasswordLength} characters.`;
+  if (!password.trim()) return "A password cannot be only spaces.";
+  if (confirm !== undefined && confirm !== "" && confirm !== password) return "The passwords do not match.";
+  return "";
+}
+
+// passwordReady is whether a new password may be sent: long enough, and
+// confirmed.
+export function passwordReady(password, confirm) {
+  return Boolean(password) && confirm === password && !passwordProblem(password, confirm);
+}
+
+// resetSecret reads the secret of a password reset link, #/reset-password#<secret>.
+export function resetSecret(hash) {
+  return hash.startsWith("#/reset-password#") ? hash.slice("#/reset-password#".length).trim() : "";
+}
+
+// githubTokenLink is where a person makes a GitHub token for their jobs.
+export const githubTokenLink = "https://github.com/settings/personal-access-tokens/new";
 
 // azureTokenLink is where a person makes an Azure DevOps token for the
 // organization Machinist works in.

@@ -1,8 +1,9 @@
 # Signing in, linked accounts and invites
 
-People sign in to Machinist with GitHub, with Microsoft, or with both. An admin invites them
-from **Settings → Team**. Each person can then link their other accounts on **My Account**:
-GitHub and Microsoft to sign in with, and Azure DevOps for their own jobs and work items.
+People sign in to Machinist with an email address and password, with GitHub, with Microsoft,
+or with any of these. An admin invites them from **Settings → Team**. Each person can then link
+their other accounts on **My Account**: GitHub and Microsoft to sign in with, and personal
+access tokens for GitHub and Azure DevOps so their own jobs act as them.
 
 ## Invite someone
 
@@ -10,8 +11,9 @@ On **Settings → Team**, enter a GitHub login or an email address and pick a ro
 
 - **By email**: Machinist emails the link when it can send mail. If it has no mail server yet,
   the page asks for one right there (see [Invite emails](#invite-emails)). Either way, the
-  link is also shown once to copy. The person opens it and signs in with any account, GitHub
-  or Microsoft, even if its email differs from the invite's address. The link itself is the
+  link is also shown once to copy. The person opens it and either chooses a password, and
+  signs in with the invite's address from then on, or signs in with any account, GitHub or
+  Microsoft, even if its email differs from the invite's address. The link itself is the
   proof.
 - **By GitHub login**: only that GitHub account can accept, through the link or simply by
   signing in.
@@ -19,6 +21,52 @@ On **Settings → Team**, enter a GitHub login or an email address and pick a ro
 Without the link, an email invite is accepted only by a GitHub account with that address
 verified. Invite links work once and expire after seven days; **Regenerate** makes a new one
 and ends the old one.
+
+## Sign in with an email and password
+
+Turn it on in `config.yaml`, and restart:
+
+```yaml
+auth:
+  password:
+    enabled: true
+```
+
+It needs `server.public_url`, like the other ways to sign in. Then:
+
+1. An admin invites someone **by email** on **Settings → Team**.
+2. They open the link, enter their name, and choose a password of at least 12 characters.
+   They sign in with the invite's address from then on.
+3. On **My Account** they link GitHub and Azure DevOps with personal access tokens (see
+   [Linked accounts](#linked-accounts)), even when those accounts use another email.
+
+Members who already sign in with GitHub or Microsoft can add a password on **My Account** too,
+with an address of their choosing that no other member signs in with.
+
+To bootstrap a Machinist where nobody signs in with GitHub or Microsoft, make the first admin's
+invite from the command line, and open the link it prints:
+
+```sh
+machinist invite create --email you@example.com --role admin
+```
+
+Passwords are stored as PBKDF2-SHA256 hashes (600,000 iterations, a random salt each). A wrong
+email and a wrong password get the same answer, in the same time. Each address gets five
+sign-in attempts, then one more every three minutes, on top of the limit for each network
+address.
+
+### Forgotten passwords
+
+When Machinist can send mail (see [Invite emails](#invite-emails)), the sign-in page offers
+**Forgot password?**, which emails a link that works once, for an hour. The page says the same
+whether or not the address has an account. Without mail, an admin makes the link:
+
+```sh
+machinist user reset-password you@example.com
+```
+
+Setting a new password, through a link or on **My Account**, signs the member out of their
+other browsers. Changing it on **My Account** needs the current one.
 
 ## Sign in with Microsoft
 
@@ -67,11 +115,21 @@ by its email.
 
 ## Linked accounts
 
-**My Account → Linked accounts** lists GitHub, Microsoft and Azure DevOps.
+**My Account → Sign-in and linked accounts** lists your password, GitHub, Microsoft and Azure
+DevOps.
 
+- **Email and password**: set one, change it or remove it. You can remove it only while you
+  have another way to sign in.
 - **GitHub** and **Microsoft**: **Link** signs in to that account and adds it to yours, so you
   can sign in with either. An account can belong to only one member. You can unlink one only
   while you have another way to sign in.
+- **GitHub token**: **Add token** takes a
+  [fine-grained personal access token](https://github.com/settings/personal-access-tokens/new)
+  for the repositories Machinist works on, with **Contents**, **Pull requests** and **Issues**
+  (Read & write). Machinist asks GitHub whose token it is and keeps it encrypted. If you have
+  no GitHub account linked yet, that account is linked too, so issues you open are yours and
+  you can sign in with GitHub when it is on. From then on your jobs on GitHub use your token,
+  in place of any GitHub App, so their commits and pull requests are yours.
 - **Azure DevOps**: **Add token** takes a personal access token from your organization's
   *Personal access tokens* page, with **Code (Read & write)** and **Work Items (Read & write)**.
   Machinist asks Azure DevOps who the token belongs to, then keeps it encrypted. From then on:
@@ -82,7 +140,14 @@ by its email.
 
   When the token expires, add a new one.
 
-Linking Azure DevOps tokens needs a key to encrypt them. Set it on the control plane:
+Both token forms take an optional **account email**: the email of the GitHub or Azure DevOps
+account, when it is not the one you sign in to Machinist with. It is a check, not a claim:
+Machinist asks the provider which account the token belongs to, and refuses the token if that
+account does not have the email. It catches a token copied from the wrong account. For GitHub,
+the token needs the **Email addresses** (Read) account permission for the check; leave the
+email empty otherwise.
+
+Linking tokens needs a key to encrypt them. Set it on the control plane:
 
 ```sh
 MACHINIST_SECRET_KEY=$(openssl rand -base64 32)

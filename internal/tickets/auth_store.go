@@ -620,7 +620,7 @@ func (s *Store) CreateInvite(ctx context.Context, role, githubLogin, email, crea
 				return err
 			}
 		} else {
-			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE LOWER(email) = ?`, email).Scan(&existing); err != nil {
+			if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM users WHERE LOWER(email) = ?) + (SELECT COUNT(*) FROM passwords WHERE email = ?)`, email, email).Scan(&existing); err != nil {
 				return err
 			}
 		}
@@ -1190,12 +1190,16 @@ func (s *Store) UpdateUser(ctx context.Context, id string, role *string, disable
 	return updated, nil
 }
 
-// PruneExpiredAuth removes expired OAuth transactions and aged expired/revoked sessions.
+// PruneExpiredAuth removes expired OAuth transactions and password reset
+// links, and aged expired/revoked sessions.
 func (s *Store) PruneExpiredAuth(ctx context.Context) error {
 	now := s.now().UTC()
 	nowStamp := stamp(now)
 	oldStamp := stamp(now.Add(-sessionPruneRetention))
 	if _, err := s.q().ExecContext(ctx, `DELETE FROM oauth_transactions WHERE expires_at < ?`, nowStamp); err != nil {
+		return err
+	}
+	if _, err := s.q().ExecContext(ctx, `DELETE FROM password_resets WHERE expires_at < ?`, nowStamp); err != nil {
 		return err
 	}
 	_, err := s.q().ExecContext(ctx, `DELETE FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?`, oldStamp, oldStamp)

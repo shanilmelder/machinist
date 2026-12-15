@@ -93,6 +93,11 @@ github:
 #   microsoft:
 #     enabled: true
 #     tenants: [<your company's tenant ID>]   # optional
+#   # Or with an email address and a password chosen through an email invite.
+#   # People link GitHub and Azure DevOps tokens on My Account, which needs
+#   # MACHINIST_SECRET_KEY.
+#   password:
+#     enabled: true
 
 # Send invite links by email. The password goes in MACHINIST_SMTP_PASSWORD. Without
 # this, Settings → Team asks for a mail server the first time it is needed.

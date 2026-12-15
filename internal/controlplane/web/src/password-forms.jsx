@@ -1,0 +1,169 @@
+import React, { useEffect, useState } from "react";
+import { ArrowLeft, LoaderCircle, MailCheck } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { ErrorBanner } from "@/components/ui/error-banner";
+import { minPasswordLength, passwordProblem, passwordReady, resetSecret } from "./accounts.js";
+import { api, SignedOutError } from "./api.js";
+
+// NewPasswordFields asks for a new password twice, and says what is wrong as
+// the person types.
+export function NewPasswordFields({ password, confirm, onPassword, onConfirm, disabled, label = "Password", autoFocus = false }) {
+  const problem = passwordProblem(password, confirm);
+  return <>
+    <label className="field-label" htmlFor="new-password">{label}</label>
+    <input id="new-password" className="field-control" type="password" autoComplete="new-password" value={password} onChange={event => onPassword(event.target.value)} disabled={disabled} autoFocus={autoFocus} aria-describedby="new-password-hint" aria-invalid={problem && !confirm ? true : undefined} />
+    <label className="field-label sign-in-field-gap" htmlFor="confirm-password">Confirm password</label>
+    <input id="confirm-password" className="field-control" type="password" autoComplete="new-password" value={confirm} onChange={event => onConfirm(event.target.value)} disabled={disabled} aria-describedby="new-password-hint" aria-invalid={problem && confirm ? true : undefined} />
+    <p id="new-password-hint" className={problem ? "field-hint field-hint-problem" : "field-hint"} aria-live="polite">
+      {problem || `At least ${minPasswordLength} characters. A few unrelated words make a strong one.`}
+    </p>
+  </>;
+}
+
+function SubmitButton({ pending, ready, idle, working }) {
+  return <Button type="submit" disabled={pending || !ready} aria-busy={pending || undefined}>
+    {pending && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
+    {pending ? working : idle}
+  </Button>;
+}
+
+// useSubmit runs a form's request, keeping its pending state and error.
+function useSubmit() {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  async function run(work, describe = failure => failure.message) {
+    setPending(true);
+    setError("");
+    try {
+      return await work();
+    } catch (failure) {
+      setError(describe(failure));
+      return undefined;
+    } finally {
+      setPending(false);
+    }
+  }
+  return { pending, error, setError, run };
+}
+
+// PasswordSignInForm signs a member in with their email address and password.
+export function PasswordSignInForm({ resetByEmail, onForgot, onSignedIn, autoFocus }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const { pending, error, run } = useSubmit();
+
+  async function submit(event) {
+    event.preventDefault();
+    const done = await run(
+      () => api("/api/v1/auth/password", { method: "POST", body: { email: email.trim(), password } }),
+      failure => failure instanceof SignedOutError ? "That email and password do not match an account here." : failure.message,
+    );
+    if (done) onSignedIn();
+  }
+
+  return <form onSubmit={submit} aria-label="Sign in with email">
+    <label className="field-label" htmlFor="email">Email</label>
+    <input id="email" className="field-control" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} disabled={pending} autoFocus={autoFocus} required />
+    <div className="sign-in-label-row sign-in-field-gap">
+      <label className="field-label" htmlFor="password">Password</label>
+      {resetByEmail && <button type="button" className="sign-in-link" onClick={() => onForgot(email.trim())}>Forgot password?</button>}
+    </div>
+    <input id="password" className="field-control" type="password" autoComplete="current-password" value={password} onChange={event => setPassword(event.target.value)} disabled={pending} required aria-describedby={resetByEmail ? undefined : "password-help"} />
+    {!resetByEmail && <p id="password-help" className="field-hint sign-in-hint">Forgot it? Ask an admin for a reset link.</p>}
+    <SubmitButton pending={pending} ready={Boolean(email.trim() && password)} idle="Sign in" working="Signing in" />
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </form>;
+}
+
+// ForgotPasswordForm asks for a reset link by email.
+export function ForgotPasswordForm({ initialEmail = "", onBack }) {
+  const [email, setEmail] = useState(initialEmail);
+  const [sentTo, setSentTo] = useState("");
+  const { pending, error, run } = useSubmit();
+
+  async function submit(event) {
+    event.preventDefault();
+    const address = email.trim();
+    const done = await run(() => api("/api/v1/auth/password/forgot", { method: "POST", body: { email: address } }));
+    if (done) setSentTo(address);
+  }
+
+  return <div className="sign-in-panel">
+    <h1 className="sign-in-title">Reset your password</h1>
+    {sentTo
+      ? <p className="linked-notice" role="status"><MailCheck className="size-4" aria-hidden="true" />If {sentTo} signs in here, a reset link is on its way. It works for an hour.</p>
+      : <form onSubmit={submit}>
+        <p className="field-hint sign-in-lead">Enter the email you sign in with, and Machinist emails you a link to choose a new password.</p>
+        <label className="field-label" htmlFor="forgot-email">Email</label>
+        <input id="forgot-email" className="field-control" type="email" autoComplete="username" value={email} onChange={event => setEmail(event.target.value)} disabled={pending} autoFocus required />
+        <SubmitButton pending={pending} ready={Boolean(email.trim())} idle="Send reset link" working="Sending" />
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </form>}
+    <button type="button" className="sign-in-link sign-in-back" onClick={onBack}><ArrowLeft className="size-3.5" aria-hidden="true" />Back to sign in</button>
+  </div>;
+}
+
+// InvitePasswordForm accepts an email invite with a password for its address.
+export function InvitePasswordForm({ invite, onSignedIn }) {
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const { pending, error, run } = useSubmit();
+
+  async function submit(event) {
+    event.preventDefault();
+    const done = await run(() => api("/api/v1/invites/accept-password", { method: "POST", body: { name: name.trim(), password } }));
+    if (done) onSignedIn();
+  }
+
+  return <form onSubmit={submit} aria-label="Create your account">
+    <label className="field-label" htmlFor="invite-email">Email</label>
+    <input id="invite-email" className="field-control" type="email" autoComplete="username" value={invite.email || ""} readOnly aria-describedby="invite-email-hint" />
+    <p id="invite-email-hint" className="field-hint">You sign in with this address. Link GitHub or Azure DevOps on My Account later, whatever email they use.</p>
+    <label className="field-label sign-in-field-gap" htmlFor="invite-name">Name</label>
+    <input id="invite-name" className="field-control" autoComplete="name" value={name} onChange={event => setName(event.target.value)} disabled={pending} autoFocus />
+    <div className="sign-in-field-gap" />
+    <NewPasswordFields password={password} confirm={confirm} onPassword={setPassword} onConfirm={setConfirm} disabled={pending} />
+    <SubmitButton pending={pending} ready={passwordReady(password, confirm)} idle="Create account" working="Creating account" />
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </form>;
+}
+
+// ResetPasswordForm sets a new password with a reset link's secret, read from
+// the address and taken out of it at once.
+export function ResetPasswordForm({ onSignedIn, onDone }) {
+  const [secret] = useState(() => resetSecret(window.location.hash));
+  const [email, setEmail] = useState("");
+  const [checking, setChecking] = useState(true);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const { pending, error, setError, run } = useSubmit();
+
+  useEffect(() => {
+    window.history.replaceState(null, "", "#/sign-in");
+    let cancelled = false;
+    api("/api/v1/auth/password/reset/check", { method: "POST", body: { token: secret } })
+      .then(found => { if (!cancelled) setEmail(found.email); })
+      .catch(failure => { if (!cancelled) setError(failure.message || "This reset link is invalid or has expired."); })
+      .finally(() => { if (!cancelled) setChecking(false); });
+    return () => { cancelled = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function submit(event) {
+    event.preventDefault();
+    const done = await run(() => api("/api/v1/auth/password/reset", { method: "POST", body: { token: secret, password } }));
+    if (done) onSignedIn();
+  }
+
+  return <div className="sign-in-panel">
+    <h1 className="sign-in-title">Choose a new password</h1>
+    {checking && <p className="field-hint" role="status">Checking reset link…</p>}
+    {email && <form onSubmit={submit}>
+      <p className="field-hint sign-in-lead">For <strong>{email}</strong>. Setting it signs you out everywhere else.</p>
+      <NewPasswordFields label="New password" password={password} confirm={confirm} onPassword={setPassword} onConfirm={setConfirm} disabled={pending} autoFocus />
+      <SubmitButton pending={pending} ready={passwordReady(password, confirm)} idle="Set password and sign in" working="Saving" />
+    </form>}
+    {error && <ErrorBanner message={error} />}
+    {!checking && !email && <button type="button" className="sign-in-link sign-in-back" onClick={onDone}><ArrowLeft className="size-3.5" aria-hidden="true" />Back to sign in</button>}
+  </div>;
+}

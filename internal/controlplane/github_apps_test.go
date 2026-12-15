@@ -52,7 +52,7 @@ func installedApp(t *testing.T, name string, installed ...string) *githubapp.App
 }
 
 func appsFor(shared *githubapp.App, people ...*userApp) *githubApps {
-	apps := newGitHubApps(shared, people, nil)
+	apps := newGitHubApps(shared, people, nil, nil)
 	if apps != nil {
 		apps.login = func(_ context.Context, userID string) (string, error) {
 			logins := map[string]string{"user-alice": "alice", "user-bob": "bob", "user-email": ""}
@@ -117,7 +117,7 @@ func TestAJobNoAppServesUsesTheRunnersToken(t *testing.T) {
 }
 
 func TestNoAppsMeansNothingToPickFrom(t *testing.T) {
-	if apps := newGitHubApps(nil, nil, nil); apps != nil {
+	if apps := newGitHubApps(nil, nil, nil, nil); apps != nil {
 		t.Fatalf("apps = %+v", apps)
 	}
 }

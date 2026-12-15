@@ -423,6 +423,12 @@ func (m AuthMicrosoft) AllowsTenant(tenant string) bool {
 	return false
 }
 
+// AuthPassword configures signing in with an email address and a password.
+// People get a password through an email invite, or set one on My Account.
+type AuthPassword struct {
+	Enabled bool `yaml:"enabled"`
+}
+
 // AuthGitHub configures GitHub OAuth for human browser sign-in.
 type AuthGitHub struct {
 	Enabled      bool   `yaml:"enabled"`
@@ -442,15 +448,16 @@ type Auth struct {
 	BootstrapAdmin string        `yaml:"bootstrap_admin"`
 	GitHub         AuthGitHub    `yaml:"github"`
 	Microsoft      AuthMicrosoft `yaml:"microsoft"`
+	Password       AuthPassword  `yaml:"password"`
 	// SecretKey seals the tokens people link to their accounts, read from
 	// MACHINIST_SECRET_KEY. Empty turns linking tokens off.
 	SecretKey string `yaml:"-"`
 }
 
 // PeopleSignIn reports whether people sign in with an account of their own,
-// GitHub or Microsoft, rather than only with tokens.
+// GitHub, Microsoft or an email and password, rather than only with tokens.
 func (a Auth) PeopleSignIn() bool {
-	return a.GitHub.Enabled || a.Microsoft.Enabled
+	return a.GitHub.Enabled || a.Microsoft.Enabled || a.Password.Enabled
 }
 
 // TokenSigninEnabled reports whether POST /api/v1/session accepts operator tokens.

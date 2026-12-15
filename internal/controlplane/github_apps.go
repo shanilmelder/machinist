@@ -63,22 +63,55 @@ func checkTokenLifetime(machinistConfig config.Config, loaded *factory.Factory) 
 	return nil
 }
 
-// githubApps picks the GitHub App that acts for a job. A job whose owner
-// brought an app of their own uses that app alone, and fails where it is not
-// installed. Every other job uses the shared github.app, if there is one.
+// githubActor is what acts on GitHub for a job: a GitHub App, or a member's
+// own token.
+type githubActor interface {
+	Token(ctx context.Context, repository string) (string, error)
+	CachedToken(ctx context.Context, repository string) (string, error)
+	Identity(ctx context.Context) (githubapp.Identity, error)
+}
+
+// personalToken is a personal access token a member linked on My Account. It
+// acts as their own GitHub account, on every repository it reaches.
+type personalToken struct {
+	value string
+	login string
+	// id is the account's numeric GitHub ID.
+	id string
+}
+
+func (p personalToken) Token(context.Context, string) (string, error)       { return p.value, nil }
+func (p personalToken) CachedToken(context.Context, string) (string, error) { return p.value, nil }
+
+// Identity is the account's own: GitHub ties commits to it by its noreply
+// address.
+func (p personalToken) Identity(context.Context) (githubapp.Identity, error) {
+	return githubapp.Identity{Slug: p.login, Name: p.login, Email: p.id + "+" + p.login + "@users.noreply.github.com"}, nil
+}
+
+// linkedGitHubToken returns the GitHub token a member linked, or nil.
+type linkedGitHubToken func(ctx context.Context, userID string) (*personalToken, error)
+
+// githubApps picks what acts on GitHub for a job. A job whose owner linked a
+// token of their own on My Account uses it; else one whose owner brought an
+// app of their own uses that app alone, and fails where it is not installed.
+// Every other job uses the shared github.app, if there is one.
 type githubApps struct {
 	shared *githubapp.App
 	// people are the apps in github.user_apps, by lower-case login.
 	people map[string]*userApp
 	// login returns the GitHub login of a Machinist user.
 	login func(ctx context.Context, userID string) (string, error)
+	// linked returns the token a member linked; nil when linking tokens is
+	// off.
+	linked linkedGitHubToken
 }
 
-func newGitHubApps(shared *githubapp.App, people []*userApp, store *tickets.Store) *githubApps {
-	if shared == nil && len(people) == 0 {
+func newGitHubApps(shared *githubapp.App, people []*userApp, store *tickets.Store, linked linkedGitHubToken) *githubApps {
+	if shared == nil && len(people) == 0 && linked == nil {
 		return nil
 	}
-	apps := &githubApps{shared: shared, people: make(map[string]*userApp, len(people))}
+	apps := &githubApps{shared: shared, people: make(map[string]*userApp, len(people)), linked: linked}
 	for _, person := range people {
 		apps.people[strings.ToLower(person.login)] = person
 	}
@@ -88,65 +121,77 @@ func newGitHubApps(shared *githubapp.App, people []*userApp, store *tickets.Stor
 	return apps
 }
 
-// forOwner returns the app that acts for a job owned by owner (empty for no
-// one), and the login of the person who brought it, or "" for the shared app.
-// It returns no app when none acts for the job.
-func (a *githubApps) forOwner(ctx context.Context, owner string) (*githubapp.App, string, error) {
+// forOwner returns what acts for a job owned by owner (empty for no one), and
+// says whose it is for errors: "" for the shared app. It returns nil when
+// nothing acts for the job.
+func (a *githubApps) forOwner(ctx context.Context, owner string) (githubActor, string, error) {
+	if owner != "" && a.linked != nil {
+		token, err := a.linked(ctx, owner)
+		if err != nil {
+			return nil, "", fmt.Errorf("read the job owner's linked GitHub token: %w", err)
+		}
+		if token != nil {
+			return *token, "@" + token.login + "'s linked GitHub token", nil
+		}
+	}
 	if owner != "" && len(a.people) > 0 && a.login != nil {
 		login, err := a.login(ctx, owner)
 		if err != nil && !errors.Is(err, tickets.ErrNotFound) {
 			return nil, "", fmt.Errorf("look up the job owner's GitHub login: %w", err)
 		}
 		if person, ok := a.people[strings.ToLower(login)]; ok && login != "" {
-			return person.app, person.login, nil
+			return person.app, fmt.Sprintf("%s's GitHub App (github.user_apps.%s)", person.login, person.login), nil
 		}
+	}
+	if a.shared == nil {
+		return nil, "", nil
 	}
 	return a.shared, "", nil
 }
 
 // token makes a new token for a run, as engine.TokenMinter.
 func (a *githubApps) token(ctx context.Context, owner, repository string) (string, error) {
-	app, login, err := a.forOwner(ctx, owner)
+	actor, whose, err := a.forOwner(ctx, owner)
 	if err != nil {
 		return "", err
 	}
-	if app == nil {
+	if actor == nil {
 		return "", engine.ErrNoGitHubApp
 	}
-	token, err := app.Token(ctx, repository)
-	if err != nil && login != "" {
-		return "", fmt.Errorf("%s's GitHub App (github.user_apps.%s): %w", login, login, err)
+	token, err := actor.Token(ctx, repository)
+	if err != nil && whose != "" {
+		return "", fmt.Errorf("%s: %w", whose, err)
 	}
 	return token, err
 }
 
-// identity is the bot account a job's runs commit as, as engine.IdentityFinder.
+// identity is the account a job's runs commit as, as engine.IdentityFinder.
 func (a *githubApps) identity(ctx context.Context, owner, _ string) (string, string, error) {
-	app, login, err := a.forOwner(ctx, owner)
+	actor, whose, err := a.forOwner(ctx, owner)
 	if err != nil {
 		return "", "", err
 	}
-	if app == nil {
+	if actor == nil {
 		return "", "", engine.ErrNoGitHubApp
 	}
-	found, err := app.Identity(ctx)
-	if err != nil && login != "" {
-		return "", "", fmt.Errorf("%s's GitHub App (github.user_apps.%s): %w", login, login, err)
+	found, err := actor.Identity(ctx)
+	if err != nil && whose != "" {
+		return "", "", fmt.Errorf("%s: %w", whose, err)
 	}
 	return found.Name, found.Email, err
 }
 
 // cachedToken is the token for the control plane's own GitHub calls, made for
-// the job owner ghclient.ForOwner put in ctx. It is "" when no app acts for the
-// call, and the control plane then uses its own GH_TOKEN.
+// the job owner ghclient.ForOwner put in ctx. It is "" when nothing acts for
+// the call, and the control plane then uses its own GH_TOKEN.
 func (a *githubApps) cachedToken(ctx context.Context, repository string) (string, error) {
-	app, login, err := a.forOwner(ctx, ghclient.OwnerOf(ctx))
-	if err != nil || app == nil {
+	actor, whose, err := a.forOwner(ctx, ghclient.OwnerOf(ctx))
+	if err != nil || actor == nil {
 		return "", err
 	}
-	token, err := app.CachedToken(ctx, repository)
-	if err != nil && login != "" {
-		return "", fmt.Errorf("%s's GitHub App (github.user_apps.%s): %w", login, login, err)
+	token, err := actor.CachedToken(ctx, repository)
+	if err != nil && whose != "" {
+		return "", fmt.Errorf("%s: %w", whose, err)
 	}
 	return token, err
 }

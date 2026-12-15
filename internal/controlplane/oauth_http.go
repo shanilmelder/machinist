@@ -96,11 +96,18 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if cfg.Auth.Microsoft.Enabled {
 		methods = append(methods, "microsoft")
 	}
+	resetByEmail := false
+	if cfg.Auth.Password.Enabled {
+		methods = append(methods, "password")
+		sender, mailErr := s.currentMailer(r.Context())
+		resetByEmail = mailErr == nil && sender != nil
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"authenticated":        err == nil,
 		"methods":              methods,
 		"token_signin_enabled": cfg.Auth.TokenSigninEnabled(),
+		"password_reset_email": resetByEmail,
 	})
 }
 
@@ -207,7 +214,7 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !cfg.Auth.PeopleSignIn() {
-		writeError(w, http.StatusNotFound, errors.New("signing in with GitHub or Microsoft is not enabled on this instance"))
+		writeError(w, http.StatusNotFound, errors.New("signing in with an account of your own is not enabled on this instance"))
 		return
 	}
 	var req struct {
@@ -246,14 +253,21 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 	if cfg.Auth.Microsoft.Enabled && inv.GitHubLogin == "" {
 		starts["microsoft"] = "/auth/microsoft/start"
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
+	// Only an email invite takes a password: following its link proves the
+	// person holds the address they will sign in with.
+	reply := map[string]any{
 		"valid":       true,
 		"role":        inv.Role,
 		"target_hint": hint,
 		"start_url":   starts["github"],
 		"start_urls":  starts,
-	})
+		"password":    cfg.Auth.Password.Enabled && inv.GitHubLogin == "",
+	}
+	if inv.GitHubLogin == "" {
+		reply["email"] = inv.Email
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, reply)
 }
 
 func (s *Server) githubOAuthStart(w http.ResponseWriter, r *http.Request) {
@@ -425,10 +439,6 @@ func (s *Server) fetchGitHubOAuthProfile(ctx context.Context, cfg config.Config,
 	if oauthBase == "" {
 		oauthBase = defaultGitHubOAuthBase
 	}
-	apiBase := s.githubAPIBase
-	if apiBase == "" {
-		apiBase = defaultGitHubAPIBase
-	}
 
 	callbackURL := strings.TrimRight(cfg.Server.PublicURL, "/") + "/auth/github/callback"
 	form := url.Values{
@@ -468,21 +478,38 @@ func (s *Server) fetchGitHubOAuthProfile(ctx context.Context, cfg config.Config,
 	// immediately discarded when this function returns — never stored or logged.
 	accessToken := tokenBody.AccessToken
 
+	profile, _, err := s.githubProfile(ctx, accessToken)
+	return profile, err
+}
+
+// githubProfile reads who a GitHub token is for, with the verified email
+// addresses GitHub lets it see. emailsRead is false when the token may not
+// read them, as a fine-grained token without the Email addresses permission.
+func (s *Server) githubProfile(ctx context.Context, accessToken string) (profile tickets.GitHubProfile, emailsRead bool, err error) {
+	httpClient := s.oauthHTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 10 * time.Second}
+	}
+	apiBase := s.githubAPIBase
+	if apiBase == "" {
+		apiBase = defaultGitHubAPIBase
+	}
+
 	// 1. GET /user — immutable numeric ID, login, name, avatar_url (ignore unverified .email).
 	userReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/user", nil)
 	if err != nil {
-		return tickets.GitHubProfile{}, err
+		return tickets.GitHubProfile{}, false, err
 	}
 	userReq.Header.Set("Authorization", "Bearer "+accessToken)
 	userReq.Header.Set("Accept", "application/vnd.github+json")
 	userReq.Header.Set("User-Agent", "machinist")
 	userResp, err := httpClient.Do(userReq)
 	if err != nil {
-		return tickets.GitHubProfile{}, err
+		return tickets.GitHubProfile{}, false, err
 	}
 	defer userResp.Body.Close()
 	if userResp.StatusCode != http.StatusOK {
-		return tickets.GitHubProfile{}, fmt.Errorf("github /user status %d", userResp.StatusCode)
+		return tickets.GitHubProfile{}, false, fmt.Errorf("github /user status %d", userResp.StatusCode)
 	}
 	var ghUser struct {
 		ID        int64  `json:"id"`
@@ -491,10 +518,10 @@ func (s *Server) fetchGitHubOAuthProfile(ctx context.Context, cfg config.Config,
 		AvatarURL string `json:"avatar_url"`
 	}
 	if err := json.NewDecoder(io.LimitReader(userResp.Body, 128<<10)).Decode(&ghUser); err != nil {
-		return tickets.GitHubProfile{}, err
+		return tickets.GitHubProfile{}, false, err
 	}
 	if ghUser.ID <= 0 || strings.TrimSpace(ghUser.Login) == "" {
-		return tickets.GitHubProfile{}, errors.New("github /user missing id or login")
+		return tickets.GitHubProfile{}, false, errors.New("github /user missing id or login")
 	}
 
 	// 2. GET /user/emails — verified emails only (preferring primary && verified).
@@ -502,24 +529,25 @@ func (s *Server) fetchGitHubOAuthProfile(ctx context.Context, cfg config.Config,
 	var primaryEmail string
 	emailsReq, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(apiBase, "/")+"/user/emails", nil)
 	if err != nil {
-		return tickets.GitHubProfile{}, err
+		return tickets.GitHubProfile{}, false, err
 	}
 	emailsReq.Header.Set("Authorization", "Bearer "+accessToken)
 	emailsReq.Header.Set("Accept", "application/vnd.github+json")
 	emailsReq.Header.Set("User-Agent", "machinist")
 	emailsResp, err := httpClient.Do(emailsReq)
 	if err != nil {
-		return tickets.GitHubProfile{}, err
+		return tickets.GitHubProfile{}, false, err
 	}
 	defer emailsResp.Body.Close()
-	if emailsResp.StatusCode == http.StatusOK {
+	emailsRead = emailsResp.StatusCode == http.StatusOK
+	if emailsRead {
 		var ghEmails []struct {
 			Email    string `json:"email"`
 			Primary  bool   `json:"primary"`
 			Verified bool   `json:"verified"`
 		}
 		if err := json.NewDecoder(io.LimitReader(emailsResp.Body, 256<<10)).Decode(&ghEmails); err != nil {
-			return tickets.GitHubProfile{}, err
+			return tickets.GitHubProfile{}, false, err
 		}
 		for _, em := range ghEmails {
 			if !em.Verified {
@@ -543,5 +571,5 @@ func (s *Server) fetchGitHubOAuthProfile(ctx context.Context, cfg config.Config,
 		AvatarURL:      ghUser.AvatarURL,
 		PrimaryEmail:   primaryEmail,
 		VerifiedEmails: verifiedEmails,
-	}, nil
+	}, emailsRead, nil
 }

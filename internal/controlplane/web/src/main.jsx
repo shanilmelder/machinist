@@ -6,7 +6,7 @@ import { Brand } from "@/components/ui/brand";
 import { cn } from "@/lib/utils";
 import { redirectFor, routeFromHash, settingsHref } from "@/routes";
 import { createStatusLoader } from "@/status-loader";
-import { memberName } from "./accounts.js";
+import { memberName, resetSecret } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { AutomationsPage } from "./automations-view.jsx";
 import { DashboardPage } from "./dashboard-page.jsx";
@@ -110,6 +110,8 @@ function App() {
   const [route, setRoute] = useState(() => routeFromHash(followRedirect("admin"), "admin"));
   const [setup, setSetup] = useState(null);
   const [signingOut, setSigningOut] = useState(false);
+  // resetting is whether this page opened on a password reset link.
+  const [resetting, setResetting] = useState(() => Boolean(resetSecret(window.location.hash)));
   const signedOut = useCallback(() => {
     clearSettingsCache();
     setSetup(null);
@@ -138,6 +140,7 @@ function App() {
       setAuthStatus({
         methods: Array.isArray(found.methods) ? found.methods : [],
         token_signin_enabled: Boolean(found.token_signin_enabled),
+        password_reset_email: Boolean(found.password_reset_email),
       });
       if (!found.authenticated) {
         signedOut();
@@ -215,7 +218,9 @@ function App() {
   }
 
   if (!session.checked) return <AppBootSkeleton />;
-  if (!session.signedIn) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={checkSession} />;
+  // A reset link opens on the sign-in card even in a browser signed in as
+  // someone: whoever follows it chooses that account's password.
+  if (!session.signedIn || resetting) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={() => { setResetting(false); return checkSession(); }} onResetDone={() => setResetting(false)} />;
   const active = route.view === "job" || route.view === "project" ? "projects" : route.view;
   const user = session.me?.user;
   const handle = user ? (user.github_login ? `@${user.github_login}` : memberName(user)) : session.me?.token_name;

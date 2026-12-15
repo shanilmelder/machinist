@@ -61,6 +61,12 @@ func newFakeGitHubOAuth(t *testing.T) *fakeGitHubOAuth {
 			fg.mu.Lock()
 			em := fg.emails
 			fg.mu.Unlock()
+			if em == nil {
+				// As for a fine-grained token without the Email addresses
+				// permission.
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(em)
 		default:
