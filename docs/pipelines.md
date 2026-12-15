@@ -50,11 +50,17 @@ itself changes no code:
 
 1. `checkout` clones the repository so the planner can read it.
 2. `plan` runs the `planner` agent, which may only read files and write its plan. It writes
-   `plan.md`: up to 12 tasks, each one small pull request with the whole prompt for the agent
-   that will do it, and the tasks it waits on.
-3. `approve-plan` pauses the job. Read `plan.md` in the job's **Gate** panel and approve it,
+   `plan.md`: the whole goal in one plan, up to 100 tasks, each one small pull request with
+   the whole prompt for the agent that will do it, and the tasks it waits on. Because the
+   whole backlog is one plan, any task can wait on any earlier one.
+3. `plan-summary` runs `machinist plan-summary`, which checks that the plan will file, so a
+   malformed plan fails here rather than after you approve it, and writes `plan-summary.md`
+   for the gate: the plan itself, or, when the plan is larger than a gate shows (64 KiB), its
+   introduction and each task's title and blockers. The pipeline keeps `plan.md`
+   (`keep: [plan.md]`), so the next step still has the whole plan.
+4. `approve-plan` pauses the job. Read the plan in the job's **Gate** panel and approve it,
    or deny it and start again with a clearer goal.
-4. `file-issues` runs `machinist file-issues`, which files each task as an issue in the job's
+5. `file-issues` runs `machinist file-issues`, which files each task as an issue in the job's
    repository, in order, with the step's own GitHub token. Each issue says which issues block
    it, and is linked to them as GitHub's "blocked by" relation where the repository has issue
    dependencies. A task whose title an open issue already has keeps that issue, so running it
@@ -62,7 +68,8 @@ itself changes no code:
    posts on the GitHub issue the job came from, and each issue says it is part of that one.
 
 Machinist then works the issues in order, with no labeling from you. The step hands the
-issues it filed to Machinist as its `filed_issues` output, and on each poll the GitHub
+issues it filed to Machinist as its `filed_issues` output (spread over `filed_issues_2` and
+on when the list is longer than one output holds), and on each poll the GitHub
 Issues source starts every issue whose blockers have all closed: the unblocked ones at once,
 then each blocked one as the pull requests it waits on merge. Issues with no blockers between
 them run side by side. Each runs the pipeline its `pipeline:<name>` label names, or

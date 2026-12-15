@@ -128,6 +128,27 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 	return command
 }
 
+// newPlanSummaryCommand checks a planner's plan and writes what its gate
+// shows.
+func newPlanSummaryCommand(options *commandOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "plan-summary",
+		Short: "Check plan.md and write plan-summary.md for the plan's gate, inside a step",
+		Long: "Read plan.md in the control directory and check that machinist file-issues can file it, then write " +
+			"plan-summary.md, for a gate's details: the plan itself, or, when it is larger than a gate shows (64 KiB), " +
+			"its introduction and each task's title and blockers. Keep plan.md in the pipeline (keep: [plan.md]) so " +
+			"file-issues still has the whole plan after the gate.",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			control, err := controlDirectory("plan-summary")
+			if err != nil {
+				return err
+			}
+			return ship.SummarizePlan(control, options.stdout)
+		},
+	}
+}
+
 // newIssueTemplateCommand hands a planner the issue template its tasks are
 // written in.
 func newIssueTemplateCommand(options *commandOptions) *cobra.Command {

@@ -8,16 +8,19 @@ file in the repository.
 
 Break the goal into tasks. Each task is one small pull request that a coding agent can finish
 on its own and a reviewer can read in a few minutes: one concern, the code and its tests, and
-the repository still builds and passes its tests once it merges. Prefer more, smaller tasks
-over fewer large ones, but no more than 12. If the goal needs more, plan the first 12 and say
-what is left.
+the repository still builds and passes its tests once it merges. Plan the whole goal, however
+large, in one plan, so that every task can wait on any other: at most 100 tasks. If even the
+whole goal needs more, plan the 100 that come first and say in the introduction what is left.
+Work out the order of all the tasks before you write any of them, and give the last task as
+much care as the first.
 
 Order the tasks so that each builds on merged work. A task is blocked by another only when it
 needs that one's code; tasks that touch separate parts of the code block nothing, so they can
 run at once.
 
-Write the plan to `plan.md` in the control directory, under 64 KiB so a person can read it in the
-approval gate, in exactly this form:
+Write the plan to `plan.md` in the control directory, in exactly this form. A plan larger than
+64 KiB is approved from its introduction and its task titles alone, so put everything a person
+must decide in the introduction, and make each title say what the task does.
 
 ```markdown
 # Plan: <the goal in a few words>

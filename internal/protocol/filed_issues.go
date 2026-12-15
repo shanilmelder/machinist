@@ -12,8 +12,17 @@ import (
 // waits on. Machinist starts each issue once those are closed.
 const FiledIssuesOutput = "filed_issues"
 
-// MaxFiledIssues caps the issues one plan may hand to Machinist.
-const MaxFiledIssues = 20
+// MaxFiledIssues caps the issues one plan may hand to Machinist: enough for
+// a whole backlog, planned at once.
+const MaxFiledIssues = 100
+
+// filedIssuesPartBytes is the most one part of the list holds: a step
+// output's value is at most 1 KiB (flow.MaxOutputValueBytes).
+const filedIssuesPartBytes = 1024
+
+// maxFiledIssuesParts caps the outputs the list spreads over. A step sets at
+// most 32 outputs (flow.MaxOutputs), and the list needs far fewer.
+const maxFiledIssuesParts = 16
 
 // FiledIssue is one issue a plan filed, and the issues of the same plan that
 // must close before it starts.
@@ -39,6 +48,55 @@ func FormatFiledIssues(issues []FiledIssue) string {
 		entries[i] = entry
 	}
 	return strings.Join(entries, " ")
+}
+
+// FiledIssuesOutputs writes issues as the filed_issues outputs. A list
+// longer than one output's value spreads over filed_issues, filed_issues_2,
+// filed_issues_3 and on, each ending at an entry, in order.
+func FiledIssuesOutputs(issues []FiledIssue) map[string]string {
+	outputs := map[string]string{}
+	var part strings.Builder
+	flush := func() {
+		if part.Len() == 0 {
+			return
+		}
+		name := FiledIssuesOutput
+		if len(outputs) > 0 {
+			name = fmt.Sprintf("%s_%d", FiledIssuesOutput, len(outputs)+1)
+		}
+		outputs[name] = part.String()
+		part.Reset()
+	}
+	for _, entry := range strings.Fields(FormatFiledIssues(issues)) {
+		if part.Len() > 0 && part.Len()+1+len(entry) > filedIssuesPartBytes {
+			flush()
+		}
+		if part.Len() > 0 {
+			part.WriteByte(' ')
+		}
+		part.WriteString(entry)
+	}
+	flush()
+	return outputs
+}
+
+// JoinFiledIssues reads the filed_issues outputs of a step back into one
+// list: filed_issues, then filed_issues_2 and on, while they last. ok is false
+// when the step set none.
+func JoinFiledIssues(outputs map[string]string) (value string, ok bool) {
+	first, ok := outputs[FiledIssuesOutput]
+	if !ok {
+		return "", false
+	}
+	parts := []string{first}
+	for index := 2; index <= maxFiledIssuesParts; index++ {
+		part, found := outputs[fmt.Sprintf("%s_%d", FiledIssuesOutput, index)]
+		if !found {
+			break
+		}
+		parts = append(parts, part)
+	}
+	return strings.Join(parts, " "), true
 }
 
 // ParseFiledIssues reads a filed_issues output. Every issue an entry waits on
