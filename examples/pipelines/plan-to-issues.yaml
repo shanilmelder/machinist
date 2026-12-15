@@ -1,8 +1,16 @@
 # Plan, then file issues: a planner agent breaks a goal too large for one pull
-# request, up to a whole application's backlog, into small tasks (at most 100), a person approves the plan, and `machinist
-# file-issues` files each task with what blocks it: as a GitHub issue in the
-# job's repository, or, on Azure DevOps, as an Azure Boards work item in the
-# repository's project. The job changes no code itself.
+# request, up to a whole application's backlog, into small tasks (at most 300),
+# a person approves them, and `machinist file-issues` files each task with what
+# blocks it: as a GitHub issue in the job's repository, or, on Azure DevOps, as
+# an Azure Boards work item in the repository's project. The job changes no
+# code itself.
+#
+# The plan is approved and filed in batches of batch_size tasks, round a loop:
+# the planner outlines the whole goal and writes the first batch in full, a
+# person approves it and it is filed, then the planner writes the next batch,
+# and so on. The first tasks start long before the last are planned, and a
+# person reads a batch at a time. Set batch_size to 100 to approve the whole
+# plan at once.
 #
 # Once the plan is approved and filed, Machinist starts each task's job when
 # the tasks it is blocked by are done: the unblocked ones at once, the rest as
@@ -21,10 +29,12 @@
 # template of that name in .github/ISSUE_TEMPLATE wins; else Machinist's shared
 # prompt prompts/<name>.md, edited in Settings -> Pipelines and agents.
 description: Break a large goal into small tasks, wait for a person to approve the plan, then file each task as a GitHub issue or Azure Boards work item for Machinist to work in order.
-timeout: 2h
+timeout: 4h
 rules: [rules]
-# The whole plan, past the gate: a large plan's gate shows only its index.
-keep: [plan.md]
+# What lasts across each batch's gate: the whole plan, the batch being
+# approved, the issues earlier batches filed, and the issue template the
+# planner writes each batch in.
+keep: [plan.md, batch.json, filed-issues.json, issue-template.md]
 
 inputs:
   template:
@@ -33,6 +43,9 @@ inputs:
   work_item_type:
     description: On Azure DevOps, the work item type to file each task as, such as User Story; empty for the project process's type for product work
     default: ""
+  batch_size:
+    description: How many tasks the planner writes in full, a person approves and Machinist files at a time; a larger plan takes several rounds, at most 10
+    default: "20"
 steps:
   - name: checkout
     timeout: 5m
@@ -45,30 +58,42 @@ steps:
         machinist issue-template "$MACHINIST_INPUT_TEMPLATE"
       fi
 
-  - name: plan
-    timeout: 60m
-    agent: planner
+  - name: batches
+    loop:
+      # Keep plan-batch's --rounds the same: a batch grows to fit the rounds left.
+      max: 10
+      until: steps.file-issues.outputs.remaining == '0'
+      steps:
+        # Chooses the tasks after those already filed, and writes the
+        # planner's brief, batch.md.
+        - name: next-batch
+          timeout: 1m
+          run: machinist plan-batch --size "$MACHINIST_INPUT_BATCH_SIZE" --rounds 10
 
-  # Checks the plan will file, and writes what the gate shows: the plan, or,
-  # when it is larger than a gate shows, each task by title.
-  - name: plan-summary
-    timeout: 1m
-    run: machinist plan-summary
+        - name: plan
+          timeout: 60m
+          agent: planner
 
-  - name: approve-plan
-    gate:
-      message: File these tasks?
-      details: plan-summary.md
-      timeout: 72h
+        # Checks the plan will file, and writes what the gate shows: this
+        # batch's tasks in full, and the later ones by title.
+        - name: plan-summary
+          timeout: 1m
+          run: machinist plan-summary --batch
 
-  - name: file-issues
-    timeout: 30m
-    run: |
-      set --
-      if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
-        set -- "$@" --template "$MACHINIST_INPUT_TEMPLATE"
-      fi
-      if [ -n "$MACHINIST_INPUT_WORK_ITEM_TYPE" ]; then
-        set -- "$@" --type "$MACHINIST_INPUT_WORK_ITEM_TYPE"
-      fi
-      machinist file-issues "$@"
+        - name: approve-plan
+          gate:
+            message: File these tasks?
+            details: plan-summary.md
+            timeout: 72h
+
+        - name: file-issues
+          timeout: 30m
+          run: |
+            set -- --batch
+            if [ -n "$MACHINIST_INPUT_TEMPLATE" ]; then
+              set -- "$@" --template "$MACHINIST_INPUT_TEMPLATE"
+            fi
+            if [ -n "$MACHINIST_INPUT_WORK_ITEM_TYPE" ]; then
+              set -- "$@" --type "$MACHINIST_INPUT_WORK_ITEM_TYPE"
+            fi
+            machinist file-issues "$@"

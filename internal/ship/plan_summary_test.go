@@ -17,7 +17,7 @@ func summarize(t *testing.T, plan string) (string, error) {
 	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(plan), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SummarizePlan(control, io.Discard); err != nil {
+	if err := SummarizePlan(control, false, io.Discard); err != nil {
 		return "", err
 	}
 	summary, err := os.ReadFile(filepath.Join(control, PlanSummaryFile))

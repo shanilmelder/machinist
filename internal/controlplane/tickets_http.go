@@ -518,6 +518,29 @@ func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string) [
 	return stepViews(loaded, preset.WithOverride(harnessName, model))
 }
 
+// stepAfterGate is the step a run resumes from once a person approves the
+// gate step gate: the step after it, at the top of the pipeline or among the
+// steps of the loop that holds it.
+func stepAfterGate(preset factory.Preset, gate string) (string, error) {
+	steps := preset.Steps
+	index := presetStepIndex(preset, gate)
+	if index < 0 {
+		if top := runner.TopStep(preset.Steps, gate); top >= 0 && preset.Steps[top].Loop != nil {
+			steps = preset.Steps[top].Loop.Steps
+			index = slices.IndexFunc(steps, func(step runner.Step) bool { return step.Name == gate })
+		}
+	}
+	switch {
+	case index < 0:
+		return "", fmt.Errorf("gate step %q is no longer in pipeline %q", gate, preset.Name)
+	case steps[index].Gate == nil:
+		return "", fmt.Errorf("step %q in pipeline %q is no longer a gate", gate, preset.Name)
+	case index+1 >= len(steps):
+		return "", fmt.Errorf("gate step %q has no following step in pipeline %q", gate, preset.Name)
+	}
+	return steps[index+1].Name, nil
+}
+
 func presetStepIndex(preset factory.Preset, name string) int {
 	for index, step := range preset.Steps {
 		if step.Name == name {
@@ -679,17 +702,10 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	if !ok {
 		return tickets.Ticket{}, fmt.Errorf("%w: pipeline %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
 	}
-	gateIdx := presetStepIndex(preset, gateStep)
-	if gateIdx < 0 {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	nextStep, err := stepAfterGate(preset, gateStep)
+	if err != nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: %w; cancel this job instead", errGateUnresumable, err)
 	}
-	if preset.Steps[gateIdx].Gate == nil {
-		return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
-	}
-	if gateIdx+1 >= len(preset.Steps) {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
-	}
-	nextStep := preset.Steps[gateIdx+1].Name
 	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
 	if err != nil {
 		return tickets.Ticket{}, err

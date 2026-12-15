@@ -299,7 +299,9 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	resumeIdx := -1
 	checkoutIdx := -1
 	if request.ResumeFromStep != "" {
-		resumeIdx = stepIndex(request.Steps, request.ResumeFromStep)
+		// A gate among a loop's steps resumes the run at the loop, which
+		// goes on from the step after the gate.
+		resumeIdx = TopStep(request.Steps, request.ResumeFromStep)
 		if resumeIdx < 0 {
 			_ = log.close()
 			return RunResult{State: StateFailed, Error: fmt.Sprintf("resume step %q is not in the preset", request.ResumeFromStep), Stages: allStages()}
@@ -379,35 +381,14 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 				break
 			}
 			_ = log.append("step.started", "", "name="+step.Name)
-			var details string
-			var extraFiles []string
-			if step.Gate.Details != "" {
-				if !protocol.ValidControlFileName(step.Gate.Details) {
-					fail(index, fmt.Sprintf("invalid gate details filename %q", step.Gate.Details))
-					break
-				}
-				var readErr error
-				details, readErr = readControlFile(workspace.Control, step.Gate.Details)
-				if readErr != nil {
-					fail(index, fmt.Sprintf("read gate details %s: %v", step.Gate.Details, readErr))
-					break
-				}
-				extraFiles = append(extraFiles, step.Gate.Details)
-			}
-			cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, request.Keep, extraFiles...)
-			if cpErr != nil {
-				if errors.Is(cpErr, errCheckpointTooLarge) {
-					fail(index, fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, cpErr))
-				} else {
-					fail(index, fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, cpErr))
-				}
+			pause, message := pauseAtGate(request, workspace, step)
+			if message != "" {
+				fail(index, message)
 				break
 			}
 			entry.State = protocol.StageWaiting
 			output.State = StateWaiting
-			output.GateStep = step.Name
-			output.GateDetails = details
-			output.Checkpoint = cp
+			output.GateStep, output.GateDetails, output.Checkpoint = pause.step, pause.details, pause.checkpoint
 			break
 		}
 		if step.Trigger != nil {
@@ -463,12 +444,24 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		case len(step.Parallel) > 0:
 			done = runGroup(ctx, request, step, workspace, dataDirectory, log, deadline, steps, stagesOf(index))
 		case step.Loop != nil:
-			done = runLoop(ctx, request, step, workspace, dataDirectory, log, deadline, steps, &stages[index], overBudget)
+			resumeAt := ""
+			if index == resumeIdx && request.ResumeFromStep != step.Name {
+				resumeAt = request.ResumeFromStep
+			}
+			done = runLoop(ctx, request, step, workspace, dataDirectory, log, deadline, steps, &stages[index], overBudget, resumeAt)
 			// A loop adds its steps' stages as it goes.
 			entry = &stages[index][0]
 		default:
 			done = runCommand(ctx, request, step, workspace, dataDirectory, log, deadline, workspace.Control, entry)
 			done.by = step.Name
+		}
+		if done.gate != nil {
+			// The loop waits at one of its gates: the run pauses there, and
+			// the loop is not over. A loop hides nothing of its own.
+			_ = restoreHidden()
+			output.State = StateWaiting
+			output.GateStep, output.GateDetails, output.Checkpoint = done.gate.step, done.gate.details, done.gate.checkpoint
+			break
 		}
 		// The hidden paths come back whatever the step did. If they cannot,
 		// the run ends here, even with continue_on_error, so no later step
@@ -745,6 +738,43 @@ type stepDone struct {
 	stop, by string
 	// skipped is a group none of whose branches ran.
 	skipped bool
+	// gate is where a loop paused the run, at one of its gates.
+	gate *gatePause
+}
+
+// gatePause is a run paused at a gate: the gate, what its details file
+// says, and the workspace saved to resume from.
+type gatePause struct {
+	step       string
+	details    string
+	checkpoint *protocol.Checkpoint
+}
+
+// pauseAtGate reads the gate's details and saves the workspace, so the run
+// can stop at the gate and resume after it. message says why it cannot.
+func pauseAtGate(request RunRequest, workspace Workspace, step Step) (gatePause, string) {
+	pause := gatePause{step: step.Name}
+	var extraFiles []string
+	if step.Gate.Details != "" {
+		if !protocol.ValidControlFileName(step.Gate.Details) {
+			return pause, fmt.Sprintf("invalid gate details filename %q", step.Gate.Details)
+		}
+		details, err := readControlFile(workspace.Control, step.Gate.Details)
+		if err != nil {
+			return pause, fmt.Sprintf("read gate details %s: %v", step.Gate.Details, err)
+		}
+		pause.details = details
+		extraFiles = append(extraFiles, step.Gate.Details)
+	}
+	checkpoint, err := captureCheckpoint(workspace, request.Branch, request.BaseBranch, step.Name, request.Keep, extraFiles...)
+	if err != nil {
+		if errors.Is(err, errCheckpointTooLarge) {
+			return pause, fmt.Sprintf("cannot pause at gate %s: workspace checkpoint exceeds the %d MiB limit (%v)", step.Name, protocol.MaxPatchBytes>>20, err)
+		}
+		return pause, fmt.Sprintf("cannot pause at gate %s: capture workspace checkpoint: %v", step.Name, err)
+	}
+	pause.checkpoint = checkpoint
+	return pause, ""
 }
 
 // runCommand runs one command step with its MACHINIST_OUTPUT, MACHINIST_STOP
@@ -930,7 +960,11 @@ func runGroup(ctx context.Context, request RunRequest, group Step, workspace Wor
 // adds a stage for each of its steps to stages, after the loop's own. A step
 // that fails without continue_on_error fails the loop, and one that stops
 // the run ends it. overBudget is checked before each step starts.
-func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, steps *stepFlow, stages *[]protocol.StageResult, overBudget func() error) stepDone {
+//
+// A gate among the loop's steps pauses the run: the loop returns where it
+// waits. resumeAt, when set, is the step after a gate a person approved, and
+// the loop goes on from it, the same time round as it paused.
+func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Workspace, dataDirectory string, log *eventLog, deadline time.Time, steps *stepFlow, stages *[]protocol.StageResult, overBudget func() error, resumeAt string) stepDone {
 	started := time.Now()
 	_ = log.forStep(loop.Name).append("step.started", "", "name="+loop.Name)
 	// The loop's steps show each time they run, not once beforehand.
@@ -956,16 +990,38 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 	}
 	iteration := 0
 	outputs := func() map[string]string { return map[string]string{"iteration": strconv.Itoa(iteration)} }
+	if resumeAt != "" {
+		// The time round the loop paused in, which steps.json kept.
+		iteration, err = strconv.Atoi(steps.state.Steps[loop.Name].Outputs["iteration"])
+		if err != nil || iteration < 1 || iteration > loop.Loop.Max {
+			return finish(stepDone{}, StateFailed, fmt.Sprintf("resume at %s: the saved checkpoint does not say which time round the loop paused in", resumeAt))
+		}
+		iteration--
+	}
 	for iteration < loop.Loop.Max {
 		iteration++
-		// Conditions in the loop read how many times it has started.
-		if err := steps.record(loop.Name, "", outputs()); err != nil {
-			return finish(stepDone{outputs: outputs()}, StateFailed, fmt.Sprintf("save %s: %v", protocol.StepsFile, err))
+		if resumeAt == "" {
+			// Conditions in the loop read how many times it has started.
+			if err := steps.record(loop.Name, "", outputs()); err != nil {
+				return finish(stepDone{outputs: outputs()}, StateFailed, fmt.Sprintf("save %s: %v", protocol.StepsFile, err))
+			}
 		}
 		environment := append(slices.Clone(workspace.Environment), "MACHINIST_ITERATION="+strconv.Itoa(iteration))
 		for _, step := range loop.Loop.Steps {
-			*stages = append(*stages, protocol.StageResult{Name: step.Name, Kind: "step", State: protocol.StageSkipped, Group: loop.Name, Iteration: iteration})
+			kind := "step"
+			if step.Gate != nil {
+				kind = "gate"
+			}
+			*stages = append(*stages, protocol.StageResult{Name: step.Name, Kind: kind, State: protocol.StageSkipped, Group: loop.Name, Iteration: iteration})
 			position := len(*stages) - 1
+			if resumeAt != "" {
+				// This time round ran up to a gate in an earlier run.
+				if step.Name != resumeAt {
+					(*stages)[position].Outcome = protocol.StageOutcomeResumed
+					continue
+				}
+				resumeAt = ""
+			}
 			stage := func() *protocol.StageResult { return &(*stages)[position] }
 			// failed ends the loop at this step, naming the time round.
 			failed := func(done stepDone, message string) stepDone {
@@ -988,6 +1044,24 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 				_ = view.append("step.skipped", "", "name="+step.Name)
 				_ = steps.record(step.Name, flow.OutcomeSkipped, nil)
 				continue
+			}
+			if step.Gate != nil {
+				if ctx.Err() != nil {
+					stage().State, stage().Error = string(StateCancelled), "run cancelled"
+					return failed(stepDone{state: StateCancelled, err: ctx.Err()}, "run cancelled")
+				}
+				_ = view.append("step.started", "", "name="+step.Name)
+				pause, message := pauseAtGate(request, workspace, step)
+				if message != "" {
+					stage().State, stage().Error = string(StateFailed), message
+					return failed(stepDone{state: StateFailed, err: errors.New(message)}, message)
+				}
+				stage().State = protocol.StageWaiting
+				entry := &(*stages)[0]
+				entry.DurationMillis = time.Since(started).Milliseconds()
+				entry.State = protocol.StageWaiting
+				entry.Detail = fmt.Sprintf("Waiting at %s the %s time round.", step.Name, ordinal(iteration))
+				return stepDone{state: StateWaiting, outputs: outputs(), gate: &pause}
 			}
 			restoreHidden, hideErr := hidePaths(ctx, workspace, step.Hide)
 			if hideErr != nil {

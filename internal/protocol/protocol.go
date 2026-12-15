@@ -71,10 +71,13 @@ const (
 	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
 	// MCP servers and gives each to the agents that use its server.
 	FeatureMCPOAuth = "mcp-oauth"
+	// FeatureLoopGates is a runner that pauses at a gate among a loop's
+	// steps, and resumes the loop at the step after it, the same time round.
+	FeatureLoopGates = "loop-gates"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates}
 
 // ContainerFeatures are the features only a runner that starts a container
 // for each job has.

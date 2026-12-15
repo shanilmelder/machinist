@@ -329,6 +329,23 @@ test("a loop and a budget are checked before saving", () => {
   assert.ok(problems.includes(`Budget "1.5" is not a whole number of tokens.`), problems);
 });
 
+test("a loop may wait at a gate each time round, but not as its last step", () => {
+  const spec = {
+    description: "Batches.",
+    steps: [{ name: "batches", loop: { max: 10, until: "steps.file.outputs.remaining == '0'", steps: [
+      { name: "plan", agent: "planner" },
+      { name: "approve", gate: { message: "File these?", details: "plan-summary.md" } },
+      { name: "file", run: "machinist file-issues --batch" },
+    ] } }],
+  };
+  const form = specToForm("batches", spec);
+  assert.equal(form.steps[0].branches[1].kind, "gate");
+  assert.deepEqual(formToSpec(form).steps[0].loop.steps[1], { name: "approve", gate: { message: "File these?", details: "plan-summary.md" } });
+  assert.ok(!formProblems(form).some(problem => problem.includes("gate")), formProblems(form));
+  form.steps[0].branches = form.steps[0].branches.slice(0, 2);
+  assert.ok(formProblems(form).includes("batches: a gate cannot be the loop's last step; put the step it lets run after it."), formProblems(form));
+});
+
 test("a Block step and a block's form survive the round trip", () => {
   const spec = { description: "Uses a block.", steps: [{ name: "build", agent: "implement" }, { name: "check", if: "steps.build.outcome == 'success'", uses: "review" }] };
   const form = specToForm("ship", spec);

@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, CircleAlert, Container, Database, EyeOff, FileText,
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { ConditionHint, kindIcons, StepFields } from "./pipeline-steps.jsx";
-import { blockStepKinds, branchKinds, stepKinds } from "./pipeline-editor.js";
+import { blockStepKinds, branchKinds, loopStepKinds, stepKinds } from "./pipeline-editor.js";
 import { addIf, addInside, append, baseKey, conditionOf, hasIf, ifAbove, ifId, ifWidth, isIf, removeIf, sizeOf, stepOfIf, canRemove, changeBase, changeKind, connect, detach, dropTarget, endId, findRow, insertAfter, layout, moveInto, moveOut, moveWithin, newRow, place, problemsOf, locked, mergeView, remove, room, startId, summary, unmergeView, updateRow, wires } from "./pipeline-canvas.js";
 import { endText, readinessText, resultWords } from "./pipeline-preview.js";
 import { PreviewInputs, StepScenario, findNode, resultIcons, useDryRun } from "./pipeline-preview.jsx";
@@ -439,7 +439,7 @@ function CanvasHelp({ form, base, inBlock, onSelect }) {
 function StepInspector({ found, form, base, problems, onChange, onSelect, onUndo, onIf, agents, files, pipelines, blocks, inBlock, disabled }) {
   const { row, parent, list } = found;
   const KindIcon = kindIcons[row.kind] || kindIcons.shell;
-  const kinds = parent ? branchKinds : inBlock ? blockStepKinds : stepKinds;
+  const kinds = parent ? (parent.kind === "loop" ? loopStepKinds : branchKinds) : inBlock ? blockStepKinds : stepKinds;
   // A step named as a base step takes its place: its name is the base step's.
   const replacing = Boolean(row.from);
   const update = patch => onChange(updateRow(form, row.key, patch));
@@ -694,7 +694,7 @@ function BranchEdge({ id, sourceX, sourceY, targetX, targetY, markerEnd, data })
 function InsertEdge({ id, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, markerEnd, data, selected }) {
   const [path, labelX, labelY] = getSmoothStepPath({ sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition, borderRadius: 10 });
   const [open, setOpen] = useState(false);
-  const kinds = data.inLoop ? branchKinds : withIf(stepKinds.filter(([kind]) => kind !== "block" || !data.inBlock));
+  const kinds = data.inLoop ? loopStepKinds : withIf(stepKinds.filter(([kind]) => kind !== "block" || !data.inBlock));
   return <>
     <BaseEdge id={id} path={path} markerEnd={markerEnd} className={selected ? "canvas-edge-selected" : undefined} />
     {!data.disabled && <EdgeLabelRenderer>

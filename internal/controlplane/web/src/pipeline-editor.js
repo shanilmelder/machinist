@@ -8,8 +8,8 @@ export const durationPattern = /^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$/;
 
 // A step does one of seven things. In a pipeline that extends another, a
 // step may also only change the base step of the same name. A group's
-// branches and a loop's steps are agent or shell steps, and a block's steps
-// cannot use another block.
+// branches are agent or shell steps, a loop's steps may also be gates, and a
+// block's steps cannot use another block.
 export const stepKinds = [
   ["agent", "Agent"],
   ["shell", "Shell"],
@@ -21,6 +21,7 @@ export const stepKinds = [
 ];
 export const blockStepKinds = stepKinds.filter(([kind]) => kind !== "block");
 export const branchKinds = stepKinds.filter(([kind]) => kind === "agent" || kind === "shell");
+export const loopStepKinds = stepKinds.filter(([kind]) => kind === "agent" || kind === "shell" || kind === "gate");
 
 // The limits on a group's branches.
 export const minBranches = 2;
@@ -645,6 +646,8 @@ export function formProblems(form, what = "pipeline") {
       if (!step.loopUntil.trim()) problems.push(`${label}: say when the loop is done, as in steps.review.outputs.verdict == 'accepted'.`);
       else if (step.loopUntil.includes('"')) problems.push(`${label}: write strings in a condition with single quotes, as in 'full'.`);
       if (step.branches.length < 1 || step.branches.length > maxLoopSteps) problems.push(`${label}: a loop has 1 to ${maxLoopSteps} steps.`);
+      // Approving a gate goes on with the step after it.
+      if (step.branches.at(-1)?.kind === "gate") problems.push(`${label}: a gate cannot be the loop's last step; put the step it lets run after it.`);
       step.branches.forEach((inner, at) => check(inner, at, label, true));
     }
   };

@@ -483,7 +483,7 @@ steps:
 ```
 
 A loop has a `name`, its `loop`, and may have `if` and `continue_on_error`. Its steps are
-`agent` or `run` steps with any of their fields, `hide` included; they cannot be gates,
+`agent` or `run` steps with any of their fields, `hide` included, or gates; they cannot be
 triggers, groups or loops, and their names are unique in the pipeline. The steps run at least
 once: put `if` on the loop to skip it.
 
@@ -496,6 +496,12 @@ once: put `if` on the loop to skip it.
   the loop's steps, itself included, as they last ran: the second time round, `fix` reads what
   `rereview` wrote the first time. `steps.<loop>.outputs.iteration` is the time round, from 1,
   and each loop step also gets it as `MACHINIST_ITERATION`.
+- **Gates.** A gate among a loop's steps pauses the job each time round it is reached, like any
+  [gate](#approval-gates): approve it and the run resumes at the step after it, the same time round, with
+  what `keep` saved. A gate cannot be a loop's last step, and the loop must come after
+  `checkout`. Use one to have a person approve each batch of work as it is ready, as
+  [`plan-to-issues`](pipelines.md#plan-then-file-issues) does. A pipeline with one runs only
+  on runners of the version that added it.
 - **On the job page**, the loop shows as one box with how many times it has gone round, and its
   steps are listed once for each time, numbered `#1`, `#2` and so on, each with its own output.
   A job that fails in a loop fails at the loop, and **Retry** runs it again from the first time.
@@ -765,6 +771,8 @@ Placement rules (checked after `extends` expansion):
 - A gate cannot be the **first** step of a pipeline.
 - A gate cannot be the **last** step of a pipeline.
 - If the pipeline has a `checkout` step, every gate must appear **after** `checkout`.
+- A gate may be one of a [loop's](#loops) steps, but not its last; it pauses the job each time
+  round, and approval resumes the loop at the step after it.
 
 How pause and resume work:
 

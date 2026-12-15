@@ -2,8 +2,10 @@ package runner
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -451,4 +453,66 @@ func TestGateDetailsValidationAndOptionalMissingFile(t *testing.T) {
 			t.Fatalf("unsafe .hidden was written: %v", err)
 		}
 	})
+}
+
+// A gate among a loop's steps pauses the run the time round it is reached,
+// and approval resumes the loop at the step after it, the same time round,
+// with what the earlier rounds kept.
+func TestALoopPausesAtItsGateAndResumesTheSameTimeRound(t *testing.T) {
+	bare := initBareRemote(t)
+	steps := func() []Step {
+		return []Step{
+			{Name: "checkout", Run: checkoutScript(bare)},
+			{Name: "batches", Loop: &Loop{Max: 5, Until: "steps.file.outputs.remaining == '0'", Steps: []Step{
+				{Name: "plan", Run: `printf 'batch %s\n' "$MACHINIST_ITERATION" > "$MACHINIST_DIR/batch.md"`},
+				{Name: "approve", Gate: &Gate{Message: "File this batch?", Details: "batch.md"}},
+				{Name: "file", Run: `
+echo "$MACHINIST_ITERATION" >> "$MACHINIST_DIR/filed.txt"
+echo "remaining=$((3 - MACHINIST_ITERATION))" >> "$MACHINIST_OUTPUT"
+`},
+			}}},
+			{Name: "after", Run: `printf 'filed rounds %s\n' "$(tr '\n' ' ' < "$MACHINIST_DIR/filed.txt")" > "$MACHINIST_DIR/result.md"`},
+		}
+	}
+	request := stepsRequest(steps()...)
+	request.Keep = []string{"filed.txt"}
+	result, _ := run(t, request)
+	for round := 1; round <= 3; round++ {
+		if result.State != StateWaiting || result.GateStep != "approve" || result.Checkpoint == nil {
+			t.Fatalf("round %d: result = %+v", round, result)
+		}
+		if want := fmt.Sprintf("batch %d", round); result.GateDetails != want {
+			t.Fatalf("round %d: gate details = %q, want %q", round, result.GateDetails, want)
+		}
+		var waiting []string
+		for _, stage := range result.Stages {
+			if stage.State == protocol.StageWaiting {
+				waiting = append(waiting, fmt.Sprintf("%s#%d", stage.Name, stage.Iteration))
+			}
+		}
+		if want := []string{"batches#0", fmt.Sprintf("approve#%d", round)}; !slices.Equal(waiting, want) {
+			t.Fatalf("round %d: waiting stages = %v, want %v", round, waiting, want)
+		}
+		resumed := stepsRequest(steps()...)
+		resumed.Keep = request.Keep
+		resumed.ResumeFromStep = "file"
+		resumed.Checkpoint = result.Checkpoint
+		result, _ = run(t, resumed)
+	}
+	if result.State != StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Report == nil || result.Report.Summary != "filed rounds 1 2 3" {
+		t.Fatalf("report = %+v", result.Report)
+	}
+	// The last run resumed the third time round past its plan and gate.
+	var third []string
+	for _, stage := range result.Stages {
+		if stage.Group == "batches" {
+			third = append(third, fmt.Sprintf("%s#%d:%s%s", stage.Name, stage.Iteration, stage.State, stage.Outcome))
+		}
+	}
+	if want := []string{"plan#3:skippedresumed", "approve#3:skippedresumed", "file#3:succeeded"}; !slices.Equal(third, want) {
+		t.Fatalf("loop stages = %v, want %v", third, want)
+	}
 }

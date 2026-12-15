@@ -78,7 +78,8 @@ func TestLoopsAreCheckedWhenAPipelineIsSaved(t *testing.T) {
 		{"no until", "      until: steps.rereview.outputs.verdict == 'accepted'\n", "", "loop.until is required"},
 		{"a bad until", "until: steps.rereview.outputs.verdict == 'accepted'", `until: steps.rereview.outputs.verdict = "accepted"`, "loop.until"},
 		{"until reads a later step", "until: steps.rereview.outputs.verdict == 'accepted'", "until: steps.publish.outcome == 'success'", "step polish: loop.until: steps.publish.outcome names no earlier step"},
-		{"a gate in the loop", "        - name: rereview\n          agent: publish", "        - name: rereview\n          gate: Go?", "a loop's step is an agent or run step"},
+		{"a gate last in the loop", "        - name: rereview\n          agent: publish\n          timeout: 10m", "        - name: rereview\n          gate:\n            message: Go?", "a gate cannot be the last of loop polish's steps"},
+		{"a trigger in the loop", "        - name: rereview\n          agent: publish\n          timeout: 10m", "        - name: rereview\n          trigger:\n            pipeline: briefed", "a loop's step is an agent, run or gate step, not a trigger"},
 		{"a loop in the loop", "        - name: rereview\n          agent: publish\n          timeout: 10m", "        - name: rereview\n          loop:\n            max: 2\n            until: 'true'\n            steps:\n              - name: x\n                run: x", "cannot hold a group or a loop"},
 		{"a loop with a command", "    continue_on_error: true\n    loop:", "    continue_on_error: true\n    run: echo\n    loop:", "cannot have agent, run, gate or trigger"},
 		{"a loop with a timeout", "    continue_on_error: true\n    loop:", "    continue_on_error: true\n    timeout: 1h\n    loop:", "on the loop's steps, not the loop"},
@@ -160,5 +161,26 @@ func TestPipelineSpecRoundTripsALoopAndABudget(t *testing.T) {
 	}
 	if got := len(again.Steps[1].Commands()); got != 3 {
 		t.Fatalf("Commands() = %d", got)
+	}
+}
+
+// A gate among a loop's steps pauses the job each time round, and needs a
+// runner that resumes a loop from it.
+func TestALoopCanWaitAtAGateEachTimeRound(t *testing.T) {
+	pipeline := strings.Replace(polishPipeline, "        - name: rereview\n", "        - name: approve\n          gate:\n            message: Go on?\n            details: fix.md\n            timeout: 24h\n        - name: rereview\n", 1)
+	loaded, err := Load(writeFiles(t, briefedFiles(pipeline)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preset, _ := loaded.Preset("briefed")
+	approve := preset.Steps[1].Loop.Steps[1]
+	if approve.Gate == nil || approve.Gate.Message != "Go on?" || approve.Gate.Details != "fix.md" || approve.Gate.TimeoutMillis != 24*60*60*1000 {
+		t.Fatalf("approve = %+v", approve)
+	}
+	if !slices.Contains(preset.RequiredFeatures(), protocol.FeatureLoopGates) {
+		t.Fatalf("RequiredFeatures() = %v, want %s", preset.RequiredFeatures(), protocol.FeatureLoopGates)
+	}
+	if overridden := preset.WithOverride("codex", ""); overridden.Steps[1].Loop.Steps[1].Harness != "" {
+		t.Fatalf("a gate took a harness: %+v", overridden.Steps[1].Loop.Steps[1])
 	}
 }

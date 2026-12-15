@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/forge"
@@ -61,6 +62,7 @@ func newMergeCommand(options *commandOptions) *cobra.Command {
 // Azure Boards work items in an Azure DevOps job.
 func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 	var label, template, workItemType string
+	var batch bool
 	command := &cobra.Command{
 		Use:   "file-issues",
 		Short: "File the tasks of the approved plan.md as GitHub issues or Azure Boards work items, inside a step",
@@ -75,7 +77,9 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 			"In an Azure DevOps job, each task is filed instead as an Azure Boards work item in the repository's project, " +
 			"of --type or else the process's type for product work (User Story, Product Backlog Item, Requirement or " +
 			"Issue). It links the work items it waits on as predecessors, and the work item the job came from as its " +
-			"parent; a template's labels become tags, and its assignees are left off.",
+			"parent; a template's labels become tags, and its assignees are left off. With --batch, only the batch " +
+			"machinist plan-batch chose is filed, after the tasks earlier batches filed, which filed-issues.json lists; " +
+			"the step's remaining output is how many tasks are left, for the loop's until.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
@@ -88,6 +92,7 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 				JobID:   os.Getenv("MACHINIST_JOB_ID"),
 				Output:  os.Getenv("MACHINIST_OUTPUT"),
 				Label:   label,
+				Batch:   batch,
 				GH:      runGH,
 				Log:     options.stdout,
 			}
@@ -112,6 +117,7 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 					Template: fileOptions.Template,
 					Label:    label,
 					Type:     workItemType,
+					Batch:    batch,
 					Log:      options.stdout,
 				})
 			}
@@ -120,6 +126,7 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 	}
 	command.Flags().StringVar(&template, "template", "", "an issue template to file each issue from: by name (feature), the repository's in .github/ISSUE_TEMPLATE or else the shared prompt prompts/<name>.md; prompts/<name>; or a path in the repository")
 	command.Flags().StringVar(&label, "label", "machinist", "the label that has Machinist start a job on an issue (github_issues.label, or azure_devops.boards.tag), kept off issues a --template would label with it")
+	command.Flags().BoolVar(&batch, "batch", false, "file only the batch machinist plan-batch chose, for a plan filed in batches")
 	command.Flags().StringVar(&workItemType, "type", "", "Azure DevOps jobs only: the work item type to file, such as \"User Story\"; empty picks the project process's type for product work")
 	// Machinist starts the issues itself now. Pipelines made from the first
 	// plan-to-issues recipe still pass --start, so it is kept, and ignored.
@@ -131,22 +138,60 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 // newPlanSummaryCommand checks a planner's plan and writes what its gate
 // shows.
 func newPlanSummaryCommand(options *commandOptions) *cobra.Command {
-	return &cobra.Command{
+	var batch bool
+	command := &cobra.Command{
 		Use:   "plan-summary",
 		Short: "Check plan.md and write plan-summary.md for the plan's gate, inside a step",
 		Long: "Read plan.md in the control directory and check that machinist file-issues can file it, then write " +
 			"plan-summary.md, for a gate's details: the plan itself, or, when it is larger than a gate shows (64 KiB), " +
 			"its introduction and each task's title and blockers. Keep plan.md in the pipeline (keep: [plan.md]) so " +
-			"file-issues still has the whole plan after the gate.",
+			"file-issues still has the whole plan after the gate. With --batch, the summary is the batch machinist " +
+			"plan-batch chose: the plan's introduction, the batch's tasks in full, and the later tasks by title.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			control, err := controlDirectory("plan-summary")
 			if err != nil {
 				return err
 			}
-			return ship.SummarizePlan(control, options.stdout)
+			return ship.SummarizePlan(control, batch, options.stdout)
 		},
 	}
+	command.Flags().BoolVar(&batch, "batch", false, "summarize only the batch machinist plan-batch chose")
+	return command
+}
+
+// newPlanBatchCommand chooses the next batch of a plan filed in batches.
+func newPlanBatchCommand(options *commandOptions) *cobra.Command {
+	var size, rounds int
+	command := &cobra.Command{
+		Use:   "plan-batch",
+		Short: "Choose the next batch of tasks of a plan filed in batches, inside a loop's step",
+		Long: "For a plan approved and filed a batch at a time, round a pipeline loop: choose the tasks after those " +
+			"earlier batches filed, at most --size of them, and write batch.json, which plan-summary --batch and " +
+			"file-issues --batch read, and batch.md, the planner's brief. Before there is a plan.md, the brief asks for " +
+			"an outline of the whole goal with its first --size tasks written in full; after, for the next tasks in full. " +
+			"A batch grows past --size when the tasks left would not fit in the loop's --rounds otherwise, counting from " +
+			"$MACHINIST_ITERATION. Keep plan.md, batch.json and filed-issues.json in the pipeline (keep:), so they last " +
+			"across each batch's gate.",
+		Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			control, err := controlDirectory("plan-batch")
+			if err != nil {
+				return err
+			}
+			iteration, _ := strconv.Atoi(os.Getenv("MACHINIST_ITERATION"))
+			return ship.PlanBatch(ship.PlanBatchOptions{
+				Control:   control,
+				Size:      size,
+				Rounds:    rounds,
+				Iteration: iteration,
+				Log:       options.stdout,
+			})
+		},
+	}
+	command.Flags().IntVar(&size, "size", 20, "how many tasks a batch writes in full and files")
+	command.Flags().IntVar(&rounds, "rounds", 10, "the loop's max: how many batches there may be")
+	return command
 }
 
 // newIssueTemplateCommand hands a planner the issue template its tasks are

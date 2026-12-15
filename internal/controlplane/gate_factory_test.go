@@ -130,3 +130,28 @@ func TestListPresetsIncludesGateOnStepView(t *testing.T) {
 		t.Fatalf("gateStep.Gate = %+v", gateStep.Gate)
 	}
 }
+
+// Approving a gate among a loop's steps resumes the run at the loop's next
+// step; a top-level gate's at the pipeline's.
+func TestApprovingAGateResumesAtTheStepAfterIt(t *testing.T) {
+	preset := factory.Preset{Name: "batches", Steps: []runner.Step{
+		{Name: "checkout", Run: "true"},
+		{Name: "approve-start", Gate: &runner.Gate{Message: "Start?"}},
+		{Name: "batches", Loop: &runner.Loop{Max: 3, Until: "true", Steps: []runner.Step{
+			{Name: "plan", Run: "true"},
+			{Name: "approve", Gate: &runner.Gate{Message: "File?"}},
+			{Name: "file", Run: "true"},
+		}}},
+		{Name: "after", Run: "true"},
+	}}
+	for gate, want := range map[string]string{"approve-start": "batches", "approve": "file"} {
+		if next, err := stepAfterGate(preset, gate); err != nil || next != want {
+			t.Fatalf("stepAfterGate(%s) = %q, %v; want %q", gate, next, err, want)
+		}
+	}
+	for _, gate := range []string{"plan", "missing"} {
+		if _, err := stepAfterGate(preset, gate); err == nil {
+			t.Fatalf("stepAfterGate(%s) resumed", gate)
+		}
+	}
+}

@@ -260,6 +260,8 @@ export function gateDecisionNote(step) {
 export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "" } = {}) {
   if (!runs.length) return { list: [], restores: [], activeRestore: null, status: "" };
 
+  // Steps are keyed by stepKey, so a loop's step shows once for each time
+  // round, even when a gate in the loop splits its rounds over runs.
   const order = [];
   const byName = new Map();
   const restoresByGate = new Map();
@@ -267,10 +269,25 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
   let lastGateName = "";
   let lastResolvedGateState = "";
 
-  const put = step => {
-    if (!byName.has(step.name)) order.push(step.name);
-    byName.set(step.name, step);
+  // A step first seen in a later run goes after the step before it in that
+  // run: a loop's next time round comes before the steps after the loop.
+  let cursor = -1;
+  const reach = step => {
+    const at = order.indexOf(stepKey(step));
+    if (at >= 0) cursor = at;
   };
+  const put = step => {
+    const key = stepKey(step);
+    if (!byName.has(key)) {
+      cursor = cursor < 0 ? order.length : cursor + 1;
+      order.splice(cursor, 0, key);
+    } else {
+      reach(step);
+    }
+    byName.set(key, step);
+  };
+  // A gate waits; a loop waiting at one of its gates is not one itself.
+  const isWaitingGate = step => step.state === "waiting" && step.kind !== "loop";
 
   for (let index = 0; index < runs.length; index += 1) {
     const run = runs[index];
@@ -280,6 +297,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
     const nextBoundaryAt = !isLast ? (runs[index + 1].started_at || "") : nextExecutionStartedAt;
     const runEvents = eventsByRun[run.id] || [];
     const runSteps = steps(runEvents, run.stages || [], run.status);
+    cursor = -1;
 
     if (isContinuation) {
       const checkoutStep = runSteps.find(step => step.name === "checkout");
@@ -308,13 +326,18 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
       }
 
       for (const step of runSteps) {
-        if (step.name === "checkout" && byName.has("checkout")) continue;
-        if (step.state === "skipped" && step.outcome === "resumed") continue;
-        if (step.state === "skipped") {
-          const existing = byName.get(step.name);
-          if (existing && (existing.state === "succeeded" || existing.state === "approved")) continue;
+        if ((step.name === "checkout" && byName.has("checkout")) || (step.state === "skipped" && step.outcome === "resumed")) {
+          reach(step);
+          continue;
         }
-        if (step.state === "waiting") {
+        if (step.state === "skipped") {
+          const existing = byName.get(stepKey(step));
+          if (existing && (existing.state === "succeeded" || existing.state === "approved")) {
+            reach(step);
+            continue;
+          }
+        }
+        if (isWaitingGate(step)) {
           const decision = resolveGateDecision(step.name, {
             continued: !isLast,
             isLatest,
@@ -324,7 +347,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
             runEndedAt: run.ended_at,
             nextBoundaryAt,
           });
-          lastGateName = step.name;
+          lastGateName = stepKey(step);
           lastResolvedGateState = decision.state;
           put({ ...step, kind: "gate", state: decision.state, decided_by: decision.decided_by, reason: decision.reason });
         } else {
@@ -343,7 +366,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
       }
     } else {
       for (const step of runSteps) {
-        if (step.state === "waiting") {
+        if (isWaitingGate(step)) {
           const decision = resolveGateDecision(step.name, {
             continued: !isLast,
             isLatest,
@@ -353,7 +376,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
             runEndedAt: run.ended_at,
             nextBoundaryAt,
           });
-          lastGateName = step.name;
+          lastGateName = stepKey(step);
           lastResolvedGateState = decision.state;
           put({ ...step, kind: "gate", state: decision.state, decided_by: decision.decided_by, reason: decision.reason });
         } else {

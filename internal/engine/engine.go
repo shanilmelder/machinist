@@ -907,13 +907,16 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	return nil
 }
 
+// presetStepIndex is the index of the step at the top of steps that is
+// name, or holds it as a group's branch or a loop's step, or -1.
 func presetStepIndex(steps []runner.Step, name string) int {
-	for i, step := range steps {
-		if step.Name == name {
-			return i
-		}
-	}
-	return -1
+	return runner.TopStep(steps, name)
+}
+
+// holdsGate reports whether step is a gate or a loop with a gate among its
+// steps: where a run may pause.
+func holdsGate(step runner.Step) bool {
+	return step.Gate != nil || (step.Loop != nil && slices.ContainsFunc(step.Loop.Steps, func(inner runner.Step) bool { return inner.Gate != nil }))
 }
 
 func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, parent tickets.Ticket, run tickets.Run, runStatus, gateStepName string, triggers []protocol.TriggerRequest) []tickets.PendingTrigger {
@@ -930,27 +933,37 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 		return nil
 	}
 	minStepIdx := 0
+	// search is where the next gate may be: a run resumed among a loop's
+	// steps may pause in that loop again, or end it and go on.
+	search := 0
 	if run.ResumeFromStep != "" {
 		minStepIdx = presetStepIndex(parentPreset.Steps, run.ResumeFromStep)
 		if minStepIdx < 0 {
 			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: resume step %q not in preset %q\n", parent.ID, run.ID, run.ResumeFromStep, parent.Agent)
 			return nil
 		}
+		search = minStepIdx
+		if parentPreset.Steps[minStepIdx].Name != run.ResumeFromStep {
+			search++
+		}
 	}
 	maxStepIdx := len(parentPreset.Steps)
-	for i := minStepIdx; i < len(parentPreset.Steps); i++ {
-		if parentPreset.Steps[i].Gate != nil {
+	for i := search; i < len(parentPreset.Steps); i++ {
+		if holdsGate(parentPreset.Steps[i]) {
 			maxStepIdx = i
 			break
 		}
 	}
 	if runStatus == tickets.RunWaiting {
 		gateIdx := presetStepIndex(parentPreset.Steps, gateStepName)
-		if gateStepName == "" || gateIdx < minStepIdx || gateIdx >= len(parentPreset.Steps) || parentPreset.Steps[gateIdx].Gate == nil {
+		if gateStepName == "" || gateIdx < minStepIdx || !holdsGate(parentPreset.Steps[gateIdx]) {
 			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q not declared in preset %q\n", parent.ID, run.ID, gateStepName, parent.Agent)
 			return nil
 		}
-		if gateIdx != maxStepIdx {
+		if gateIdx < search {
+			// It paused again in the loop it resumed in, before any trigger.
+			maxStepIdx = gateIdx
+		} else if gateIdx != maxStepIdx {
 			fmt.Fprintf(e.Log, "machinist: ignoring triggers for job %s run %s: waiting gate step %q skipped earlier gate %q in preset %q\n", parent.ID, run.ID, gateStepName, parentPreset.Steps[maxStepIdx].Name, parent.Agent)
 			return nil
 		}
@@ -1157,11 +1170,9 @@ func lookupGateIn(fac *factory.Factory, presetName, stepName string) *runner.Gat
 	if !ok {
 		return nil
 	}
-	for _, step := range preset.Steps {
-		if step.Name == stepName && step.Gate != nil {
-			copied := *step.Gate
-			return &copied
-		}
+	if step, ok := runner.FindStep(preset.Steps, stepName); ok && step.Gate != nil {
+		copied := *step.Gate
+		return &copied
 	}
 	return nil
 }

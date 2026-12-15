@@ -21,9 +21,13 @@ import (
 // control directory.
 const PlanFile = "plan.md"
 
-// maxPlanTasks bounds how many issues one plan files: as many as Machinist
-// takes from one plan.
+// maxPlanTasks bounds how many issues one plan files at once: as many as
+// Machinist takes from one step.
 const maxPlanTasks = protocol.MaxFiledIssues
+
+// maxBatchedPlanTasks bounds a plan filed in batches, each batch at most
+// maxPlanTasks: ten rounds of a loop, of 30 tasks each.
+const maxBatchedPlanTasks = 300
 
 // Task is one task of a plan: a small pull request's worth of work.
 type Task struct {
@@ -42,6 +46,11 @@ var (
 // numbered from 1 in order, then a "Blocked by: none" or "Blocked by: 1, 2"
 // line naming earlier tasks, then the task's text.
 func ParsePlan(plan string) ([]Task, error) {
+	return parsePlan(plan, maxPlanTasks)
+}
+
+// parsePlan is ParsePlan for a plan of at most limit tasks.
+func parsePlan(plan string, limit int) ([]Task, error) {
 	var tasks []Task
 	var current *Task
 	expectBlocked := false
@@ -101,8 +110,8 @@ func ParsePlan(plan string) ([]Task, error) {
 	switch {
 	case len(tasks) == 0:
 		return nil, errors.New("the plan has no tasks; each starts with a heading such as \"## 1. Add the users table\"")
-	case len(tasks) > maxPlanTasks:
-		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), maxPlanTasks)
+	case len(tasks) > limit:
+		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), limit)
 	}
 	return tasks, nil
 }
@@ -147,6 +156,10 @@ type FileIssuesOptions struct {
 	// Label is the label that has Machinist start a job on an issue, which
 	// stays off issues filed from a template that carries it.
 	Label string
+	// Batch files only the batch machinist plan-batch chose, after the
+	// tasks earlier batches filed, and hands the pipeline the remaining
+	// output: how many tasks are left.
+	Batch bool
 	GH    GH
 	Log   io.Writer
 }
@@ -154,12 +167,17 @@ type FileIssuesOptions struct {
 // filedIssue is a task's issue: one filed now, or one already open with its
 // title.
 type filedIssue struct {
-	Task    Task
-	Number  int
-	ID      int64
-	URL     string
-	Existed bool
-	Linked  bool
+	Task Task
+	// PlanTitle is the task's title in the plan, before an issue
+	// template's prefix.
+	PlanTitle string
+	Number    int
+	ID        int64
+	URL       string
+	Existed   bool
+	Linked    bool
+	// Earlier is a task an earlier batch filed.
+	Earlier bool
 }
 
 type githubIssue struct {
@@ -188,9 +206,13 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if err != nil {
 		return fmt.Errorf("read the approved plan: %w", err)
 	}
-	tasks, err := ParsePlan(string(plan))
+	tasks, err := parsePlan(string(plan), planLimit(options.Batch))
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
+	filed, batch, err := batchOf(options.Control, options.Batch, tasks)
+	if err != nil {
+		return err
 	}
 	open, err := openIssues(ctx, options)
 	if err != nil {
@@ -198,12 +220,13 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	}
 	parent := parentIssue(options)
 
-	filed := make([]filedIssue, 0, len(tasks))
-	if options.Template, err = applyTemplate(options.Template, options.Label, tasks, options.Log); err != nil {
+	from := len(filed)
+	planTitles := taskTitles(batch)
+	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
-	for _, task := range tasks {
-		issue := filedIssue{Task: task}
+	for at, task := range batch {
+		issue := filedIssue{Task: task, PlanTitle: planTitles[at]}
 		if existing, ok := open[task.Title]; ok {
 			issue.Number, issue.ID, issue.URL, issue.Existed = existing.Number, existing.ID, existing.URL, true
 			fmt.Fprintf(options.Log, "Task %d is already #%d: %s\n", task.Number, existing.Number, existing.URL)
@@ -225,8 +248,13 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 		filed = append(filed, issue)
 	}
 
-	if err := writeFiledIssues(options.Output, filed); err != nil {
+	if err := writeFiledIssues(options.Output, filed, from); err != nil {
 		return err
+	}
+	if options.Batch {
+		if err := finishBatch(options.Control, options.Output, filed, len(tasks)); err != nil {
+			return err
+		}
 	}
 	summary := issuesSummary(filed)
 	fmt.Fprintln(options.Log)
@@ -260,16 +288,26 @@ func applyTemplate(template *IssueTemplate, label string, tasks []Task, log io.W
 	return template, nil
 }
 
-// writeFiledIssues adds the filed_issues output to the step's output file,
-// with each issue the issues it is blocked by. Two tasks that kept the same
+// taskTitles are the tasks' titles, in order.
+func taskTitles(tasks []Task) []string {
+	titles := make([]string, len(tasks))
+	for index, task := range tasks {
+		titles[index] = task.Title
+	}
+	return titles
+}
+
+// writeFiledIssues adds the filed_issues output to the step's output file:
+// the issues filed from the task at index from on, each with the issues it
+// is blocked by, which may be earlier batches'. Two tasks that kept the same
 // open issue are one issue.
-func writeFiledIssues(output string, filed []filedIssue) error {
+func writeFiledIssues(output string, filed []filedIssue, from int) error {
 	if output == "" {
 		return nil
 	}
 	var issues []protocol.FiledIssue
 	index := map[int]int{}
-	for _, issue := range filed {
+	for _, issue := range filed[from:] {
 		at, seen := index[issue.Number]
 		if !seen {
 			at = len(issues)
@@ -397,7 +435,7 @@ func issuesSummary(filed []filedIssue) string {
 				blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
 			}
 			notes = append(notes, "blocked by "+strings.Join(blockers, ", "))
-		} else {
+		} else if !issue.Earlier {
 			ready = append(ready, fmt.Sprintf("#%d", issue.Number))
 		}
 		if issue.Existed {
@@ -409,10 +447,18 @@ func issuesSummary(filed []filedIssue) string {
 		summary.WriteString("\n")
 	}
 	summary.WriteString("\n")
-	fmt.Fprintf(&summary, "Machinist starts %s now, and each blocked issue once the issues it waits on have closed. "+
-		"This needs Machinist to watch this repository's GitHub issues; if it does not, hand each issue to Machinist when it is ready.\n",
-		strings.Join(ready, ", "))
+	summary.WriteString(startsNow(ready, "each blocked issue once the issues it waits on have closed"))
+	summary.WriteString(" This needs Machinist to watch this repository's GitHub issues; if it does not, hand each issue to Machinist when it is ready.\n")
 	return summary.String()
+}
+
+// startsNow says which of the issues just filed Machinist starts at once,
+// and when it starts the rest.
+func startsNow(ready []string, rest string) string {
+	if len(ready) == 0 {
+		return "Machinist starts " + rest + "."
+	}
+	return fmt.Sprintf("Machinist starts %s now, and %s.", strings.Join(ready, ", "), rest)
 }
 
 func quoteAll(items []string) string {
