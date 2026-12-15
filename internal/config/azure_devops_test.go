@@ -87,7 +87,6 @@ func TestAzureBoardsMapsWorkToRepositories(t *testing.T) {
 	for name, change := range map[string]func(*AzureBoards){
 		"no one allowed":      func(b *AzureBoards) { b.AllowedUsers = nil },
 		"nothing mapped":      func(b *AzureBoards) { b.Projects = nil },
-		"other organization":  func(b *AzureBoards) { b.Projects = map[string]string{"P": "dev.azure.com/fabrikam/P/r"} },
 		"not a repository":    func(b *AzureBoards) { b.Projects = map[string]string{"P": "nope"} },
 		"same tags":           func(b *AzureBoards) { b.InProgressTag = "Machinist" },
 		"tag with semicolon":  func(b *AzureBoards) { b.Tag = "a;b" },
@@ -152,7 +151,6 @@ func TestAzureDevOpsRefusesWhatItCannotUse(t *testing.T) {
 		want  string
 	}{
 		"bad repository":        {AzureDevOps{Organization: "contoso", Repositories: []string{"just-a-name"}}, withSecrets, "project/repository"},
-		"other organization":    {AzureDevOps{Organization: "contoso", Repositories: []string{"dev.azure.com/fabrikam/P/r"}}, withSecrets, "fabrikam"},
 		"GitHub repository":     {AzureDevOps{Organization: "contoso", Repositories: []string{"https://github.com/o/r"}}, withSecrets, "repository"},
 		"listed twice":          {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r", "p/R"}}, withSecrets, "twice"},
 		"unknown merge":         {AzureDevOps{Organization: "contoso", Repositories: []string{"P/r"}, MergeStrategy: "octopus"}, withSecrets, "merge_strategy"},
@@ -176,5 +174,29 @@ func TestConfigRepositoriesListsGitHubThenAzureDevOps(t *testing.T) {
 	cfg := Config{GitHub: GitHub{Repositories: []string{"owner/repo"}}, AzureDevOps: AzureDevOps{Repositories: []string{"dev.azure.com/contoso/P/r"}}}
 	if got := strings.Join(cfg.Repositories(), ","); got != "owner/repo,dev.azure.com/contoso/P/r" {
 		t.Fatalf("repositories = %s", got)
+	}
+}
+
+func TestAzureDevOpsTakesRepositoriesInOtherOrganizations(t *testing.T) {
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "Contoso",
+		Repositories: []string{"P/r", "https://Fabrikam@dev.azure.com/Fabrikam/Q/_git/s", "dev.azure.com/contoso/P/t"},
+		Boards: &AzureBoards{
+			AllowedUsers: []string{"ada@contoso.com"},
+			Projects:     map[string]string{"P": "dev.azure.com/fabrikam/Q/s"},
+		},
+	}, env(map[string]string{"AZURE_DEVOPS_PAT": "pat"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Machinist's own organization is written its way; others as given.
+	if got := strings.Join(azure.Repositories, " "); got != "dev.azure.com/Contoso/P/r dev.azure.com/Fabrikam/Q/s dev.azure.com/Contoso/P/t" {
+		t.Fatalf("repositories = %s", got)
+	}
+	if got := azure.Boards.Projects["P"]; got != "dev.azure.com/fabrikam/Q/s" {
+		t.Fatalf("boards route = %s", got)
+	}
+	if !ValidAzureOrganization("TIQRI-Corp") || ValidAzureOrganization("not/one") || ValidAzureOrganization("-x") {
+		t.Fatal("ValidAzureOrganization")
 	}
 }

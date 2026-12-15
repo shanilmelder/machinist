@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -316,6 +318,86 @@ func TestAMemberLinksAnAzureDevOpsTokenThatTheirJobsUse(t *testing.T) {
 	}
 	if got, _ := azure.credentials.Authorization(forge.ForOwner(t.Context(), me.ID)); got != azdo.Authorization("shared-pat") {
 		t.Fatalf("after unlinking, owner's jobs sign in with %q", got)
+	}
+}
+
+func TestAMemberLinksATokenForEachAzureDevOpsOrganization(t *testing.T) {
+	of, _, admin := newLinkingFixture(t)
+	fake := fakeAzureDevOps(t, map[string]string{"shared-pat": "Machinist Bot", "owain-pat": "Owain Lewis", "fabrikam/owain-fabrikam": "Owain Fabrikam"},
+		"/Fabrikam/Q/_apis/git/repositories/s")
+	azure := newAzureDevOps(config.AzureDevOps{Organization: "contoso", PAT: "shared-pat", PATEnv: "AZURE_DEVOPS_PAT"}, of.store.UserLogin)
+	azure.forge.Client.BaseURL = fake.URL
+	of.server.azure = azure
+	box, err := secretbox.New(testSecretKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	of.server.secrets = box
+	azure.linked = linkedAzureTokens(of.store, box)
+	me, err := of.store.FindUserByIDOrLogin(t.Context(), "owainlewis")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A repository in another organization is connected though no one can
+	// reach it yet: each job there signs in with its owner's token.
+	const fabrikamRepo = "dev.azure.com/Fabrikam/Q/s"
+	if err := of.store.AddRepository(t.Context(), fabrikamRepo, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if problem := azure.problem(forge.ForOwner(t.Context(), me.ID), fabrikamRepo, true); problem != "" {
+		t.Fatalf("problem before linking = %q", problem)
+	}
+	_, linked := of.call(t, http.MethodGet, "/api/v1/me/linked-accounts", nil, admin)
+	if view := linked["azure_devops"].(map[string]any); fmt.Sprint(view["known_organizations"]) != "[contoso Fabrikam]" {
+		t.Fatalf("known organizations = %v", view["known_organizations"])
+	}
+
+	// A fabrikam token does not sign in to contoso, where it goes by default.
+	if status, reply := of.call(t, http.MethodPost, "/api/v1/me/linked-accounts/azure-devops", map[string]string{"token": "owain-fabrikam"}, admin); status != http.StatusBadRequest || !strings.Contains(reply["error"].(string), "organization contoso did not accept") {
+		t.Fatalf("fabrikam token for contoso = %d %v", status, reply)
+	}
+	if status, reply := of.call(t, http.MethodPost, "/api/v1/me/linked-accounts/azure-devops", map[string]string{"token": "owain-fabrikam", "organization": "not/one"}, admin); status != http.StatusBadRequest {
+		t.Fatalf("bad organization = %d %v", status, reply)
+	}
+	status, reply := of.call(t, http.MethodPost, "/api/v1/me/linked-accounts/azure-devops", map[string]string{"token": "owain-fabrikam", "organization": "fabrikam"}, admin)
+	if status != http.StatusOK || reply["organization"] != "Fabrikam" || reply["name"] != "Owain Fabrikam" {
+		t.Fatalf("link for fabrikam = %d %v", status, reply)
+	}
+	if status, reply := of.call(t, http.MethodPost, "/api/v1/me/linked-accounts/azure-devops", map[string]string{"token": "owain-pat"}, admin); status != http.StatusOK || reply["organization"] != "contoso" {
+		t.Fatalf("link for contoso = %d %v", status, reply)
+	}
+	_, linked = of.call(t, http.MethodGet, "/api/v1/me/linked-accounts", nil, admin)
+	organizations := linked["azure_devops"].(map[string]any)["organizations"].([]any)
+	if len(organizations) != 2 || organizations[0].(map[string]any)["organization"] != "contoso" || organizations[1].(map[string]any)["email"] != "owain.fabrikam@contoso.com" {
+		t.Fatalf("linked organizations = %v", organizations)
+	}
+
+	// Each job signs in to its repository's organization with the owner's
+	// token for it; no one else's reaches fabrikam, not even Machinist's own.
+	tokens := runTokens(nil, azure)
+	if token, err := tokens(t.Context(), me.ID, fabrikamRepo); err != nil || token != "owain-fabrikam" {
+		t.Fatalf("fabrikam run token = %q, %v", token, err)
+	}
+	if token, err := tokens(t.Context(), me.ID, "dev.azure.com/contoso/P/r"); err != nil || token != "owain-pat" {
+		t.Fatalf("contoso run token = %q, %v", token, err)
+	}
+	if _, err := tokens(t.Context(), "usr_someone_else", fabrikamRepo); !errors.Is(err, errNoAzureSignIn) || !strings.Contains(err.Error(), "Fabrikam") {
+		t.Fatalf("someone else's fabrikam job: err = %v", err)
+	}
+	repo, _ := forge.ParseRepo(fabrikamRepo)
+	if _, err := azure.forge.Client.Repository(forge.ForOwner(t.Context(), me.ID), repo); err != nil {
+		t.Fatalf("read the fabrikam repository as its owner: %v", err)
+	}
+
+	if status, _ := of.call(t, http.MethodDelete, "/api/v1/me/linked-accounts/azure-devops?organization=fabrikam", nil, admin); status != http.StatusNoContent {
+		t.Fatalf("unlink fabrikam = %d", status)
+	}
+	if _, err := tokens(t.Context(), me.ID, fabrikamRepo); !errors.Is(err, errNoAzureSignIn) {
+		t.Fatalf("fabrikam after unlinking: err = %v", err)
+	}
+	if token, err := tokens(t.Context(), me.ID, "dev.azure.com/contoso/P/r"); err != nil || token != "owain-pat" {
+		t.Fatalf("unlinking fabrikam took contoso's token: %q, %v", token, err)
 	}
 }
 

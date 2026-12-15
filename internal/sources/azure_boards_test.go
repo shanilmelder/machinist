@@ -348,7 +348,7 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.LinkAccount(t.Context(), tickets.LinkedAccount{UserID: alice.User.ID, Provider: tickets.ProviderAzureDevOps, Subject: "vsid-alice", Email: "Alice@Contoso.com"}); err != nil {
+	if err := store.LinkAccount(t.Context(), tickets.LinkedAccount{UserID: alice.User.ID, Provider: tickets.ProviderAzureDevOps, Organization: "contoso", Subject: "vsid-alice", Email: "Alice@Contoso.com"}); err != nil {
 		t.Fatal(err)
 	}
 	var log bytes.Buffer

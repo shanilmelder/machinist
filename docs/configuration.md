@@ -108,7 +108,7 @@ github:
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
 | `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
-| `azure_devops.organization` | The dev.azure.com organization Machinist connects to. Azure DevOps is off until it is set. Changing `azure_devops` needs a restart. See [Azure DevOps](azure-devops.md) |
+| `azure_devops.organization` | The dev.azure.com organization Machinist connects to: its own sign-in, `user_pats` and Azure Boards are for it. Repositories in other organizations are reached with the token each job's owner links for that organization on My Account. Azure DevOps is off until it is set. Changing `azure_devops` needs a restart. See [Azure DevOps](azure-devops.md) |
 | `azure_devops.repositories` | Optional. Azure Repos repositories Machinist works on, as `project/repository` or a clone address. Each is named in full, `dev.azure.com/<organization>/<project>/<repository>`. They can also be added on Settings → Repositories |
 | `azure_devops.pat_env` | The environment variable holding a personal access token with Code read and write scope. Defaults to `AZURE_DEVOPS_PAT`. Set this or `service_principal`, not both. May be left unset with `user_pats` |
 | `azure_devops.own_tokens_only` | Optional. Machinist has no Azure DevOps sign-in of its own: each job signs in with its owner's token, linked on My Account or in `user_pats`. Needs `MACHINIST_SECRET_KEY` unless `user_pats` is set |
@@ -258,9 +258,11 @@ link; and `POST /api/v1/auth/password/reset/check` and `POST /api/v1/auth/passwo
 
 A signed-in person reads their linked accounts at `GET /api/v1/me/linked-accounts`, links a
 token with `POST /api/v1/me/linked-accounts/{github|azure-devops}` and `{"token": "...",
-"email": "..."}` (the email is optional, and must be the account's), sets or changes their
+"email": "..."}` (the email is optional, and must be the account's; an Azure DevOps token also
+takes `"organization"`, which defaults to `azure_devops.organization`), sets or changes their
 password with `PUT /api/v1/me/password` and `{"email", "current_password", "password"}`, and
-removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-token|microsoft|azure-devops}`.
+removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-token|microsoft|azure-devops}`
+(`azure-devops?organization=<name>` removes one organization's token; without it, all).
 `GET /auth/github/start?link=1` and `GET /auth/microsoft/start?link=1` link a GitHub or
 Microsoft account to the signed-in person.
 

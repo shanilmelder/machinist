@@ -12,6 +12,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/azdo"
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/secretbox"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -38,22 +39,80 @@ func loadSecretBox(cfg config.Config) (*secretbox.Box, error) {
 // token is bound to.
 func sealedPlace(userID, provider string) string { return userID + "/" + provider }
 
-// linkedAzureTokens returns the Azure DevOps token a member linked, or nil.
-func linkedAzureTokens(store *tickets.Store, box *secretbox.Box) func(context.Context, string) (azdo.Credentials, error) {
-	return func(ctx context.Context, userID string) (azdo.Credentials, error) {
-		account, err := store.LinkedAccountOf(ctx, userID, tickets.ProviderAzureDevOps)
+// azurePlace is where a member's Azure DevOps token for an organization is
+// kept, which the sealed token is bound to.
+func azurePlace(userID, organization string) string {
+	return sealedPlace(userID, tickets.ProviderAzureDevOps) + "/" + strings.ToLower(organization)
+}
+
+// linkedAzureTokens returns the Azure DevOps token a member linked for an
+// organization, or nil.
+func linkedAzureTokens(store *tickets.Store, box *secretbox.Box) func(context.Context, string, string) (azdo.Credentials, error) {
+	return func(ctx context.Context, userID, organization string) (azdo.Credentials, error) {
+		account, err := store.LinkedAzureDevOps(ctx, userID, organization)
 		if errors.Is(err, tickets.ErrNotFound) {
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		token, err := box.Open(account.Secret, sealedPlace(userID, tickets.ProviderAzureDevOps))
+		token, err := box.Open(account.Secret, azurePlace(userID, account.Organization))
 		if err != nil {
-			return nil, fmt.Errorf("%w; was %s changed? The owner links their token again on My Account", err, config.SecretKeyEnv)
+			// Tokens linked before they were kept by organization are bound
+			// to the member alone.
+			token, err = box.Open(account.Secret, sealedPlace(userID, tickets.ProviderAzureDevOps))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w; was %s changed? The owner links their token for %s again on My Account", err, config.SecretKeyEnv, account.Organization)
 		}
 		return azdo.PAT(token), nil
 	}
+}
+
+// azureOrganizations are the Azure DevOps organizations a member may link a
+// token for that Machinist knows of: azure_devops.organization first, then
+// those of the connected repositories, by name.
+func (s *Server) azureOrganizations(ctx context.Context) []string {
+	if s.azure == nil {
+		return nil
+	}
+	organizations := []string{s.azure.settings.Organization}
+	var others []string
+	if s.intake != nil {
+		connected, _ := s.intake.Connected(ctx)
+		for _, repository := range connected {
+			repo, err := forge.ParseRepo(repository)
+			if err != nil || repo.Provider != forge.AzureDevOps {
+				continue
+			}
+			if !slices.ContainsFunc(append(organizations, others...), func(seen string) bool { return strings.EqualFold(seen, repo.Owner) }) {
+				others = append(others, repo.Owner)
+			}
+		}
+	}
+	slices.SortFunc(others, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
+	return append(organizations, others...)
+}
+
+// azureOrganization reads the organization a member links a token for: the
+// one Machinist knows by that name spelled its way, any other as typed, or
+// azure_devops.organization when none is given. ok is false, with the failure
+// written, when it is not an organization name.
+func (s *Server) azureOrganization(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return s.azure.settings.Organization, true
+	}
+	if !config.ValidAzureOrganization(raw) {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("%q is not an Azure DevOps organization: give its name, as in https://dev.azure.com/<organization>", raw))
+		return "", false
+	}
+	for _, known := range s.azureOrganizations(r.Context()) {
+		if strings.EqualFold(known, raw) {
+			return known, true
+		}
+	}
+	return raw, true
 }
 
 // linkedGitHubTokens returns the GitHub token a member linked, or nil.
@@ -96,14 +155,29 @@ type linkedAccountView struct {
 	Name     string     `json:"name,omitempty"`
 	Email    string     `json:"email,omitempty"`
 	LinkedAt *time.Time `json:"linked_at,omitempty"`
-	// Organization is the Azure DevOps organization a token must reach.
+	// Organization is azure_devops.organization, the Azure DevOps
+	// organization Machinist signs in to for itself.
 	Organization string `json:"organization,omitempty"`
+	// Organizations are the Azure DevOps organizations a member linked a
+	// token for, and KnownOrganizations those Machinist knows of: its own
+	// first, then those of the connected repositories.
+	Organizations      []azureOrganizationView `json:"organizations,omitempty"`
+	KnownOrganizations []string                `json:"known_organizations,omitempty"`
 	// TokenAvailable is whether a GitHub token can be linked; Token whether
 	// one is, and TokenEmail the account email it was checked against.
 	TokenAvailable bool       `json:"token_available,omitempty"`
 	Token          bool       `json:"token,omitempty"`
 	TokenEmail     string     `json:"token_email,omitempty"`
 	TokenLinkedAt  *time.Time `json:"token_linked_at,omitempty"`
+}
+
+// azureOrganizationView is the Azure DevOps account a member linked a token
+// for, in one organization.
+type azureOrganizationView struct {
+	Organization string    `json:"organization"`
+	Name         string    `json:"name"`
+	Email        string    `json:"email"`
+	LinkedAt     time.Time `json:"linked_at"`
 }
 
 // signedInMember is the member behind a browser session, or a failure written.
@@ -157,6 +231,7 @@ func (s *Server) listLinkedAccounts(w http.ResponseWriter, r *http.Request, _ st
 	}
 	if s.azure != nil {
 		views["azure_devops"].Organization = s.azure.settings.Organization
+		views["azure_devops"].KnownOrganizations = s.azureOrganizations(r.Context())
 	}
 	if user.GitHubID != "" {
 		views["github"].Linked, views["github"].Login = true, user.GitHubLogin
@@ -165,6 +240,19 @@ func (s *Server) listLinkedAccounts(w http.ResponseWriter, r *http.Request, _ st
 		if account.Provider == tickets.ProviderGitHub {
 			linkedAt := account.UpdatedAt
 			views["github"].Token, views["github"].TokenEmail, views["github"].TokenLinkedAt = true, account.Email, &linkedAt
+			continue
+		}
+		if account.Provider == tickets.ProviderAzureDevOps {
+			view := views["azure_devops"]
+			linked := azureOrganizationView{Organization: account.Organization, Name: account.Name, Email: account.Email, LinkedAt: account.UpdatedAt}
+			// Machinist's own organization leads, as on the setup page.
+			if s.azure != nil && s.azure.home(account.Organization) {
+				view.Organizations = append([]azureOrganizationView{linked}, view.Organizations...)
+				view.Name, view.Email, view.LinkedAt = account.Name, account.Email, &linked.LinkedAt
+			} else {
+				view.Organizations = append(view.Organizations, linked)
+			}
+			view.Linked = true
 			continue
 		}
 		view := views[account.Provider]
@@ -199,8 +287,15 @@ func (s *Server) linkAzureDevOps(w http.ResponseWriter, r *http.Request, tokenNa
 		// Email, when given, is the Azure DevOps account's email address,
 		// which the token must sign in as.
 		Email string `json:"email"`
+		// Organization is the organization the token is for; empty for
+		// azure_devops.organization.
+		Organization string `json:"organization"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &req) {
+		return
+	}
+	organization, ok := s.azureOrganization(w, r, req.Organization)
+	if !ok {
 		return
 	}
 	token := strings.TrimSpace(req.Token)
@@ -212,33 +307,33 @@ func (s *Server) linkAzureDevOps(w http.ResponseWriter, r *http.Request, tokenNa
 	if !ok {
 		return
 	}
-	organization := s.azure.settings.Organization
 	client := azdo.New(azdo.PAT(token))
 	client.BaseURL = s.azure.forge.Client.BaseURL
 	identity, err := client.Identity(r.Context(), organization)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("%s did not accept that token: %w. Make one at https://dev.azure.com/%s/_usersSettings/tokens with Code (Read & write) and Work Items (Read & write)", organization, err, organization))
+		writeError(w, http.StatusBadRequest, fmt.Errorf("the Azure DevOps organization %s did not accept that token: %w. Make it at https://dev.azure.com/%s/_usersSettings/tokens, signed in as the account you use in %s, with the organization set to %s (or All accessible organizations) and Code (Read & write) and Work Items (Read & write)", organization, err, organization, organization, organization))
 		return
 	}
 	if email != "" && !strings.EqualFold(strings.TrimSpace(identity.Email), email) {
-		writeError(w, http.StatusBadRequest, fmt.Errorf("that token signs in to Azure DevOps as %s, not %s; check you copied the token of the right account", identity.Email, email))
+		writeError(w, http.StatusBadRequest, fmt.Errorf("that token signs in to %s as %s, not %s; check you copied the token of the right account", organization, identity.Email, email))
 		return
 	}
-	sealed, err := s.secrets.Seal(token, sealedPlace(p.UserID, tickets.ProviderAzureDevOps))
+	sealed, err := s.secrets.Seal(token, azurePlace(p.UserID, organization))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
 	err = s.store.LinkAccount(r.Context(), tickets.LinkedAccount{
-		UserID:   p.UserID,
-		Provider: tickets.ProviderAzureDevOps,
-		Subject:  identity.ID,
-		Name:     identity.Name,
-		Email:    identity.Email,
-		Secret:   sealed,
+		UserID:       p.UserID,
+		Provider:     tickets.ProviderAzureDevOps,
+		Organization: organization,
+		Subject:      identity.ID,
+		Name:         identity.Name,
+		Email:        identity.Email,
+		Secret:       sealed,
 	})
 	if errors.Is(err, tickets.ErrAccountTaken) {
-		writeError(w, http.StatusConflict, fmt.Errorf("that token signs in as %s, who is linked to another member", identity.Name))
+		writeError(w, http.StatusConflict, fmt.Errorf("that token signs in to %s as %s, who is linked to another member", organization, identity.Name))
 		return
 	}
 	if err != nil {
@@ -247,9 +342,9 @@ func (s *Server) linkAzureDevOps(w http.ResponseWriter, r *http.Request, tokenNa
 	}
 	s.azure.forget()
 	actorID, actorName := s.actorInfo(r, tokenName)
-	s.audit(r, "account.linked", actorID, actorName, p.UserID, "succeeded", slog.String("provider", tickets.ProviderAzureDevOps), slog.String("account", identity.Email))
+	s.audit(r, "account.linked", actorID, actorName, p.UserID, "succeeded", slog.String("provider", tickets.ProviderAzureDevOps), slog.String("organization", organization), slog.String("account", identity.Email))
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, linkedAccountView{Available: true, Linked: true, Name: identity.Name, Email: identity.Email, Organization: organization})
+	writeJSON(w, http.StatusOK, azureOrganizationView{Organization: organization, Name: identity.Name, Email: identity.Email, LinkedAt: s.now()})
 }
 
 // validToken reports whether token looks like a pasted access token.
@@ -364,8 +459,13 @@ func (s *Server) unlinkAccount(w http.ResponseWriter, r *http.Request, tokenName
 	case "microsoft":
 		err = s.store.UnlinkAccount(r.Context(), p.UserID, tickets.ProviderMicrosoft)
 	case "azure-devops":
+		// ?organization= unlinks one organization's token; without it, all.
 		provider = tickets.ProviderAzureDevOps
-		err = s.store.UnlinkAccount(r.Context(), p.UserID, provider)
+		if organization := strings.TrimSpace(r.URL.Query().Get("organization")); organization != "" {
+			err = s.store.UnlinkAzureDevOps(r.Context(), p.UserID, organization)
+		} else {
+			err = s.store.UnlinkAccount(r.Context(), p.UserID, provider)
+		}
 		if err == nil && s.azure != nil {
 			s.azure.forget()
 		}

@@ -27,7 +27,23 @@ const DefaultLoginURL = "https://login.microsoftonline.com"
 // replaced.
 const refreshMargin = 5 * time.Minute
 
-// Credentials sign Machinist's calls to Azure DevOps.
+type organizationKey struct{}
+
+// ForOrganization marks ctx as work in an Azure DevOps organization, for
+// Credentials that sign in to each organization with its own token. The
+// Client marks each call itself.
+func ForOrganization(ctx context.Context, organization string) context.Context {
+	return context.WithValue(ctx, organizationKey{}, organization)
+}
+
+// OrganizationOf is the organization ForOrganization marked ctx with, or "".
+func OrganizationOf(ctx context.Context) string {
+	organization, _ := ctx.Value(organizationKey{}).(string)
+	return organization
+}
+
+// Credentials sign Machinist's calls to Azure DevOps. The organization a call
+// is for is in its context; see OrganizationOf.
 type Credentials interface {
 	// Authorization is the Authorization header for the control plane's own
 	// calls.

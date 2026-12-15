@@ -113,7 +113,19 @@ each repository.
 Repositories can also be added on **Settings → Repositories**, with no restart: paste the
 repository's Azure Repos link, such as `https://dev.azure.com/contoso/Platform/_git/api`.
 Machinist checks that it reaches the repository, signing in as the person adding it when they
-have a token in `user_pats`. A repository must be in `organization`.
+have a token in `user_pats` or linked on My Account.
+
+### Repositories in other organizations
+
+A repository may be in another organization than `organization`: list it in full, or paste
+its link on **Settings → Repositories**, such as
+`https://dev.azure.com/fabrikam/Platform/_git/api`. Machinist's own sign-in, `user_pats` and
+Azure Boards are for `organization` alone, so work in another organization signs in only with
+its owner's token for that organization, which each person links on **My Account → Azure
+DevOps → Add organization**. A person is a different account in each organization, so they
+link a token for each, made while signed in to that organization. A job there whose owner
+linked no token for it fails, saying so, and the repository is added without a check when the
+person adding it has none.
 
 `github.auto_merge`, `github.steward_retries` and the [merge policy](merge-policies.md) apply
 to Azure DevOps pull requests too. Without `commit_name`, runs commit as `github.handle`.

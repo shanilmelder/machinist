@@ -975,6 +975,10 @@ a.source:hover span { text-decoration: underline; }
 .linked-info { min-width: 0; }
 .linked-info .ticket-meta { margin: 2px 0 0; overflow-wrap: anywhere; }
 .linked-actions { display: flex; justify-content: flex-end; }
+.linked-organizations { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.linked-organizations li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; }
+.linked-organizations li > div { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.linked-organizations .ticket-meta { margin: 0; overflow-wrap: anywhere; }
 .btn-link-account { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--foreground); font-size: 12.5px; font-weight: 500; text-decoration: none; }
 .btn-link-account:hover { background: var(--muted); }
 .linked-token-form { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; }

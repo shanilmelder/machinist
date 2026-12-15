@@ -353,26 +353,29 @@ func boardsRoutes(key string, routes map[string]string, azure AzureDevOps, areas
 	return written, nil
 }
 
+// ValidAzureOrganization reports whether name is an Azure DevOps
+// organization name.
+func ValidAzureOrganization(name string) bool { return azureOrganization.MatchString(name) }
+
 // RoutedRepository writes a repository a tracker maps work to: owner/name on
-// GitHub, or an Azure DevOps one in full, in the organization.
+// GitHub, or an Azure DevOps one in full. One in organization is written its
+// way; one in another organization, whose work signs in with its owner's own
+// token, as given.
 func RoutedRepository(organization, listed string) (string, error) {
 	listed = strings.TrimSpace(listed)
 	repo, err := forge.ParseRepo(listed)
 	if err != nil {
 		return "", fmt.Errorf("%q is not a repository: write owner/name for GitHub, or dev.azure.com/%s/project/repository", listed, organization)
 	}
-	if repo.Provider == forge.AzureDevOps && !strings.EqualFold(repo.Owner, organization) {
-		return "", fmt.Errorf("%q is in organization %s, not %s", listed, repo.Owner, organization)
-	}
-	if repo.Provider == forge.AzureDevOps {
+	if repo.Provider == forge.AzureDevOps && strings.EqualFold(repo.Owner, organization) {
 		repo.Owner = organization
 	}
 	return repo.String(), nil
 }
 
-// AzureRepository writes an Azure DevOps repository in full, in the
-// organization. It takes project/repository, the full name, or a clone
-// address.
+// AzureRepository writes an Azure DevOps repository in full. It takes
+// project/repository, in organization, or the full name or clone address of
+// one in any organization; organization is written its way.
 func AzureRepository(organization, listed string) (string, error) {
 	listed = strings.TrimSpace(listed)
 	full := listed
@@ -386,9 +389,8 @@ func AzureRepository(organization, listed string) (string, error) {
 	if repo.Provider != forge.AzureDevOps {
 		return "", fmt.Errorf("%q is not an Azure DevOps repository", listed)
 	}
-	if !strings.EqualFold(repo.Owner, organization) {
-		return "", fmt.Errorf("%q is in organization %s, not %s", listed, repo.Owner, organization)
+	if strings.EqualFold(repo.Owner, organization) {
+		repo.Owner = organization
 	}
-	repo.Owner = organization
 	return repo.String(), nil
 }

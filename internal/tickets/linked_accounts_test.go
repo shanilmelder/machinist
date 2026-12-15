@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -105,7 +106,7 @@ func TestLinkingAccountsKeepsOneWayToSignIn(t *testing.T) {
 	}
 
 	// An Azure DevOps identity belongs to one member, and is found by email.
-	azure := LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Subject: "vsid-1", Name: "Ada", Email: "Ada@Contoso.com", Secret: "v1:sealed"}
+	azure := LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Organization: "contoso", Subject: "vsid-1", Name: "Ada", Email: "Ada@Contoso.com", Secret: "v1:sealed"}
 	if err := store.LinkAccount(ctx, azure); err != nil {
 		t.Fatal(err)
 	}
@@ -165,5 +166,126 @@ func TestAnOlderSQLiteDatabaseTakesMicrosoftHandshakes(t *testing.T) {
 	got, err := store.ConsumeOAuthTransaction(t.Context(), secret)
 	if err != nil || got.Provider != "microsoft" || got.LinkUserID != "usr_1" || got.Nonce != "n" {
 		t.Fatalf("handshake = %+v, %v", got, err)
+	}
+}
+
+func TestAMemberLinksAnAzureDevOpsAccountForEachOrganization(t *testing.T) {
+	store, _ := openAuthTestStore(t)
+	ctx := t.Context()
+	invite, _, _ := store.CreateInvite(ctx, UserRoleMember, "", "ada@contoso.com", "cli")
+	ada, err := store.ResolveMicrosoftLogin(ctx, MicrosoftProfile{TenantID: "t", ObjectID: "ada", Email: "ada@contoso.com"}, invite.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkAccount(ctx, LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Subject: "vsid-1"}); err == nil {
+		t.Fatal("linked an Azure DevOps account for no organization")
+	}
+	contoso := LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Organization: "contoso", Subject: "vsid-1", Email: "ada@contoso.com", Secret: "contoso-token"}
+	fabrikam := LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Organization: "Fabrikam", Subject: "vsid-1", Email: "ada@fabrikam.com", Secret: "fabrikam-token"}
+	for _, account := range []LinkedAccount{contoso, fabrikam} {
+		if err := store.LinkAccount(ctx, account); err != nil {
+			t.Fatalf("link for %s: %v", account.Organization, err)
+		}
+	}
+	// A new token for an organization, spelled another way, replaces its own.
+	fabrikam.Organization, fabrikam.Secret = "fabrikam", "new-fabrikam-token"
+	if err := store.LinkAccount(ctx, fabrikam); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := store.LinkedAccounts(ctx, ada.User.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var secrets []string
+	for _, account := range accounts {
+		if account.Provider == ProviderAzureDevOps {
+			secrets = append(secrets, account.Organization+"="+account.Secret)
+		}
+	}
+	if got := strings.Join(secrets, " "); got != "contoso=contoso-token fabrikam=new-fabrikam-token" {
+		t.Fatalf("linked Azure DevOps accounts = %s", got)
+	}
+	if found, err := store.LinkedAzureDevOps(ctx, ada.User.ID, "CONTOSO"); err != nil || found.Secret != "contoso-token" {
+		t.Fatalf("LinkedAzureDevOps(CONTOSO) = %+v, %v", found, err)
+	}
+	if err := store.UnlinkAzureDevOps(ctx, ada.User.ID, "Fabrikam"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LinkedAzureDevOps(ctx, ada.User.ID, "fabrikam"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("fabrikam's token outlived unlinking: %v", err)
+	}
+	if _, err := store.LinkedAzureDevOps(ctx, ada.User.ID, "contoso"); err != nil {
+		t.Fatalf("unlinking fabrikam took contoso's token: %v", err)
+	}
+}
+
+func TestAnOlderSQLiteDatabaseFilesItsAzureDevOpsTokenUnderAnOrganization(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tickets.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	invite, _, _ := store.CreateInvite(ctx, UserRoleMember, "", "ada@contoso.com", "cli")
+	ada, err := store.ResolveMicrosoftLogin(ctx, MicrosoftProfile{TenantID: "t", ObjectID: "ada", Email: "ada@contoso.com"}, invite.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.Close()
+
+	// The table as a Machinist from before organizations made it, holding a
+	// token linked then.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`ALTER TABLE linked_accounts RENAME TO old_accounts`,
+		`DROP INDEX IF EXISTS idx_linked_accounts_email`,
+		`CREATE TABLE linked_accounts (
+  user_id TEXT NOT NULL REFERENCES users(id),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'azure_devops')),
+  subject TEXT NOT NULL CHECK (subject != ''),
+  name TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  secret TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, provider),
+  UNIQUE (provider, subject))`,
+		`CREATE INDEX idx_linked_accounts_email ON linked_accounts(provider, email)`,
+		`INSERT INTO linked_accounts SELECT user_id, provider, subject, name, email, secret, created_at, updated_at FROM old_accounts`,
+		`DROP TABLE old_accounts`,
+		`INSERT INTO linked_accounts VALUES('` + ada.User.ID + `', 'azure_devops', 'vsid-1', 'Ada', 'ada@contoso.com', 'old-token', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	db.Close()
+
+	store, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.AdoptAzureDevOpsOrganization(ctx, "contoso"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := store.LinkedAzureDevOps(ctx, ada.User.ID, "contoso"); err != nil || found.Secret != "old-token" {
+		t.Fatalf("the token linked before = %+v, %v", found, err)
+	}
+	if found, err := store.LinkedAccountOf(ctx, ada.User.ID, ProviderMicrosoft); err != nil || found.Email != "ada@contoso.com" {
+		t.Fatalf("Microsoft account after the upgrade = %+v, %v", found, err)
+	}
+	if err := store.LinkAccount(ctx, LinkedAccount{UserID: ada.User.ID, Provider: ProviderAzureDevOps, Organization: "fabrikam", Subject: "vsid-1", Secret: "fabrikam-token"}); err != nil {
+		t.Fatalf("link a second organization after the upgrade: %v", err)
+	}
+	// Adopting again leaves filed tokens where they are.
+	if err := store.AdoptAzureDevOpsOrganization(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LinkedAzureDevOps(ctx, ada.User.ID, "other"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("adopted a filed token again: %v", err)
 	}
 }

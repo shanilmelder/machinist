@@ -128,13 +128,18 @@ func TestWithOnlyPeoplesTokensOtherJobsFailClearly(t *testing.T) {
 }
 
 // fakeAzureDevOps answers sign-in and repository reads for the tokens it
-// knows, by the name each signs in as.
+// knows, by the name each signs in as. A token is for contoso, or for the
+// organization its key names first, as in fabrikam/token.
 func fakeAzureDevOps(t *testing.T, people map[string]string, repositories ...string) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var name string
 		for token, person := range people {
-			if r.Header.Get("Authorization") == azdo.Authorization(token) {
+			organization := "contoso"
+			if before, after, ok := strings.Cut(token, "/"); ok {
+				organization, token = before, after
+			}
+			if r.Header.Get("Authorization") == azdo.Authorization(token) && strings.HasPrefix(strings.ToLower(r.URL.Path), "/"+organization+"/") {
 				name = person
 			}
 		}
@@ -143,7 +148,7 @@ func fakeAzureDevOps(t *testing.T, people map[string]string, repositories ...str
 			return
 		}
 		switch {
-		case r.URL.Path == "/contoso/_apis/connectionData":
+		case strings.HasSuffix(r.URL.Path, "/_apis/connectionData"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"authenticatedUser": map[string]any{
 				"id":                  "id-" + name,
 				"providerDisplayName": name,
@@ -179,7 +184,7 @@ func TestAzureDevOpsRepositoriesAreAddedAndRemovedOnTheSettingsPage(t *testing.T
 	if azure := check(setup, "Azure DevOps"); !azure.OK || !strings.Contains(azure.Detail, "Jane Doe") {
 		t.Fatalf("Azure DevOps check = %+v", azure)
 	}
-	for _, repo := range []string{"https://dev.azure.com/contoso/My%20Project/_git/missing", "https://dev.azure.com/fabrikam/P/_git/api", "dev.azure.com/contoso/api"} {
+	for _, repo := range []string{"https://dev.azure.com/contoso/My%20Project/_git/missing", "dev.azure.com/contoso/api"} {
 		if status, _ := f.setup(t, http.MethodPost, "/api/v1/repositories", map[string]string{"repo": repo}); status != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d, want 400", repo, status)
 		}

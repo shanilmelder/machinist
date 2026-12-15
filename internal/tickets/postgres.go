@@ -575,6 +575,18 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_check CHECK (provider IN ('github', 'microsoft', 'azure_devops'))`,
 		},
 	},
+	{
+		// An Azure DevOps token per organization: a member links one for
+		// each organization they work in.
+		version: 24,
+		statements: []string{
+			`ALTER TABLE linked_accounts ADD COLUMN IF NOT EXISTS organization TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE linked_accounts DROP CONSTRAINT IF EXISTS linked_accounts_pkey`,
+			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_pkey PRIMARY KEY (user_id, provider, organization)`,
+			`ALTER TABLE linked_accounts DROP CONSTRAINT IF EXISTS linked_accounts_provider_subject_key`,
+			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_subject_key UNIQUE (provider, organization, subject)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

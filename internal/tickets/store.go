@@ -208,10 +208,11 @@ CREATE TABLE IF NOT EXISTS linked_accounts (
   name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
   secret TEXT NOT NULL DEFAULT '',
+  organization TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  PRIMARY KEY (user_id, provider),
-  UNIQUE (provider, subject));
+  PRIMARY KEY (user_id, provider, organization),
+  UNIQUE (provider, organization, subject));
 CREATE INDEX IF NOT EXISTS idx_linked_accounts_email ON linked_accounts(provider, email);
 CREATE TABLE IF NOT EXISTS passwords (
   user_id TEXT PRIMARY KEY REFERENCES users(id),
@@ -673,19 +674,21 @@ func renewOAuthTransactions(db *sql.DB) error {
 }
 
 // linkedAccountsBefore is where widenLinkedAccounts puts the accounts of a
-// database made before GitHub tokens could be linked, for the schema to make
-// the table again and copyLinkedAccounts to fill it.
+// database made before GitHub tokens could be linked, or before Azure DevOps
+// tokens were kept by organization, for the schema to make the table again
+// and copyLinkedAccounts to fill it.
 const linkedAccountsBefore = "linked_accounts_before_github"
 
 // widenLinkedAccounts moves aside a linked accounts table whose providers do
-// not take github: SQLite cannot change a CHECK in place.
+// not take github, or whose keys have no organization: SQLite cannot change a
+// CHECK or a primary key in place.
 func widenLinkedAccounts(db *sql.DB) error {
 	var definition string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'linked_accounts'`).Scan(&definition)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || strings.Contains(definition, "'github'") {
+	if err != nil || (strings.Contains(definition, "'github'") && strings.Contains(definition, "organization")) {
 		return err
 	}
 	for _, statement := range []string{
@@ -745,7 +748,7 @@ func openSQLite(path string) (*Store, error) {
 	}
 	if err = widenLinkedAccounts(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("make room for linked GitHub tokens: %w", err)
+		return nil, fmt.Errorf("make room for linked tokens: %w", err)
 	}
 	if _, err = db.Exec(schema); err != nil {
 		db.Close()
@@ -753,7 +756,7 @@ func openSQLite(path string) (*Store, error) {
 	}
 	if err = copyLinkedAccounts(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("make room for linked GitHub tokens: %w", err)
+		return nil, fmt.Errorf("make room for linked tokens: %w", err)
 	}
 	if err = addColumns(db, "run_stages", "agents TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
