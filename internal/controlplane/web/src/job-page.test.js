@@ -451,7 +451,50 @@ test("failed jobs past checkout with a checkpoint show Retry from <step> alongsi
   assert.equal(resumableStep("failed", { failed_step: "publish", checkpoint: true }, presetSteps), "publish");
 });
 
-test("clicking Retry from <step> posts from_step to /rerun and refreshes", { timeout: 30000 }, async context => {
+test("a job that failed in a loop offers to retry the round it failed in, or its failed step", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView, retryOptions } = await server.ssrLoadModule("/src/job-page.jsx");
+  const presetSteps = [
+    { name: "checkout", agents: [] },
+    { name: "batches", kind: "loop", agents: [] },
+    { name: "next-batch", group: "batches", agents: [] },
+    { name: "plan", group: "batches", agents: [] },
+    { name: "plan-summary", group: "batches", agents: [] },
+  ];
+  const failedIn = (name, iteration = 2) => ({
+    id: "run_2",
+    status: "failed",
+    failed_step: "batches",
+    checkpoint: true,
+    started_at: now,
+    ended_at: now,
+    stages: [
+      { name: "checkout", state: "succeeded" },
+      { name: "batches", kind: "loop", state: "failed" },
+      { name: "next-batch", group: "batches", iteration, state: name === "next-batch" ? "failed" : "succeeded" },
+      ...(name === "next-batch" ? [] : [{ name: "plan", group: "batches", iteration, state: name === "plan" ? "failed" : "succeeded" }]),
+      ...(name === "plan-summary" ? [{ name: "plan-summary", group: "batches", iteration, state: "failed" }] : []),
+    ],
+  });
+
+  assert.deepEqual(retryOptions("failed", failedIn("plan-summary"), presetSteps), [
+    { step: "next-batch", label: "Retry round 2" },
+    { step: "plan-summary", label: "Retry from plan-summary, round 2" },
+  ]);
+  assert.deepEqual(retryOptions("failed", failedIn("next-batch", 3), presetSteps), [{ step: "next-batch", label: "Retry round 3" }]);
+  // A loop that failed outside its steps, or a step outside any loop, retries from that step.
+  assert.deepEqual(retryOptions("failed", { failed_step: "batches", checkpoint: true, stages: [] }, presetSteps), [{ step: "batches", label: "Retry from batches" }]);
+  assert.deepEqual(retryOptions("cancelled", failedIn("plan"), presetSteps), []);
+
+  const html = renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "failed" }, steps: presetSteps, runs: [failedIn("plan-summary")] } }));
+  assert.match(html, />Retry round 2<\/button>/);
+  assert.match(html, />Retry from plan-summary, round 2<\/button>/);
+  assert.doesNotMatch(html, /Retry from batches/);
+  assert.match(html, />Run again<\/button>/);
+});
+
+test("clicking Retry from <step> posts from_step to /rerun and refreshes",{ timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/jobs/t_1" });
   const previous = new Map();
   for (const name of ["window", "document", "navigator", "HTMLElement", "MouseEvent", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {

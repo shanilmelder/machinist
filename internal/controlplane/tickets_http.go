@@ -550,6 +550,39 @@ func presetStepIndex(preset factory.Preset, name string) int {
 	return -1
 }
 
+// checkResumeStep reports why a job of pipeline name cannot be retried from
+// step fromStep, given the step its saved checkpoint stopped at, failedStep
+// (empty before the checkpoint is read). A retry starts at a step after
+// checkout and no later than the one that failed. It may start at one of a
+// loop's steps only when the job stopped in that loop: the run goes on the
+// time round the loop stopped in, which the checkpoint saved.
+func checkResumeStep(preset factory.Preset, name, fromStep, failedStep string) error {
+	resumeIdx := runner.TopStep(preset.Steps, fromStep)
+	if resumeIdx < 0 {
+		return fmt.Errorf("step %q is not in pipeline %q", fromStep, name)
+	}
+	top := preset.Steps[resumeIdx]
+	inLoop := top.Name != fromStep
+	if inLoop && top.Loop == nil {
+		return fmt.Errorf("step %q is a branch of group %q; retry from %q instead", fromStep, top.Name, top.Name)
+	}
+	checkoutIdx := presetStepIndex(preset, "checkout")
+	if resumeIdx == 0 || (checkoutIdx >= 0 && resumeIdx <= checkoutIdx) {
+		return fmt.Errorf("cannot resume from step %q; use a full rerun instead", fromStep)
+	}
+	if failedStep == "" {
+		return nil
+	}
+	failedIdx := runner.TopStep(preset.Steps, failedStep)
+	if failedIdx >= 0 && resumeIdx > failedIdx {
+		return fmt.Errorf("cannot resume from step %q after failed step %q", fromStep, failedStep)
+	}
+	if inLoop && failedIdx != resumeIdx {
+		return fmt.Errorf("cannot resume from step %q: the job did not stop in loop %q; retry from %q instead", fromStep, top.Name, top.Name)
+	}
+	return nil
+}
+
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
@@ -582,14 +615,8 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 	}
 	if loaded := s.factoryForTicket(existing); loaded != nil {
 		if preset, ok := loaded.Preset(existing.Agent); ok {
-			resumeIdx := presetStepIndex(preset, fromStep)
-			if resumeIdx < 0 {
-				writeError(w, http.StatusBadRequest, fmt.Errorf("step %q is not in pipeline %q", fromStep, existing.Agent))
-				return tickets.Ticket{}, false
-			}
-			checkoutIdx := presetStepIndex(preset, "checkout")
-			if resumeIdx == 0 || (checkoutIdx >= 0 && resumeIdx <= checkoutIdx) {
-				writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q; use a full rerun instead", fromStep))
+			if err := checkResumeStep(preset, existing.Agent, fromStep, ""); err != nil {
+				writeError(w, http.StatusBadRequest, err)
 				return tickets.Ticket{}, false
 			}
 			_, cp, err := s.store.LatestCheckpoint(r.Context(), id)
@@ -597,11 +624,9 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 				writeTicketError(w, err)
 				return tickets.Ticket{}, false
 			}
-			if cp.FailedStep != "" {
-				if failedIdx := presetStepIndex(preset, cp.FailedStep); failedIdx >= 0 && resumeIdx > failedIdx {
-					writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q after failed step %q", fromStep, cp.FailedStep))
-					return tickets.Ticket{}, false
-				}
+			if err := checkResumeStep(preset, existing.Agent, fromStep, cp.FailedStep); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return tickets.Ticket{}, false
 			}
 		}
 	}

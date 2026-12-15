@@ -504,7 +504,12 @@ once: put `if` on the loop to skip it.
   on runners of the version that added it.
 - **On the job page**, the loop shows as one box with how many times it has gone round, and its
   steps are listed once for each time, numbered `#1`, `#2` and so on, each with its own output.
-  A job that fails in a loop fails at the loop, and **Retry** runs it again from the first time.
+  A job that fails in a loop fails at the loop. **Retry round 2** (for the time round it failed in)
+  goes on that time round from the loop's first step, and **Retry from `<step>`, round 2** from
+  the step that failed, each with what the earlier time rounds did and `keep` saved. Through the
+  API, `from_step` may name any of the loop's steps, and the loop itself starts again from the
+  first time round. Retrying from one of a loop's steps needs a runner of the version that added
+  gates to loops.
 
 In a pipeline that `extends` another, a loop replaces the base step of its name whole. A step
 with a loop's name and only `if` or `continue_on_error` changes those.
