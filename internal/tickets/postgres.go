@@ -587,6 +587,15 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_subject_key UNIQUE (provider, organization, subject)`,
 		},
 	},
+	{
+		// The image a project runs its jobs in, and the images a Docker
+		// runner lets projects use.
+		version: 25,
+		statements: []string{
+			`ALTER TABLE projects ADD COLUMN IF NOT EXISTS image TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS images TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

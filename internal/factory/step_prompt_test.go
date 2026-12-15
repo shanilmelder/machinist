@@ -44,7 +44,7 @@ func TestAStepsPromptIsChecked(t *testing.T) {
 		name, from, to, want string
 	}{
 		{"on a gate", "  - name: publish\n    agent: publish", "  - name: wait\n    gate: Go?\n    prompt: Be quick.\n  - name: publish\n    agent: publish", "step wait: prompt is only for agent and run steps"},
-		{"on a group", "  - name: publish\n    agent: publish", "  - name: both\n    prompt: Be quick.\n    parallel:\n      - name: a\n        run: a.sh\n      - name: b\n        run: b.sh\n  - name: publish\n    agent: publish", "put task, prompt and continue_on_error on the branches"},
+		{"on a group", "  - name: publish\n    agent: publish", "  - name: both\n    prompt: Be quick.\n    parallel:\n      - name: a\n        run: a.sh\n      - name: b\n        run: b.sh\n  - name: publish\n    agent: publish", "put task, prompt, image, services and continue_on_error on the branches"},
 		{"too long", "prompt: Fix what fails.", "prompt: " + strings.Repeat("x", 33<<10), "prompt must be under 32 KiB"},
 	}
 	for _, tc := range cases {

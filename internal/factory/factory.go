@@ -154,6 +154,9 @@ type Preset struct {
 	// Keep lists the control-directory paths a checkpoint saves and a
 	// resumed run puts back.
 	Keep []string
+	// Image, when set, is the container image the pipeline's jobs run in,
+	// in place of their project's.
+	Image string
 
 	// inheritedNonEmpty records optional inputs on this preset that are
 	// inherited (directly or across a chained trigger/on_merge graph) to
@@ -333,6 +336,31 @@ func (p Preset) RequiredFeatures() []string {
 	}
 	slices.Sort(features)
 	return features
+}
+
+// JobImage is the image p's jobs run in: the pipeline's, or else the
+// project's. Empty means the runner's own.
+func (p Preset) JobImage(projectImage string) string {
+	if p.Image != "" {
+		return p.Image
+	}
+	return projectImage
+}
+
+// Images lists, once each, the images a job of p in a project with
+// projectImage needs a runner to allow: the job's own, and those its steps
+// and their services name.
+func (p Preset) Images(projectImage string) []string {
+	images := []string{}
+	if image := p.JobImage(projectImage); image != "" {
+		images = append(images, image)
+	}
+	for _, image := range runner.Images(p.Steps) {
+		if !slices.Contains(images, image) {
+			images = append(images, image)
+		}
+	}
+	return images
 }
 
 // WithOverride returns a copy of p with run-level harness and model overrides
@@ -870,6 +898,8 @@ type rawPreset struct {
 	budgetCost   *float64
 	keep         []string
 	hasKeep      bool
+	image        string
+	hasImage     bool
 }
 
 type rawGate struct {
@@ -1158,6 +1188,14 @@ type rawStep struct {
 	// step runs, when hasHide. Set but empty, it clears the base step's.
 	hide    []string
 	hasHide bool
+	// image is the container image the step runs in, when hasImage. Set but
+	// empty, the step runs in the job's image again.
+	image    string
+	hasImage bool
+	// services start before the step and stop after it, when hasServices.
+	// Set but empty, it clears the base step's.
+	services    []runner.Service
+	hasServices bool
 	// parallel is a group's branches; a group has no command of its own.
 	parallel []rawStep
 	// loop is a loop's steps and when it ends.
@@ -1173,6 +1211,7 @@ func cloneRawStep(step rawStep) rawStep {
 	}
 	step.trigger = cloneRawTrigger(step.trigger)
 	step.hide = slices.Clone(step.hide)
+	step.services = cloneServices(step.services)
 	if step.parallel != nil {
 		branches := make([]rawStep, len(step.parallel))
 		for index, branch := range step.parallel {
@@ -1189,6 +1228,19 @@ func cloneRawStep(step rawStep) rawStep {
 		step.loop = &loop
 	}
 	return step
+}
+
+// cloneServices copies a step's services.
+func cloneServices(services []runner.Service) []runner.Service {
+	if services == nil {
+		return nil
+	}
+	copied := make([]runner.Service, len(services))
+	for index, service := range services {
+		service.Env = maps.Clone(service.Env)
+		copied[index] = service
+	}
+	return copied
 }
 
 // cloneBudget copies a budget.
@@ -1300,6 +1352,7 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		RunsOn  *[]string `yaml:"runs_on"`
 		Rules   *[]string `yaml:"rules"`
 		Keep    *[]string `yaml:"keep"`
+		Image   *string   `yaml:"image"`
 		Inputs  map[string]struct {
 			Description string  `yaml:"description"`
 			Default     *string `yaml:"default"`
@@ -1339,6 +1392,15 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		keep, err = normalizeKeep(*settings.Keep)
 		if err != nil {
 			return rawPreset{}, err
+		}
+	}
+	image := ""
+	if settings.Image != nil {
+		image = strings.TrimSpace(*settings.Image)
+		if image != "" {
+			if err := config.ValidImage(image); err != nil {
+				return rawPreset{}, fmt.Errorf("image: %w", err)
+			}
 		}
 	}
 	var inputs map[string]Input
@@ -1382,6 +1444,8 @@ func parsePreset(name, body string, agents map[string]harness.Agent) (rawPreset,
 		hasRules:    hasRules,
 		keep:        keep,
 		hasKeep:     hasKeep,
+		image:       image,
+		hasImage:    settings.Image != nil,
 		inputs:      inputs,
 		onMerge:     onMerge,
 		hasOnMerge:  hasOnMerge,
@@ -1438,6 +1502,10 @@ type stepYAML struct {
 	Prompt *string `yaml:"prompt"`
 	// Hide lists paths taken out of the working tree while the step runs.
 	Hide *[]string `yaml:"hide"`
+	// Image is the container image the step runs in.
+	Image *string `yaml:"image"`
+	// Services start beside the step.
+	Services *[]ServiceSpec `yaml:"services"`
 	// Parallel makes the step a group of branches that run side by side.
 	Parallel *[]stepYAML `yaml:"parallel"`
 	// Loop makes the step a loop whose steps run until a condition holds.
@@ -1568,6 +1636,29 @@ func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents m
 			return rawStep{}, fmt.Errorf("step %s: prompt must be under %d KiB", step.Name, maxStepPromptBytes>>10)
 		}
 	}
+	image := ""
+	if step.Image != nil {
+		image = strings.TrimSpace(*step.Image)
+		if image != "" {
+			if step.Gate.set || step.Trigger.set {
+				return rawStep{}, fmt.Errorf("step %s: image is only for agent and run steps", step.Name)
+			}
+			if err := config.ValidImage(image); err != nil {
+				return rawStep{}, fmt.Errorf("step %s: image: %w", step.Name, err)
+			}
+		}
+	}
+	var services []runner.Service
+	if step.Services != nil {
+		if len(*step.Services) > 0 && (step.Gate.set || step.Trigger.set) {
+			return rawStep{}, fmt.Errorf("step %s: services are only for agent and run steps", step.Name)
+		}
+		var err error
+		services, err = parseServices(*step.Services)
+		if err != nil {
+			return rawStep{}, fmt.Errorf("step %s: %w", step.Name, err)
+		}
+	}
 	var hide []string
 	if step.Hide != nil {
 		if len(*step.Hide) > 0 && (step.Gate.set || step.Trigger.set) {
@@ -1677,6 +1768,10 @@ func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents m
 		hasPrompt:         step.Prompt != nil,
 		hide:              hide,
 		hasHide:           step.Hide != nil,
+		image:             image,
+		hasImage:          step.Image != nil,
+		services:          services,
+		hasServices:       step.Services != nil,
 	}
 	return parsed, nil
 }
@@ -1693,8 +1788,8 @@ func parseGroup(step stepYAML, index int, extends bool, agents map[string]harnes
 	switch {
 	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
 		return rawStep{}, fmt.Errorf("step %s: a group runs its branches; it cannot have agent, run, gate or trigger of its own", step.Name)
-	case step.Task != nil || step.ContinueOnError != nil || step.Prompt != nil:
-		return rawStep{}, fmt.Errorf("step %s: put task, prompt and continue_on_error on the branches, not the group", step.Name)
+	case step.Task != nil || step.ContinueOnError != nil || step.Prompt != nil || step.Image != nil || step.Services != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task, prompt, image, services and continue_on_error on the branches, not the group", step.Name)
 	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
 		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the branches, not the group", step.Name)
 	case step.Before != "" && step.After != "":
@@ -1742,8 +1837,8 @@ func parseLoop(step stepYAML, index int, extends bool, agents map[string]harness
 	switch {
 	case step.Agent != "" || step.Run != "" || step.Gate.set || step.Trigger.set:
 		return rawStep{}, fmt.Errorf("step %s: a loop runs its steps; it cannot have agent, run, gate or trigger of its own", step.Name)
-	case step.Task != nil || step.Hide != nil || step.Prompt != nil:
-		return rawStep{}, fmt.Errorf("step %s: put task, prompt and hide on the loop's steps, not the loop", step.Name)
+	case step.Task != nil || step.Hide != nil || step.Prompt != nil || step.Image != nil || step.Services != nil:
+		return rawStep{}, fmt.Errorf("step %s: put task, prompt, image, services and hide on the loop's steps, not the loop", step.Name)
 	case step.Timeout != "" || step.IdleTimeout != "" || step.Harness != "" || strings.TrimSpace(step.Model) != "":
 		return rawStep{}, fmt.Errorf("step %s: put timeout, idle_timeout, harness and model on the loop's steps, not the loop", step.Name)
 	case step.Before != "" && step.After != "":
@@ -1820,6 +1915,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			hasRules:    base.hasRules,
 			keep:        slices.Clone(base.keep),
 			hasKeep:     base.hasKeep,
+			image:       base.image,
+			hasImage:    base.hasImage,
 			inputs:      cloneInputs(base.inputs),
 			onMerge:     cloneTriggerSpecs(base.onMerge),
 			hasOnMerge:  base.hasOnMerge,
@@ -1842,6 +1939,10 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if current.hasKeep {
 			merged.keep = slices.Clone(current.keep)
 			merged.hasKeep = true
+		}
+		if current.hasImage {
+			merged.image = current.image
+			merged.hasImage = true
 		}
 		merged.budgetTokens, merged.budgetCost = base.budgetTokens, base.budgetCost
 		if current.budgetTokens != nil {
@@ -1928,8 +2029,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					case override.gate != nil || override.trigger != nil || override.hasCommand:
 						// Turning a group into another kind drops its branches.
 						existing.parallel, existing.hide = nil, nil
-					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.continueOnError != nil || override.hasTask || override.hasPrompt:
-						return rawPreset{}, fmt.Errorf("%s: step %s: is a group; put timeout, idle_timeout, harness, model, task, prompt and continue_on_error on its branches", name, override.name)
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.continueOnError != nil || override.hasTask || override.hasPrompt || override.hasImage || override.hasServices:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a group; put timeout, idle_timeout, harness, model, task, prompt, image, services and continue_on_error on its branches", name, override.name)
 					}
 				}
 				if existing.loop != nil {
@@ -1937,8 +2038,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					case override.gate != nil || override.trigger != nil || override.hasCommand:
 						// Turning a loop into another kind drops its steps.
 						existing.loop = nil
-					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.hasTask || override.hasHide || override.hasPrompt:
-						return rawPreset{}, fmt.Errorf("%s: step %s: is a loop; put timeout, idle_timeout, harness, model, task, prompt and hide on its steps", name, override.name)
+					case override.timeoutMillis > 0 || override.idleTimeoutMillis > 0 || override.harness != "" || override.model != "" || override.hasTask || override.hasHide || override.hasPrompt || override.hasImage || override.hasServices:
+						return rawPreset{}, fmt.Errorf("%s: step %s: is a loop; put timeout, idle_timeout, harness, model, task, prompt, image, services and hide on its steps", name, override.name)
 					}
 				}
 				switch {
@@ -2076,6 +2177,18 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					}
 					existing.hide = slices.Clone(override.hide)
 				}
+				if override.hasImage {
+					if override.image != "" && (existing.gate != nil || existing.trigger != nil) {
+						return rawPreset{}, fmt.Errorf("%s: step %s: image is only for agent and run steps", name, override.name)
+					}
+					existing.image = override.image
+				}
+				if override.hasServices {
+					if len(override.services) > 0 && (existing.gate != nil || existing.trigger != nil) {
+						return rawPreset{}, fmt.Errorf("%s: step %s: services are only for agent and run steps", name, override.name)
+					}
+					existing.services = cloneServices(override.services)
+				}
 				merged.steps[idx] = existing
 				continue
 			}
@@ -2148,6 +2261,8 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				If:                step.condition,
 				ContinueOnError:   step.continueOnError != nil && *step.continueOnError,
 				Rules:             presetRules(done),
+				Image:             step.image,
+				Services:          cloneServices(step.services),
 			}, nil
 		}
 		steps := make([]runner.Step, len(done.steps))
@@ -2250,6 +2365,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		if err := validateConditions(steps, done.inputs); err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
+		if err := uniqueServices(steps); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
 		presets[name] = Preset{
 			Name:        done.name,
 			Description: done.description,
@@ -2263,6 +2381,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 			OnMerge:     cloneTriggerSpecs(done.onMerge),
 			Budget:      resolvedBudget(done.budgetTokens, done.budgetCost),
 			Keep:        cloneHide(done.keep),
+			Image:       done.image,
 			Steps:       steps,
 		}
 	}

@@ -1,12 +1,16 @@
-# Images for running Machinist entirely in Docker with compose.yaml. Two
-# targets share one build of the binary:
+# Images for running Machinist entirely in Docker with compose.yaml. Every
+# target shares one build of the binary:
 #
 #   control-plane  the web app and API: the binary, gh and CA certificates
-#   runner         runs agent steps in its own container: adds Git, Node, Go,
-#                  build tools and the agent CLIs (claude, codex)
+#   runner         runs agent steps in its own container: adds Git and the
+#                  agent CLIs (claude, codex), and no language toolchain
+#   runner-node    the runner plus Node 22 and build tools
+#   runner-python  the runner plus Python 3 and build tools
+#   runner-go      the runner plus Go and build tools
 #
 #   docker build -f deploy/docker/Dockerfile --target control-plane .
 #   docker build -f deploy/docker/Dockerfile --target runner .
+#   docker build -f deploy/docker/Dockerfile --target runner-go .
 #
 # The host needs nothing but Docker. Works the same on Linux, macOS and
 # Windows (Docker Desktop).
@@ -14,7 +18,7 @@
 # Distinct from deploy/kubernetes/*.Dockerfile (cluster images) and
 # deploy/cloudrun/Dockerfile (Cloud Run), these images rebuild the web app from
 # source, so a checkout with local frontend changes runs as written. Keep the
-# tool versions in step with deploy/kubernetes/runner.Dockerfile.
+# agent CLI versions in step with deploy/kubernetes/runner.Dockerfile.
 
 FROM --platform=$BUILDPLATFORM node:22.22.2-bookworm-slim AS web
 WORKDIR /web
@@ -45,8 +49,6 @@ RUN cd /tmp \
     && install -m 0755 "gh_${GH_VERSION}_linux_${TARGETARCH}/bin/gh" /gh \
     && rm -rf gh_*
 
-FROM golang:1.26.6-bookworm AS target-toolchain
-
 # The control plane runs no agent steps, so it carries no agent CLIs,
 # toolchains or build tools. curl is for the compose health check.
 FROM debian:bookworm-slim AS control-plane
@@ -68,30 +70,99 @@ EXPOSE 7331
 ENTRYPOINT ["machinist-docker"]
 CMD ["start"]
 
-FROM node:22.22.2-bookworm-slim AS runner
+# The runner: Git, gh, machinist and the agent CLIs, and no language. A job
+# runs in it unless its project names an image; a project that needs Node,
+# Python or Go names runner-node, runner-python or runner-go, or an image of
+# its own built FROM one of these (see docs/runners.md#project-images).
+#
+# The agent CLIs are native builds, so the runner needs no Node: Claude Code's
+# from Anthropic's release bucket, and Codex's from its GitHub release. Both
+# are pinned by version and checked against a SHA-256 recorded here; raise the
+# version and its checksums together.
+FROM debian:bookworm-slim AS runner
 ARG TARGETARCH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl git python3 build-essential procps \
+    && apt-get install -y --no-install-recommends ca-certificates curl git procps \
     && rm -rf /var/lib/apt/lists/*
-ARG CODEX_VERSION=0.157.1
-RUN npm install -g "@openai/codex@${CODEX_VERSION}"
+# The checksums are in each version's manifest.json, under linux-x64 and
+# linux-arm64.
 ARG CLAUDE_CODE_VERSION=2.1.319
-RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+ARG CLAUDE_CODE_SHA256_AMD64=dabafec82ca1319fa43d8be36a10fc61b1d11821cb98ad5df04ad95e199b8eed
+ARG CLAUDE_CODE_SHA256_ARM64=a7e687fd1cb054d651c7588223de3786c99d4c682365e3c3ae1e59ce7f3a591f
+RUN case "$TARGETARCH" in \
+      amd64) platform=linux-x64 sum=$CLAUDE_CODE_SHA256_AMD64 ;; \
+      arm64) platform=linux-arm64 sum=$CLAUDE_CODE_SHA256_ARM64 ;; \
+      *) echo "no Claude Code build for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSLo /usr/local/bin/claude "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/${platform}/claude" \
+    && echo "$sum  /usr/local/bin/claude" | sha256sum --check \
+    && chmod 0755 /usr/local/bin/claude
+# The checksums are the digests GitHub records for the release's assets.
+ARG CODEX_VERSION=0.157.1
+ARG CODEX_SHA256_AMD64=e98c1e8e028e8137fa2d2415c82ec58e7b3701a627e3554aace5b3ca31454af2
+ARG CODEX_SHA256_ARM64=4c6b1c17c1c5fd0d4fb2951b7481867b95ea732b1feab269c98588b15db16253
+RUN case "$TARGETARCH" in \
+      amd64) triple=x86_64-unknown-linux-musl sum=$CODEX_SHA256_AMD64 ;; \
+      arm64) triple=aarch64-unknown-linux-musl sum=$CODEX_SHA256_ARM64 ;; \
+      *) echo "no Codex build for $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+    && cd /tmp \
+    && curl -fsSLo codex.tar.gz "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-${triple}.tar.gz" \
+    && echo "$sum  codex.tar.gz" | sha256sum --check \
+    && tar -xzf codex.tar.gz \
+    && install -m 0755 "codex-${triple}" /usr/local/bin/codex \
+    && rm -rf /tmp/codex*
 COPY --from=build /gh /usr/local/bin/gh
-# Agents build and test Go repositories, Machinist included.
-COPY --from=target-toolchain /usr/local/go /usr/local/go
-RUN ln -s /usr/local/go/bin/go /usr/local/bin/go && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt
 RUN command -v ps >/dev/null && ps axeww -o pid=,command= >/dev/null
 COPY --from=build /machinist /usr/local/bin/machinist
 COPY --chmod=0755 deploy/docker/entrypoint.sh /usr/local/bin/machinist-docker
 # /config holds runner.yaml (a read-only bind mount from the host). /runner
 # (the runner's token and workspaces) and /home/agent (agent CLI logins) are
 # named volumes. Creating them here owned by the default user makes fresh
-# volumes writable without root.
+# volumes writable without root. The agent CLIs never update themselves: the
+# image pins them.
 RUN install -d -o 1000 -g 1000 /config /runner /home/agent /home/agent/.codex
-ENV PATH="/usr/local/go/bin:${PATH}" HOME=/home/agent CODEX_HOME=/home/agent/.codex GIT_TERMINAL_PROMPT=0
+ENV HOME=/home/agent CODEX_HOME=/home/agent/.codex GIT_TERMINAL_PROMPT=0 DISABLE_AUTOUPDATER=1
 USER 1000:1000
 WORKDIR /config
 ENTRYPOINT ["machinist-docker"]
 CMD ["runner", "start"]
+
+# Language images: the runner plus one toolchain, and the C compiler and make
+# that native packages build with. A project names one as its image, or builds
+# its own FROM one; a runner can also run in one as its own image.
+FROM runner AS runner-node
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=node:22.22.2-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22.22.2-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack \
+    && node --version && npm --version
+USER 1000:1000
+
+FROM runner AS runner-python
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential python3 python3-dev python3-pip python3-venv \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 --version
+USER 1000:1000
+
+FROM golang:1.26.6-bookworm AS go-toolchain
+
+FROM runner AS runner-go
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=go-toolchain /usr/local/go /usr/local/go
+RUN ln -s /usr/local/go/bin/go /usr/local/bin/go \
+    && ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt \
+    && go version
+ENV PATH="/usr/local/go/bin:${PATH}"
+USER 1000:1000

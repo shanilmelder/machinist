@@ -174,7 +174,7 @@ func TestRemoveRunnerForgetsOnlyAnIdleOfflineRunner(t *testing.T) {
 	lastWeek := time.Now().Add(-7 * 24 * time.Hour)
 	f.store.SetClock(func() time.Time { return lastWeek })
 	for _, name := range []string{"runner-1", "old-laptop"} {
-		if err := f.store.RecordRunner(t.Context(), name, "local", []string{protocol.StepsHarness}, nil, 1, true); err != nil {
+		if err := f.store.RecordRunner(t.Context(), name, "local", []string{protocol.StepsHarness}, nil, 1, true, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestQueuedRunsSayWhichHarnessTheyWaitFor(t *testing.T) {
 	if got := blocked(); len(got) != 0 {
 		t.Fatalf("with no runner online the queue waits for any runner, not a harness: %+v", got)
 	}
-	if err := f.store.RecordRunner(t.Context(), "laptop", "local", []string{protocol.StepsHarness, "claude"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "laptop", "local", []string{protocol.StepsHarness, "claude"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := blocked(); len(got) != 1 || !slices.Equal(got[0].Harnesses, []string{"codex"}) || got[0].Waiting != 2 {
@@ -265,7 +265,7 @@ func TestQueuedRunsSayWhichHarnessTheyWaitFor(t *testing.T) {
 	if got := waitingFor(implement.ID); got != nil {
 		t.Fatalf("a job an online runner can take waits for no harness: %v", got)
 	}
-	if err := f.store.RecordRunner(t.Context(), "laptop", "local", []string{protocol.StepsHarness, "claude", "codex"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "laptop", "local", []string{protocol.StepsHarness, "claude", "codex"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := blocked(); len(got) != 0 {
@@ -306,7 +306,7 @@ func TestBlockedQueueAccountsForTicketHarnessOverrides(t *testing.T) {
 	if err := f.server.engine.Tick(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.store.RecordRunner(t.Context(), "claude-only", "local", []string{protocol.StepsHarness, "claude"}, nil, 1, true); err != nil {
+	if err := f.store.RecordRunner(t.Context(), "claude-only", "local", []string{protocol.StepsHarness, "claude"}, nil, 1, true, nil); err != nil {
 		t.Fatal(err)
 	}
 

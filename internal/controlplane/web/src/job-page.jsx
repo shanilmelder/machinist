@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleD
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
-import { harnessList, labelList, waitingForRunner } from "./agents.js";
+import { harnessList, labelList, listOf, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
@@ -405,7 +405,7 @@ function markHeldMerge(list, held) {
   return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], waitingForImages = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
   const list = markHeldMerge(stitched.list, held);
@@ -419,7 +419,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], hel
   const duration = executionDuration(runs, now);
   const patchRun = [...runs].reverse().find(run => run.patch);
   const statusText = stitched.status === "queued"
-    ? waitingForRunner(waitingFor, waitingForLabels)
+    ? waitingForRunner(waitingFor, waitingForLabels, waitingForImages)
     : stitched.status === "denied"
       ? "denied"
       : stitched.status === "timed_out"
@@ -801,7 +801,7 @@ function CopyJobID({ jobID }) {
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const project = useProject(ticket.project_id || "");
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
@@ -828,7 +828,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
   const totalSpend = figures ? spend({ tokens: figures.tokens, cost: figures.cost, cost_unknown: totalCostUnknown }) : "";
-  const waitingWarning = waitingFor.length > 0 && waitingForLabels.length > 0
+  const waitingWarning = waitingForImages.length > 0
+    ? `No online runner allows ${listOf(waitingForImages)}, ${waitingForImages.length === 1 ? "an image" : "images"} this job runs in, from its project or pipeline, so it cannot start. Add ${waitingForImages.length === 1 ? "it" : "them"} to docker.allowed_images on one Docker runner and restart the runner, or change the project's or pipeline's images.`
+    : waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
     : waitingFor.length > 0
       ? `No online runner has ${harnessList(waitingFor)}, which this job's agents run, so it cannot start. Install ${waitingFor.length === 1 ? "it" : "them"} on a runner and restart the runner.`
@@ -883,6 +885,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
           presetSteps={index === 0 ? presetSteps : null}
           waitingFor={index === 0 ? waitingFor : []}
           waitingForLabels={index === 0 ? waitingForLabels : []}
+          waitingForImages={index === 0 ? waitingForImages : []}
           held={index === 0 && state === "needs_you"}
           ticket={ticket}
           entries={entries}

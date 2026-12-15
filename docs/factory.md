@@ -347,6 +347,63 @@ on runners from this release on.
 In the web app, a step's panel has a **Prompt** box under the agent, with what the agent is
 told already a click away. A step with a prompt shows a speech-bubble mark on the canvas.
 
+### Images and services
+
+A job runs in its project's [image](runners.md#project-images). A pipeline can name its own
+image instead, and one step can run in another image, beside containers it needs, such as a
+database or the backend for end-to-end tests:
+
+```yaml
+image: registry.example.com/team/node:22        # the job's image, in place of the project's
+steps:
+  - name: backend
+    run: dotnet test
+    image: registry.example.com/team/dotnet:9  # this step alone runs in .NET
+  - name: e2e
+    run: npm run e2e                            # reaches http://api:8080 and db:5432
+    services:
+      - name: db
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: test }
+        port: 5432                              # the step waits until it takes connections
+      - name: api
+        image: registry.example.com/team/dotnet:9
+        run: dotnet run --project api --urls http://0.0.0.0:8080
+        port: 8080
+        ready_timeout: 3m                       # how long to wait for the port; 2m if unset
+        workspace: true                         # runs in the job's workspace, read-only
+```
+
+**`image`** on an `agent` or `run` step runs that step in a container of its own, from that
+image, with the job's workspace, `$MACHINIST_DIR`, home and `/tmp`, the same user and limits,
+and the same environment and credentials. The image's own `PATH` is kept, with the pipeline's
+scripts first. A `run` step needs only `sh` in the image. An `agent` step needs `machinist` and
+the agent's CLI, so its image must be built `FROM` the runner image. A step whose image is the
+job's runs in the job's container as usual.
+
+**`services`** start before the step and stop after it, at most 8. Each is a container from
+`image`, running `run` with `sh -c` if given, or else the image's own command, with `env` as its
+environment. It is on a network of the job's own, which reaches nothing else, not even the
+internet; the step reaches it by `name`, a host name of lower-case letters, digits and dashes. A
+service gets no credentials, so keep secrets out of `env`, which is stored in the pipeline. With
+a `port`, the step waits until the service takes connections on it, up to `ready_timeout`, and
+fails if it never does. With `workspace: true`, the service sees the job's workspace read-only
+as its working directory, so it can serve what an earlier step built. A service runs as its
+image says, root included, so it can set up its data, and keeps Docker's default capabilities;
+it cannot gain more. Branches of a group run at once, so each must give its services names of
+their own.
+
+Only a [Docker runner](runners.md#step-images-and-services) can do either, and only when its
+`docker.allowed_images` covers every image the job needs: the job's, each step's and each
+service's. Until one is online the job waits, and its page says which images. A gate, trigger,
+group or loop has no image or services; give them to a group's branches or a loop's steps. In a
+pipeline that `extends` another, `image: ""` puts the jobs or a step back in the project's
+image, and `services: []` drops the base step's services.
+
+In the web app, a step's panel has **Image** and **Services** below its other options, and the
+pipeline's image is in **Settings**. On the canvas, a step in its own image shows a container
+mark, and one with services a database mark.
+
 ### Parallel groups
 
 A step with `parallel` is a **group**: 2 to 8 **branches** that run at the same time, in the

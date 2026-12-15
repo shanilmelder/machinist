@@ -5,6 +5,11 @@
 export const projectsHref = "#/projects";
 export const maxProjectNameLength = 80;
 export const maxProjectDescriptionLength = 2000;
+export const maxProjectImageLength = 512;
+
+// An image reference as the server takes one: registry, path, tag or digest,
+// nothing docker could read as a flag.
+const imagePattern = /^[A-Za-z0-9][A-Za-z0-9._/:@-]*$/;
 
 export function projectHref(id) {
   return `${projectsHref}/${encodeURIComponent(id)}`;
@@ -48,18 +53,22 @@ export function activeJobsLabel(count = 0) {
 }
 
 // projectProblem is why a project form cannot be saved yet, or "".
-export function projectProblem({ name = "", repo = "", description = "" }, { requireRepo = true } = {}) {
+export function projectProblem({ name = "", repo = "", description = "", image = "" }, { requireRepo = true } = {}) {
   const trimmed = name.trim();
   if (!trimmed) return "Give the project a name.";
   if (Array.from(trimmed).length > maxProjectNameLength) return `Keep the name to ${maxProjectNameLength} characters.`;
   if (requireRepo && !repo) return "Choose a repository.";
   if (Array.from(description.trim()).length > maxProjectDescriptionLength) return `Keep the description to ${maxProjectDescriptionLength} characters.`;
+  const wanted = image.trim();
+  if (wanted.length > maxProjectImageLength) return `Keep the image to ${maxProjectImageLength} characters.`;
+  if (wanted && !imagePattern.test(wanted)) return "Name the image like registry.example.com/team/rust:1.92, with no spaces.";
   return "";
 }
 
-// projectBody is the body of POST or PATCH /api/v1/projects.
-export function projectBody({ name = "", repo = "", description = "" }) {
-  const body = { name: name.trim(), description: description.trim() };
+// projectBody is the body of POST or PATCH /api/v1/projects. It always sends
+// the image, so clearing the field clears the project's image.
+export function projectBody({ name = "", repo = "", description = "", image = "" }) {
+  const body = { name: name.trim(), description: description.trim(), image: image.trim() };
   if (repo) body.repo = repo;
   return body;
 }

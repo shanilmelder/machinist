@@ -22,7 +22,7 @@ func TestARunnerWithTheSecretsListsAnMCPServersTools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := f.store.RecordRunner(t.Context(), name, "local", []string{"claude"}, nil, 1, true); err != nil {
+		if err := f.store.RecordRunner(t.Context(), name, "local", []string{"claude"}, nil, 1, true, nil); err != nil {
 			t.Fatal(err)
 		}
 		return token

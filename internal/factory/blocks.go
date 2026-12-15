@@ -223,6 +223,10 @@ func usesExtras(step StepSpec) string {
 		return "prompt"
 	case step.Hide != nil:
 		return "hide"
+	case step.Image != nil:
+		return "image"
+	case step.Services != nil:
+		return "services"
 	case step.ContinueOnError != nil:
 		return "continue_on_error"
 	}
@@ -280,6 +284,10 @@ func renamedBlock(prefix string, block BlockSpec) ([]StepSpec, error) {
 			if step.Hide != nil {
 				hide := slices.Clone(*step.Hide)
 				step.Hide = &hide
+			}
+			if step.Services != nil {
+				services := slices.Clone(*step.Services)
+				step.Services = &services
 			}
 			copied[index] = step
 		}

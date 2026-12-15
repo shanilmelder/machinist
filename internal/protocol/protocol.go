@@ -33,6 +33,11 @@ type PollRequest struct {
 	// Features lists what this runner's steps support beyond the first
 	// protocol, such as FeatureControlFlow. A runner from before lists none.
 	Features []string `json:"features,omitempty"`
+	// Images are the patterns of the images this runner lets a project run
+	// its jobs in, from docker.allowed_images. A runner that lists none, as
+	// every local and Kubernetes runner and every runner from before, gets
+	// no job whose project names an image.
+	Images []string `json:"images,omitempty"`
 }
 
 // Runner features a pipeline may need.
@@ -59,13 +64,21 @@ const (
 	// FeatureKeep is a runner whose checkpoints save the control-directory
 	// paths a pipeline keeps, and whose resumed runs put them back.
 	FeatureKeep = "keep"
+	// FeatureStepImages is a runner that runs a step in the step's own image.
+	FeatureStepImages = "step-images"
+	// FeatureServices is a runner that starts a step's services beside it.
+	FeatureServices = "services"
 	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
 	// MCP servers and gives each to the agents that use its server.
 	FeatureMCPOAuth = "mcp-oauth"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices}
+
+// ContainerFeatures are the features only a runner that starts a container
+// for each job has.
+var ContainerFeatures = []string{FeatureStepImages, FeatureServices}
 
 // MCPTokensEnv is the step variable that holds a run's OAuth access tokens
 // for MCP servers, as a JSON object from server name to token. machinist

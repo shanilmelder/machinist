@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
 	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -453,13 +454,18 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // A person's runner, named by owner, gets only the jobs tickets.MayClaim
 // allows it. A job whose pipeline needs runner features (conditions, task
 // files, hidden paths) goes only to a runner that lists them all, since an
-// older one would run the pipeline wrongly.
-func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool, features []string) (*runner.RunRequest, error) {
+// older one would run the pipeline wrongly. A job whose project names an
+// image goes only to a runner whose images, the patterns it allows, match it.
+func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool, features, images []string) (*runner.RunRequest, error) {
 	e.mu.RLock()
 	current := e.snapshotLocked()
 	pinned := maps.Clone(e.pinned)
 	e.mu.RUnlock()
 	withRunners, err := e.Store.UsersWithRunners(ctx)
+	if err != nil {
+		return nil, err
+	}
+	projectImages, err := e.Store.ProjectImages(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -471,8 +477,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
 			cfg = pin.config
 		}
+		projectImage := projectImages[ticket.ProjectID]
 		if cfg.factory == nil {
-			return HasAll(labels, ticket.RunsOn)
+			return HasAll(labels, ticket.RunsOn) && AllowsAll(images, []string{projectImage})
 		}
 		preset, ok := cfg.factory.Preset(ticket.Agent)
 		// A job whose preset is gone is claimed so that it fails.
@@ -480,6 +487,9 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 			return true
 		}
 		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
+			return false
+		}
+		if !AllowsAll(images, preset.Images(projectImage)) {
 			return false
 		}
 		if !HasAll(features, cfg.factory.RequiredFeatures(preset)) {
@@ -608,7 +618,19 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		Checkpoint:     checkpoint,
 		Budget:         preset.Budget,
 		Keep:           slices.Clone(preset.Keep),
+		Image:          preset.JobImage(projectImages[claim.Ticket.ProjectID]),
 	}, nil
+}
+
+// AllowsAll reports whether a runner's allowed image patterns cover each of
+// a job's images. An empty image is the runner's own, which it always runs.
+func AllowsAll(patterns, images []string) bool {
+	for _, image := range images {
+		if image != "" && !config.ImageAllowed(patterns, image) {
+			return false
+		}
+	}
+	return true
 }
 
 // tokenNoun names the token a run on provider's host needs, after "a".

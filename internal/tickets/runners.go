@@ -21,6 +21,9 @@ type Runner struct {
 	// Probed is true when the runner looked up its harnesses, so a list with
 	// no agent harness means it has none, not that it did not say.
 	Probed bool `json:"probed"`
+	// Images are the patterns of the images the runner lets projects run
+	// their jobs in. Only a Docker runner allows any.
+	Images []string `json:"images"`
 	// Env names the environment variables the runner gives its steps, never
 	// their values. Only a runner that lists MCP servers' tools says.
 	Env []string `json:"env"`
@@ -69,6 +72,9 @@ type Queue struct {
 type HarnessWait struct {
 	Harnesses []string `json:"harnesses,omitempty"`
 	Labels    []string `json:"labels,omitempty"`
+	// Images are the images the runs need, from their project and their
+	// pipeline, that keep every online runner from taking them.
+	Images []string `json:"images,omitempty"`
 	// Owner is the GitHub login of a person whose runs wait for their own
 	// runner, none of which is online. Shared is set for runs that wait for
 	// a shared or shareable runner: runs no one started, or of people with no
@@ -78,8 +84,9 @@ type HarnessWait struct {
 	Waiting int    `json:"waiting"`
 }
 
-// RecordRunner stores what a runner said about itself when it asked for work.
-func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, labels []string, slots int, probed bool) error {
+// RecordRunner stores what a runner said about itself when it asked for work:
+// images are the patterns of the images it lets projects use.
+func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, labels []string, slots int, probed bool, images []string) error {
 	if slots < 1 {
 		slots = 1
 	}
@@ -87,9 +94,9 @@ func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, 
 	if err != nil {
 		return err
 	}
-	_, err = s.q().ExecContext(ctx, `INSERT INTO runners(name,kind,harnesses,labels,slots,last_contact,probed) VALUES(?,?,?,?,?,?,?)
-  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed`,
-		name, kind, strings.Join(harnesses, ","), strings.Join(normalizedLabels, ","), slots, stamp(s.now()), boolToInt(probed))
+	_, err = s.q().ExecContext(ctx, `INSERT INTO runners(name,kind,harnesses,labels,images,slots,last_contact,probed) VALUES(?,?,?,?,?,?,?,?)
+  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,images=excluded.images,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed`,
+		name, kind, strings.Join(harnesses, ","), strings.Join(normalizedLabels, ","), strings.Join(images, ","), slots, stamp(s.now()), boolToInt(probed))
 	return err
 }
 
@@ -177,22 +184,27 @@ func (s *Store) Fleet(ctx context.Context) ([]Runner, Queue, error) {
 	return runners, queue, nil
 }
 
-// QueuedSpec counts queued agent runs sharing a preset and ticket-level
-// harness/model/runs_on overrides.
+// QueuedSpec counts queued agent runs sharing a preset, ticket-level
+// harness/model/runs_on overrides and project image.
 type QueuedSpec struct {
 	Preset  string
 	Harness string
 	Model   string
 	RunsOn  []string
+	// Image is the image the runs' project names, or empty.
+	Image string
 	// Owner is the user the runs belong to; empty for no one.
 	Owner   string
 	Waiting int
 }
 
-// QueuedSpecs counts the agent runs no runner has taken yet by preset and
-// ticket-level harness/model/runs_on overrides.
+// QueuedSpecs counts the agent runs no runner has taken yet by preset,
+// ticket-level harness/model/runs_on overrides and project image.
 func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.owner_user_id,''),COUNT(*) FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.status=? AND r.kind=? GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(t.owner_user_id,'')`, RunQueued, RunKindAgent)
+	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,''),COUNT(*)
+  FROM runs r JOIN tickets t ON t.id=r.ticket_id LEFT JOIN projects p ON p.id=t.project_id
+  WHERE r.status=? AND r.kind=?
+  GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,'')`, RunQueued, RunKindAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +213,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 	for rows.Next() {
 		var spec QueuedSpec
 		var runsOn string
-		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Owner, &spec.Waiting); err != nil {
+		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Image, &spec.Owner, &spec.Waiting); err != nil {
 			return nil, err
 		}
 		spec.RunsOn = splitLabels(runsOn)
@@ -211,7 +223,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 }
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.env,''),r.slots,r.last_contact,r.probed,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.images,''),COALESCE(r.env,''),r.slots,r.last_contact,r.probed,
   COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(u.github_login,'')
   FROM runners r
   LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
@@ -223,11 +235,11 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 	defer rows.Close()
 	runners := []Runner{}
 	for rows.Next() {
-		runner := Runner{Harnesses: []string{}, Labels: []string{}, Env: []string{}, Jobs: []RunnerJob{}}
-		var harnesses, labels, env string
+		runner := Runner{Harnesses: []string{}, Labels: []string{}, Images: []string{}, Env: []string{}, Jobs: []RunnerJob{}}
+		var harnesses, labels, images, env string
 		var contact sql.NullString
 		var probed, shareable int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &env, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0
@@ -237,6 +249,9 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		}
 		if labels != "" {
 			runner.Labels = strings.Split(labels, ",")
+		}
+		if images != "" {
+			runner.Images = strings.Split(images, ",")
 		}
 		if env != "" {
 			runner.Env = strings.Split(env, ",")

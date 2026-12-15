@@ -27,7 +27,12 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeError(w, http.StatusBadRequest, fmt.Errorf("labels: %w", err))
 		return
 	}
-	if err := s.store.RecordRunner(r.Context(), tokenName, request.Kind, request.Harnesses, labels, request.Slots, request.Probed); err != nil {
+	images, err := config.NormalizeImagePatterns(request.Images)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, fmt.Errorf("images: %w", err))
+		return
+	}
+	if err := s.store.RecordRunner(r.Context(), tokenName, request.Kind, request.Harnesses, labels, request.Slots, request.Probed, images); err != nil {
 		writeRunError(w, err)
 		return
 	}
@@ -36,7 +41,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 		writeRunError(w, err)
 		return
 	}
-	run, err := s.engine.Assign(r.Context(), tokenName, owner, request.Harnesses, labels, request.Probed, request.Features)
+	run, err := s.engine.Assign(r.Context(), tokenName, owner, request.Harnesses, labels, request.Probed, request.Features, images)
 	if err != nil {
 		writeRunError(w, err)
 		return
@@ -82,10 +87,10 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 }
 
 // blocked groups the queued runs that no online runner can take by what they
-// wait for: a person's own runner, a shared one, or the harnesses and host
-// labels they need. specs counts the queued runs by preset, ticket-level
-// overrides and owner; withRunners is the people with runners of their own,
-// and logins names users.
+// wait for: a person's own runner, a shared one, a runner that allows their
+// project's image, or the harnesses and host labels they need. specs counts
+// the queued runs by preset, ticket-level overrides, project image and owner;
+// withRunners is the people with runners of their own, and logins names users.
 func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, withRunners map[string]bool, logins map[string]string) []tickets.HarnessWait {
 	online := s.onlineRunners(runners)
 	byMissing := map[string]*tickets.HarnessWait{}
@@ -115,6 +120,11 @@ func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, w
 			}
 			continue
 		}
+		allowed, missingImages := allowingImages(allowed, jobImages(s.state().factory, spec.Preset, spec.Image))
+		if len(missingImages) > 0 {
+			add("image|"+strings.Join(missingImages, ","), tickets.HarnessWait{Images: missingImages}, spec.Waiting)
+			continue
+		}
 		missingH, missingL := waitingForFrom(s.state().factory, allowed, spec.Preset, spec.Harness, spec.Model, spec.RunsOn)
 		if len(missingH) == 0 && len(missingL) == 0 {
 			continue
@@ -131,6 +141,42 @@ func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, w
 		waits = append(waits, *byMissing[key])
 	}
 	return waits
+}
+
+// jobImages is what a job of preset, in a project with projectImage, needs a
+// runner to allow.
+func jobImages(loaded *factory.Factory, preset, projectImage string) []string {
+	if loaded != nil {
+		if found, ok := loaded.Preset(preset); ok {
+			return found.Images(projectImage)
+		}
+	}
+	if projectImage != "" {
+		return []string{projectImage}
+	}
+	return nil
+}
+
+// allowingImages keeps the runners that allow every one of images. When it
+// keeps none, missing names the images no runner allows, or, when each is
+// allowed by some runner but none allows them all, every image.
+func allowingImages(runners []tickets.Runner, images []string) (kept []tickets.Runner, missing []string) {
+	if len(images) == 0 {
+		return runners, nil
+	}
+	kept = slices.DeleteFunc(slices.Clone(runners), func(runner tickets.Runner) bool { return !engine.AllowsAll(runner.Images, images) })
+	if len(kept) > 0 || len(runners) == 0 {
+		return kept, nil
+	}
+	for _, image := range images {
+		if !slices.ContainsFunc(runners, func(runner tickets.Runner) bool { return config.ImageAllowed(runner.Images, image) }) {
+			missing = append(missing, image)
+		}
+	}
+	if len(missing) == 0 {
+		missing = slices.Clone(images)
+	}
+	return nil, missing
 }
 
 // onlineRunners keeps the runners that made contact recently.

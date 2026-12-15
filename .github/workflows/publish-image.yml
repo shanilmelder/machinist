@@ -1,9 +1,16 @@
 name: Publish images
 
-# Builds the two compose images from deploy/docker/Dockerfile, the control
-# plane and the runner, and pushes them to Nexus, where the machinist Portainer
-# stack pulls them from. Both get the same version. Every push to main
+# Builds the compose images from deploy/docker/Dockerfile, the control plane,
+# the runner and the runner's language images (runner-node, runner-python,
+# runner-go), and pushes them to Nexus, where the machinist Portainer stack
+# pulls them from. All get the same version. Every push to main
 # publishes the next patch version; run it by hand to publish an exact one.
+#
+# The runner images are built again only when something they are made from
+# changed since the published runner was built: scripts/runner-changed.sh
+# decides. Otherwise the images Nexus has are tagged with the new version as
+# they are, so runner:<version> still exists for every control plane, and a
+# runner that pulls :latest sees nothing new.
 
 on:
   push:
@@ -19,14 +26,22 @@ on:
         description: "Publish this exact version instead of the next patch, such as 0.2.0"
         required: false
         type: string
+      build_runner:
+        description: "Build the runner images even if nothing they are made from changed"
+        required: false
+        type: boolean
+        default: false
 
 env:
   REGISTRY: nexus.shanilmelder.com
   CONTROL_PLANE_IMAGE: nexus.shanilmelder.com/machinist/control-plane
   RUNNER_IMAGE: nexus.shanilmelder.com/machinist/runner
+  # The runner plus one toolchain each, published beside it as
+  # nexus.shanilmelder.com/machinist/<target>.
+  LANGUAGE_TARGETS: runner-node runner-python runner-go
   # Nexus serves the repository's Docker API under a path, which curl can use.
   # The image reference uses the host root, which is what Docker can address.
-  # Both images share a version, so the control plane's tags decide the next.
+  # Every image shares a version, so the control plane's tags decide the next.
   TAGS_URL: https://nexus.shanilmelder.com/repository/machinist/v2/control-plane/tags/list
   # major.minor of the image series. Raise it here to start a new series; the
   # patch continues from whatever the registry already holds.
@@ -46,6 +61,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, to compare with the commit the published
+          # runner was built from.
+          fetch-depth: 0
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -103,6 +122,68 @@ jobs:
           echo "Registry holds: $(printf '%s ' $tags)"
           echo "Publishing $version"
 
+      - name: Install regctl
+        env:
+          REGCTL_VERSION: v0.12.0
+          REGCTL_SHA256: 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4
+        run: |
+          set -euo pipefail
+          curl -fsSLo "$RUNNER_TEMP/regctl" "https://github.com/regclient/regclient/releases/download/$REGCTL_VERSION/regctl-linux-amd64"
+          echo "$REGCTL_SHA256  $RUNNER_TEMP/regctl" | sha256sum --check
+          install -m 0755 "$RUNNER_TEMP/regctl" /usr/local/bin/regctl
+
+      - name: Log in to Nexus
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$NEXUS_PASSWORD" | regctl registry login "$REGISTRY" -u "$NEXUS_USERNAME" --pass-stdin
+          # Any blob over 50 MB goes up in 50 MB requests, half Cloudflare's
+          # limit.
+          regctl registry set "$REGISTRY" --blob-chunk 52428800 --blob-max 52428800
+
+      # The published runner's revision label is the commit it was built
+      # from. A runner image that is missing, or has no label, means building.
+      - name: Decide whether the runner images change
+        id: runner
+        env:
+          FORCE: ${{ inputs.build_runner }}
+        run: |
+          set -euo pipefail
+          build=true
+          reason="asked to build them"
+          if [ "$FORCE" != "true" ]; then
+            reason=""
+            images=("$RUNNER_IMAGE")
+            read -ra targets <<< "$LANGUAGE_TARGETS"
+            for target in "${targets[@]}"; do
+              images+=("$REGISTRY/machinist/$target")
+            done
+            for image in "${images[@]}"; do
+              if ! regctl image digest "$image:latest" >/dev/null 2>&1; then
+                reason="$image:latest is not in the registry"
+                break
+              fi
+            done
+            if [ -z "$reason" ]; then
+              built_from=$(regctl image config "$RUNNER_IMAGE:latest" --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}')
+              if [ -z "$built_from" ]; then
+                reason="$RUNNER_IMAGE:latest has no revision label"
+              else
+                build=$(bash scripts/runner-changed.sh "$built_from" HEAD)
+                if [ "$build" = true ]; then
+                  reason="runner files changed since ${built_from:0:12}"
+                else
+                  reason="nothing the runner is made from changed since ${built_from:0:12}"
+                fi
+              fi
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+          echo "Build the runner images: $build ($reason)"
+
       - uses: docker/setup-buildx-action@v3
 
       # Both images are built to local OCI layouts, then pushed by regctl, not
@@ -131,6 +212,7 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
       - name: Build the runner
+        if: steps.runner.outputs.build == 'true'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -147,28 +229,35 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      - name: Install regctl
+      # Each language image is the runner plus one toolchain. The buildx
+      # builder still holds the runner's layers from the step before, so only
+      # the toolchain layers are built here. (A run step cannot reach the
+      # Actions cache, which only actions are given a token for.)
+      - name: Build the language images
+        if: steps.runner.outputs.build == 'true'
         env:
-          REGCTL_VERSION: v0.12.0
-          REGCTL_SHA256: 5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4
-        run: |
-          set -euo pipefail
-          curl -fsSLo "$RUNNER_TEMP/regctl" "https://github.com/regclient/regclient/releases/download/$REGCTL_VERSION/regctl-linux-amd64"
-          echo "$REGCTL_SHA256  $RUNNER_TEMP/regctl" | sha256sum --check
-          install -m 0755 "$RUNNER_TEMP/regctl" /usr/local/bin/regctl
-
-      - name: Push both images
-        env:
-          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
-          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          printf '%s' "$NEXUS_PASSWORD" | regctl registry login "$REGISTRY" -u "$NEXUS_USERNAME" --pass-stdin
-          # Any blob over 50 MB goes up in 50 MB requests, half Cloudflare's
-          # limit.
-          regctl registry set "$REGISTRY" --blob-chunk 52428800 --blob-max 52428800
+          for target in $LANGUAGE_TARGETS; do
+            docker buildx build \
+              --file deploy/docker/Dockerfile \
+              --target "$target" \
+              --platform linux/amd64 \
+              --build-arg "VERSION=$VERSION" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=${{ github.sha }}" \
+              --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+              --output "type=oci,dest=$RUNNER_TEMP/$target,tar=false" \
+              .
+          done
 
+      - name: Push the images
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_RUNNER: ${{ steps.runner.outputs.build }}
+        run: |
+          set -euo pipefail
           push() {
             layout=$1 image=$2
             # The layout holds one image; address it by digest.
@@ -177,8 +266,25 @@ jobs:
             regctl image copy "ocidir://$layout@$digest" "$image:latest"
             echo "Pushed $image:$VERSION ($digest)"
           }
+          # An unchanged runner keeps its image: the new version is one more
+          # tag on what :latest already is, copied inside the registry.
+          retag() {
+            image=$1
+            regctl image copy "$image:latest" "$image:$VERSION"
+            echo "Tagged $image:$VERSION as $(regctl image digest "$image:latest"), unchanged"
+          }
           push "$RUNNER_TEMP/control-plane" "$CONTROL_PLANE_IMAGE"
-          push "$RUNNER_TEMP/runner" "$RUNNER_IMAGE"
+          if [ "$BUILD_RUNNER" = true ]; then
+            push "$RUNNER_TEMP/runner" "$RUNNER_IMAGE"
+            for target in $LANGUAGE_TARGETS; do
+              push "$RUNNER_TEMP/$target" "$REGISTRY/machinist/$target"
+            done
+          else
+            retag "$RUNNER_IMAGE"
+            for target in $LANGUAGE_TARGETS; do
+              retag "$REGISTRY/machinist/$target"
+            done
+          fi
 
       # Shows which commit an image came from. Not v*: release.yml treats
       # those tags as Machinist releases. GitHub refuses this token a ref to a
@@ -200,6 +306,14 @@ jobs:
             echo "### Published \`$version\`"
             echo
             echo "- \`${{ env.CONTROL_PLANE_IMAGE }}:$version\` (and \`:latest\`)"
-            echo "- \`${{ env.RUNNER_IMAGE }}:$version\` (and \`:latest\`)"
+            if [ "${{ steps.runner.outputs.build }}" = true ]; then
+              echo "- \`${{ env.RUNNER_IMAGE }}:$version\` (and \`:latest\`)"
+              for target in $LANGUAGE_TARGETS; do
+                echo "- \`$REGISTRY/machinist/$target:$version\` (and \`:latest\`)"
+              done
+            else
+              echo "- \`${{ env.RUNNER_IMAGE }}:$version\` and the language images: tagged, not rebuilt"
+            fi
+            echo "- runner images: ${{ steps.runner.outputs.reason }}"
             echo "- commit \`${{ github.sha }}\`, tagged \`image-$version\`"
           } >> "$GITHUB_STEP_SUMMARY"

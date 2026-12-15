@@ -47,6 +47,10 @@ type WorkspaceOptions struct {
 	// fetch again each run, such as a copy of the repository. Steps see it as
 	// MACHINIST_CACHE_DIR. Empty when the runner keeps nothing between runs.
 	CacheDirectory string
+	// Image is the image the job runs in, and Containers starts the others
+	// its steps need. Both are empty outside a Docker run.
+	Image      string
+	Containers Containers
 }
 
 // Workspace is an empty directory, the control directory beside it and the
@@ -57,6 +61,10 @@ type Workspace struct {
 	Directory   string
 	Control     string
 	Environment []string
+	// Image is the image the job runs in; a step that names another runs
+	// through Containers. See WorkspaceOptions.
+	Image      string
+	Containers Containers
 }
 
 // PrepareWorkspace makes an empty workspace and writes the prompt beside it.
@@ -78,7 +86,7 @@ func PrepareWorkspace(options WorkspaceOptions) (Workspace, error) {
 		}
 		paths[index] = canonical
 	}
-	workspace := Workspace{Directory: paths[0], Control: paths[1]}
+	workspace := Workspace{Directory: paths[0], Control: paths[1], Image: options.Image, Containers: options.Containers}
 	if err := os.WriteFile(filepath.Join(workspace.Control, "prompt.md"), []byte(request.Prompt), 0o600); err != nil {
 		return Workspace{}, err
 	}
@@ -747,7 +755,19 @@ func runCommand(ctx context.Context, request RunRequest, step Step, workspace Wo
 		return stepDone{state: StateFailed, err: err}
 	}
 	stderr := &lastLine{}
+	servicesCtx, cancelServices := context.WithDeadline(ctx, deadline)
+	stopServices, err := startServices(servicesCtx, step, workspace)
+	cancelServices()
+	if err != nil {
+		state := StateFailed
+		if ctx.Err() != nil {
+			state = StateCancelled
+		}
+		entry.State, entry.Error = string(state), err.Error()
+		return stepDone{state: state, err: err}
+	}
 	result, err := runStep(ctx, request, step, workspace, dataDirectory, log, time.Until(deadline), dir, stderr)
+	stopServices()
 	done := stepDone{state: result.State, err: err}
 	if done.state == "" {
 		done.state = StateFailed
@@ -1058,11 +1078,15 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		"MACHINIST_STOP="+filepath.Join(dir, stepStopFile),
 		"MACHINIST_USAGE="+filepath.Join(dir, harness.UsageFile),
 	)
+	args, err := stepArgs(step, workspace)
+	if err != nil {
+		return Result{State: StateFailed}, err
+	}
 	return Execute(ctx, Options{
 		Environment:   environment,
 		Prompt:        request.Prompt,
 		RunID:         request.RunID,
-		Command:       Command{Name: step.Name, Args: []string{"sh", "-e", "-c", step.Run}, Timeout: timeout, IdleTimeout: idle},
+		Command:       Command{Name: step.Name, Args: args, Timeout: timeout, IdleTimeout: idle},
 		Directory:     workspace.Directory,
 		DataDirectory: dataDirectory,
 		Stdout:        io.Discard,

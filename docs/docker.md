@@ -1,7 +1,8 @@
 # Run Machinist in Docker
 
 Run the control plane and a local runner with Docker Compose. The host needs only Docker:
-Git, Go, Node, the GitHub CLI and the agent CLIs (`claude`, `codex`) are inside the image.
+Git, the GitHub CLI and the agent CLIs (`claude`, `codex`) are inside the image, and a
+language image adds Node, Python or Go.
 This works the same on Linux, macOS and Windows with Docker Desktop, and it is the way to run
 Machinist on Windows, where the `machinist` binary does not run natively.
 
@@ -11,7 +12,7 @@ from its own image built from [`deploy/docker/Dockerfile`](../deploy/docker/Dock
 | Service | Image | Runs | Storage |
 | --- | --- | --- | --- |
 | `control-plane` | `control-plane` target: the binary, `gh` and CA certificates | `machinist start`, on `http://127.0.0.1:7331` | the configuration directory, and the `state` volume for the database |
-| `runner` | `runner` target: adds Git, Node, Go, build tools, `claude` and `codex` | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
+| `runner` | `runner` target: adds Git, `claude` and `codex`. Set `MACHINIST_RUNNER_TARGET` to `runner-node`, `runner-python` or `runner-go` to add a language | `machinist runner start`, a local runner whose steps run inside its own container | the configuration directory read-only, the `runner` volume for its token and run workspaces, and the `home` volume for agent CLI logins |
 
 The control plane runs no agent steps, so its image carries no agent CLIs or toolchains. A
 runner needs only `runner.yaml`, so it can run on another machine than the control plane.
@@ -151,8 +152,9 @@ Set these in `.env` or the environment:
   a [Docker runner](runners.md#docker-runner) or a
   [Kubernetes runner](runners.md#kubernetes-runner); with a [GitHub App](github-app.md), each run
   gets a short-lived token for its own repository instead of `GH_TOKEN`.
-- **Toolchains.** Steps can use what the image has: Git, Go, Node, Python and build tools.
-  Repositories that need other languages need them added to the image.
+- **Toolchains.** Steps can use what the image has: Git, plus the language of the
+  `MACHINIST_RUNNER_TARGET` image. For other languages, or a different one for each project,
+  see [Project images](runners.md#project-images).
 - **Harnesses.** The image has `claude` and `codex`. `pi` and `agy` are not installed.
 - **Plain HTTP and tokens.** People sign in with tokens over HTTP. For HTTPS and GitHub sign-in
   with invites and roles, follow [VM deployment](vm-deployment.md) and

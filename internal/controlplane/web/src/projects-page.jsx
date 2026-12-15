@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, FolderGit2, FolderPlus, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Container, FolderGit2, FolderPlus, LoaderCircle, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -8,7 +8,7 @@ import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
 import { JobsPage } from "./jobs-page.jsx";
 import { NewJobDialog } from "./new-job-dialog.jsx";
-import { activeJobsLabel, freeRepositories, maxProjectNameLength, projectBody, projectHref, projectProblem, projectsHref, suggestedName } from "./projects.js";
+import { activeJobsLabel, freeRepositories, maxProjectImageLength, maxProjectNameLength, projectBody, projectHref, projectProblem, projectsHref, suggestedName } from "./projects.js";
 import { useProjects } from "./projects-data.js";
 import { repoURL } from "./repos.js";
 import { settingsHref } from "./routes.js";
@@ -23,6 +23,7 @@ export function ProjectDialog({ project = null, isAdmin = false, onClose, onSave
   const [named, setNamed] = useState(editing);
   const [repo, setRepo] = useState(project?.repo || "");
   const [description, setDescription] = useState(project?.description || "");
+  const [image, setImage] = useState(project?.image || "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [touched, setTouched] = useState(false);
@@ -53,7 +54,7 @@ export function ProjectDialog({ project = null, isAdmin = false, onClose, onSave
     if (!named) setName(suggestedName(next));
   }
 
-  const problem = projectProblem({ name, repo, description }, { requireRepo: !editing });
+  const problem = projectProblem({ name, repo, description, image }, { requireRepo: !editing });
   const ready = !problem && !pending;
 
   async function submit(event) {
@@ -65,7 +66,7 @@ export function ProjectDialog({ project = null, isAdmin = false, onClose, onSave
     try {
       const saved = await api(editing ? `/api/v1/projects/${encodeURIComponent(project.id)}` : "/api/v1/projects", {
         method: editing ? "PATCH" : "POST",
-        body: projectBody({ name, repo: editing ? "" : repo, description }),
+        body: projectBody({ name, repo: editing ? "" : repo, description, image }),
       });
       if (!mounted.current) return;
       onSaved?.(saved);
@@ -130,6 +131,22 @@ export function ProjectDialog({ project = null, isAdmin = false, onClose, onSave
           placeholder="What this project is for."
           disabled={pending}
         />
+      </div>
+      <div>
+        <label className="field-label" htmlFor="project-image">Image <span className="field-optional">(optional)</span></label>
+        <input
+          id="project-image"
+          className="field-control field-mono"
+          value={image}
+          maxLength={maxProjectImageLength}
+          onChange={event => setImage(event.target.value)}
+          placeholder="registry.example.com/machinist/runner-go:0.1.40"
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby="project-image-hint"
+          disabled={pending}
+        />
+        <p className="field-hint" id="project-image-hint">The container its jobs run in, for the languages and tools the repository needs. Build it on the Machinist runner image. Only Docker runners whose <code>allowed_images</code> include it take these jobs. Leave it empty to use the runner&rsquo;s own image.</p>
       </div>
       {touched && problem && <p className="form-error" role="alert">{problem}</p>}
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -327,6 +344,7 @@ export function ProjectPage({ projectID, runners = [], role = "admin", onSignedO
             <span className="project-meta-repo"><FolderGit2 className="size-3.5" aria-hidden="true" /><a href={repoURL(project.repo)} target="_blank" rel="noreferrer">{project.repo}</a></span>
             {project.created_by && project.created_by !== "upgrade" && <span>Made by {project.created_by} {relativeTime(project.created_at)}</span>}
             {project.created_by === "upgrade" && <span>Made for jobs from before projects</span>}
+            {project.image && <span className="project-meta-image" title="The image this project's jobs run in"><Container className="size-3.5" aria-hidden="true" /><code>{project.image}</code></span>}
           </p>
         </div>
         {(canRun || isAdmin) && <div className="page-actions">

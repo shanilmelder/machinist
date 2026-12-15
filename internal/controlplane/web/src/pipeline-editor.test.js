@@ -346,3 +346,60 @@ test("a Block step and a block's form survive the round trip", () => {
   assert.deepEqual(formProblems(blockForm, "block"), ["Add a description: one sentence on what the block's steps do.", "inner: a block cannot use another block."]);
   assert.deepEqual(blockStepNames("check", { spec: block }), ["check-look", "check-fix"]);
 });
+
+const imaged = {
+  description: "A .NET backend and a Node front end, tested end to end.",
+  image: "registry.example.com/team/node:22",
+  steps: [
+    { name: "backend", run: "dotnet test", image: "registry.example.com/team/dotnet:9" },
+    {
+      name: "e2e",
+      run: "npm run e2e",
+      services: [
+        { name: "db", image: "postgres:17", env: { POSTGRES_PASSWORD: "test", POSTGRES_DB: "shop" }, port: 5432, ready_timeout: "1m" },
+        { name: "api", image: "registry.example.com/team/dotnet:9", run: "dotnet run --project api", port: 8080, workspace: true },
+      ],
+    },
+  ],
+};
+
+test("a pipeline's image, and its steps' images and services, survive the form", () => {
+  const form = specToForm("shop", imaged);
+  assert.equal(form.image, "registry.example.com/team/node:22");
+  assert.equal(form.steps[1].services[0].env, "POSTGRES_PASSWORD=test\nPOSTGRES_DB=shop");
+  assert.deepEqual(formToSpec(form), imaged);
+  assert.deepEqual(formProblems(form), []);
+});
+
+test("an extending pipeline can put its jobs and steps back in the project's image and drop services", () => {
+  const spec = { extends: "shop", image: "", steps: [{ name: "backend", image: "" }, { name: "e2e", services: [] }] };
+  assert.deepEqual(formToSpec(specToForm("child", spec)), spec);
+});
+
+test("the form refuses images and services the server would refuse", () => {
+  const form = specToForm("shop", imaged);
+  form.image = "not an image";
+  form.steps[0].image = "--privileged";
+  const [db, api] = form.steps[1].services;
+  Object.assign(db, { name: "DB", port: "70000", env: "POSTGRES_PASSWORD\n1BAD=x" });
+  Object.assign(api, { image: "", readyTimeout: "soon" });
+  const problems = formProblems(form);
+  for (const want of [
+    /Image "not an image" is not an image reference/,
+    /backend: image "--privileged" is not an image reference/,
+    /service DB: the name is the host name/,
+    /service DB: the port is a number from 1 to 65535/,
+    /service DB: "POSTGRES_PASSWORD" is not NAME=value/,
+    /service DB: "1BAD=x" is not NAME=value/,
+    /service api: name its image/,
+    /service api: ready timeout "soon" is not a duration/,
+  ]) assert.ok(problems.some(problem => want.test(problem)), `no problem matches ${want}: ${problems.join(" | ")}`);
+});
+
+test("branches that run at once need their own service names", () => {
+  const form = specToForm("suites", { description: "Two suites.", steps: [{ name: "suites", parallel: [
+    { name: "api", run: "make api", services: [{ name: "db", image: "postgres:17" }] },
+    { name: "web", run: "make web", services: [{ name: "db", image: "postgres:17" }] },
+  ] }] });
+  assert.ok(formProblems(form).some(problem => problem.includes("branches api and web both have a service db")), formProblems(form).join(" | "));
+});

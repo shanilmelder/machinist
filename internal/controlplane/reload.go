@@ -647,8 +647,20 @@ func stepsEqual(a, b runner.Step) bool {
 		a.Task == b.Task &&
 		a.Prompt == b.Prompt &&
 		slices.Equal(a.Hide, b.Hide) &&
+		a.Image == b.Image &&
+		slices.EqualFunc(a.Services, b.Services, servicesEqual) &&
 		slices.EqualFunc(a.Parallel, b.Parallel, stepsEqual) &&
 		loopsEqual(a.Loop, b.Loop)
+}
+
+func servicesEqual(a, b runner.Service) bool {
+	return a.Name == b.Name &&
+		a.Image == b.Image &&
+		a.Run == b.Run &&
+		maps.Equal(a.Env, b.Env) &&
+		a.Port == b.Port &&
+		a.ReadyTimeoutMillis == b.ReadyTimeoutMillis &&
+		a.Workspace == b.Workspace
 }
 
 func loopsEqual(a, b *runner.Loop) bool {
@@ -670,7 +682,8 @@ func presetsEqual(a, b factory.Preset) bool {
 		slices.EqualFunc(a.OnMerge, b.OnMerge, triggerSpecsEqual) &&
 		slices.EqualFunc(a.Steps, b.Steps, stepsEqual) &&
 		budgetsEqual(a.Budget, b.Budget) &&
-		slices.Equal(a.Keep, b.Keep)
+		slices.Equal(a.Keep, b.Keep) &&
+		a.Image == b.Image
 }
 
 func budgetsEqual(a, b *runner.Budget) bool {

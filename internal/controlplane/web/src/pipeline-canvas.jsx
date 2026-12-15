@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Background, BaseEdge, Controls, EdgeLabelRenderer, Handle, MarkerType, Position, ReactFlow, ReactFlowProvider, getSmoothStepPath, useReactFlow } from "@xyflow/react";
 import "@xyflow/react/dist/base.css";
-import { ArrowDown, ArrowUp, CircleAlert, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MessageSquareText, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, Container, Database, EyeOff, FileText, Flag, FlaskConical, GitBranch, ShieldCheck, LayoutList, LoaderCircle, Lock, LogOut, MessageSquareText, MousePointerClick, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Play, Plus, RotateCcw, Sparkles, Split, Trash2, Undo2, Unlink, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { ConditionHint, kindIcons, StepFields } from "./pipeline-steps.jsx";
@@ -594,6 +594,8 @@ function StepNode({ data, selected }) {
     row.prompt?.trim() && [MessageSquareText, `Has its own prompt: ${row.prompt.trim().split("\n")[0].slice(0, 80)}`],
     row.task.trim() && [FileText, `Works on ${row.task.trim()}`],
     row.hide.trim() && [EyeOff, `Hides ${row.hide.trim().split("\n").join(", ")}`],
+    row.image?.trim() && [Container, `Runs in ${row.image.trim()}`],
+    row.services?.length > 0 && [Database, `Starts ${row.services.map(service => service.name.trim() || "a service").join(", ")}`],
   ].filter(Boolean);
   return <div className="canvas-node" data-kind={row.kind} data-selected={selected || undefined} data-loose={!node.wired || undefined} data-result={result || undefined} data-inner={node.parent ? true : undefined} data-base={baseState(row)}>
     {!node.parent && <Handle type="target" position={Position.Top} />}

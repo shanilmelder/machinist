@@ -1,10 +1,10 @@
 import React, { useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Blocks, Bot, CirclePause, Columns3, GripVertical, Plus, Repeat, Split, Terminal, Trash2, Workflow, Wrench, Zap } from "lucide-react";
+import { ArrowDown, ArrowUp, Blocks, Bot, CirclePause, Columns3, Database, GripVertical, Plus, Repeat, Split, Terminal, Trash2, Workflow, Wrench, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Select } from "@/components/ui/select";
 import { harnessLabel } from "./agents.js";
 import { modelPlaceholder, supportedHarnesses } from "./new-job.js";
-import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHavePrompt, canHaveTask, canHide, changeKind, emptyStep, emptyVar, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
+import { blockStepKinds, blockStepNames, branchKinds, canContinueOnError, canHaveImage, canHavePrompt, canHaveTask, canHide, changeKind, emptyService, emptyStep, emptyVar, maxServices, fileKind, fileName, maxBranches, maxLoopSteps, maxLoopTimes, minBranches, moveItem, stepKinds, withKind } from "./pipeline-editor.js";
 
 // The editors for a pipeline's steps, shared by the pipeline and block
 // editors and the canvas: a step's fields, and the list of steps.
@@ -44,6 +44,54 @@ export function VarsEditor({ label, vars, onChange, disabled }) {
       <Button type="button" variant="ghost" size="icon" aria-label={`${label}: remove ${row.name || index + 1}`} onClick={() => onChange(vars.filter(other => other.key !== row.key))} disabled={disabled}><X className="size-3.5" aria-hidden="true" /></Button>
     </div>)}
     <Button type="button" variant="ghost" size="sm" className="editor-var-add" onClick={() => onChange([...vars, emptyVar()])} disabled={disabled}><Plus className="size-3.5" aria-hidden="true" />Add input value</Button>
+  </div>;
+}
+
+// ServicesEditor edits a step's services: containers that start before the
+// step, on a network only the job reaches, and stop after it.
+export function ServicesEditor({ id, services, onChange, disabled }) {
+  const update = (key, patch) => onChange(services.map(row => row.key === key ? { ...row, ...patch } : row));
+  return <div className="editor-services">
+    {services.map((service, index) => {
+      const serviceId = `${id}-service-${service.key}`;
+      const label = service.name.trim() || `service ${index + 1}`;
+      return <fieldset key={service.key} className="editor-service" aria-label={`Service ${label}`}>
+        <div className="editor-service-head">
+          <Database className="size-3.5" aria-hidden="true" />
+          <strong>{label}</strong>
+          <Button type="button" variant="ghost" size="icon" aria-label={`Remove service ${label}`} onClick={() => onChange(services.filter(other => other.key !== service.key))} disabled={disabled}><Trash2 className="size-3.5" aria-hidden="true" /></Button>
+        </div>
+        <div className="editor-grid">
+          <div>
+            <label className="field-label" htmlFor={`${serviceId}-name`}>Host name</label>
+            <input id={`${serviceId}-name`} className="field-control mono" value={service.name} onChange={event => update(service.key, { name: event.target.value })} placeholder="db" disabled={disabled} spellCheck={false} />
+          </div>
+          <div>
+            <label className="field-label" htmlFor={`${serviceId}-image`}>Image</label>
+            <input id={`${serviceId}-image`} className="field-control mono" value={service.image} onChange={event => update(service.key, { image: event.target.value })} placeholder="postgres:17" disabled={disabled} spellCheck={false} />
+          </div>
+          <div className="editor-span">
+            <label className="field-label" htmlFor={`${serviceId}-run`}>Command <span className="field-optional">optional</span></label>
+            <input id={`${serviceId}-run`} className="field-control mono" value={service.run} onChange={event => update(service.key, { run: event.target.value })} placeholder="The image's own" disabled={disabled} spellCheck={false} />
+          </div>
+          <div>
+            <label className="field-label" htmlFor={`${serviceId}-port`}>Ready on port <span className="field-optional">optional</span></label>
+            <input id={`${serviceId}-port`} className="field-control mono" inputMode="numeric" value={service.port} onChange={event => update(service.key, { port: event.target.value })} placeholder="5432" disabled={disabled} spellCheck={false} />
+          </div>
+          <div>
+            <label className="field-label" htmlFor={`${serviceId}-ready`}>Wait up to <span className="field-optional">optional</span></label>
+            <input id={`${serviceId}-ready`} className="field-control mono" value={service.readyTimeout} onChange={event => update(service.key, { readyTimeout: event.target.value })} placeholder="2m" disabled={disabled || !service.port.trim()} spellCheck={false} />
+          </div>
+          <div className="editor-span">
+            <label className="field-label" htmlFor={`${serviceId}-env`}>Environment <span className="field-optional">optional</span></label>
+            <textarea id={`${serviceId}-env`} className="field-control mono" rows={Math.min(6, Math.max(2, service.env.split("\n").length))} value={service.env} onChange={event => update(service.key, { env: event.target.value })} placeholder="POSTGRES_PASSWORD=test" disabled={disabled} spellCheck={false} />
+            <p className="field-hint">One <code>NAME=value</code> a line. It is stored in the pipeline: settings for a test service, never secrets.</p>
+          </div>
+          <label className="editor-check editor-span"><input type="checkbox" checked={service.workspace} onChange={event => update(service.key, { workspace: event.target.checked })} disabled={disabled} />Run it in the job's workspace, read-only, so it can serve what earlier steps built</label>
+        </div>
+      </fieldset>;
+    })}
+    {services.length < maxServices && <Button type="button" variant="ghost" size="sm" className="editor-var-add" onClick={() => onChange([...services, emptyService()])} disabled={disabled}><Plus className="size-3.5" aria-hidden="true" />Add service</Button>}
   </div>;
 }
 
@@ -246,6 +294,18 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
       <p className="field-hint">Paths in the repository, one per line, taken out of the working tree while the {step.kind === "group" ? "branches run" : "step runs"} and put back after. They must be committed. It keeps files out of an agent's sight; it is not a sandbox.</p>
       {extending && !step.hide.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearHide} onChange={event => update({ clearHide: event.target.checked })} disabled={disabled} />Clear the base step's hidden paths</label>}
     </div>}
+    {canHaveImage(step.kind) && <div className="editor-span">
+      <label className="field-label" htmlFor={`${id}-image`}>Image <span className="field-optional">optional</span></label>
+      <input id={`${id}-image`} className="field-control mono" value={step.image} onChange={event => update({ image: event.target.value, clearImage: false })} placeholder="The job's" disabled={disabled} spellCheck={false} />
+      <p className="field-hint">Runs this step in its own container from this image, with the job's workspace, such as a .NET SDK for the backend while the job runs in Node. A Docker runner must list it in <code>docker.allowed_images</code>. {step.kind === "agent" ? <>An agent step needs an image built <code>FROM</code> the Machinist runner image.</> : <>Any image with <code>sh</code> works.</>}</p>
+      {extending && !step.image.trim() && <label className="editor-check"><input type="checkbox" checked={step.clearImage} onChange={event => update({ clearImage: event.target.checked })} disabled={disabled} />Run it in the job's image, not the base step's</label>}
+    </div>}
+    {canHaveImage(step.kind) && <div className="editor-span">
+      <span className="field-label">Services <span className="field-optional">optional</span></span>
+      <p className="field-hint">Containers that start before the step and stop after it, such as a database or the backend for end-to-end tests. The step reaches each by its host name, on a network nothing else can reach.</p>
+      <ServicesEditor id={id} services={step.services} onChange={services => update({ services, clearServices: false })} disabled={disabled} />
+      {extending && step.services.length === 0 && <label className="editor-check"><input type="checkbox" checked={step.clearServices} onChange={event => update({ clearServices: event.target.checked })} disabled={disabled} />Clear the base step's services</label>}
+    </div>}
   </>;
 
   const chosenBlock = blocks.find(block => block.name === step.uses);
@@ -253,7 +313,7 @@ export function StepFields({ step, index, update, agents, files, pipelines, bloc
   const runs = step.kind === "agent" || step.kind === "shell" || step.kind === "change";
   const setCount = [
     runs && step.harness, runs && step.model.trim(), runs && step.timeout.trim(), runs && step.idleTimeout.trim(),
-    !ifNode && step.condition.trim(), step.continueOnError === "yes", step.kind === "shell" && step.prompt.trim(), canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(),
+    !ifNode && step.condition.trim(), step.continueOnError === "yes", step.kind === "shell" && step.prompt.trim(), canHaveTask(step.kind) && step.task.trim(), canHide(step.kind) && step.hide.trim(), canHaveImage(step.kind) && step.image.trim(), canHaveImage(step.kind) && step.services.length > 0,
   ].filter(Boolean).length;
   const [moreOpen] = useState(setCount > 0);
   return <div className="step-editor-body editor-grid">
