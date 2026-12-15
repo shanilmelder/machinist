@@ -393,3 +393,55 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 		t.Fatalf("work item state %q with %d comments, want Active and the start comment", fake.items[7].Fields.State, len(fake.comments[7]))
 	}
 }
+
+func TestAnotherOrganizationsBoardsKeepsItsWorkItemsApart(t *testing.T) {
+	boards, _ := newBoards(t)
+	boards.Source = AzureBoardsSource("Fabrikam")
+	if !IsAzureBoards(boards.Name()) || IsAzureBoards("azure-boardsx") || !IsAzureBoards(AzureBoardsName) {
+		t.Fatal("IsAzureBoards")
+	}
+	store, err := tickets.Open(filepath.Join(t.TempDir(), "tickets.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	repos := boards.Routes.Repositories()
+	for _, repo := range repos {
+		giveProject(t, store, repo)
+	}
+	// Work item 7 in Machinist's own organization already has its job.
+	if _, _, err := store.CreateTicket(t.Context(), tickets.NewTicket{Source: AzureBoardsName, SourceKey: "azure-boards:Platform/7", Title: "Bug 7 at home", Body: "At home.", Repo: "owner/web", Agent: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	invite, _, _ := store.CreateInvite(t.Context(), tickets.UserRoleMember, "", "alice@home.example", "cli")
+	alice, err := store.ResolveMicrosoftLogin(t.Context(), tickets.MicrosoftProfile{TenantID: "t", ObjectID: "alice", Email: "alice@home.example"}, invite.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.LinkAccount(t.Context(), tickets.LinkedAccount{UserID: alice.User.ID, Provider: tickets.ProviderAzureDevOps, Organization: "Fabrikam", Subject: "vsid-alice", Email: "Alice@Contoso.com"}); err != nil {
+		t.Fatal(err)
+	}
+	var log bytes.Buffer
+	poller := &Poller{
+		Tracker: boards,
+		Rules:   TrackerRules{AllowedUsers: []string{"alice@contoso.com"}, CaseInsensitiveUsers: true, Repositories: repos},
+		Intake: &Intake{
+			Store: store, DefaultPreset: "default", Repositories: repos,
+			Presets: func(name string) (factory.Preset, bool) {
+				return factory.Preset{Name: name}, name == "default" || name == "quick"
+			},
+		},
+		Store: store, Interval: time.Minute, MaxJobsPerHour: 10, Log: &log,
+		now: func() time.Time { return boardsSince },
+	}
+	if err := poller.Poll(t.Context()); err != nil {
+		t.Fatalf("poll: %v\n%s", err, log.String())
+	}
+	job, err := store.TicketBySourceKey(t.Context(), "azure-boards:Fabrikam:Platform/7")
+	if err != nil {
+		t.Fatalf("no job for the other organization's work item 7: %v\n%s", err, log.String())
+	}
+	if job.Source != "azure-boards:Fabrikam" || job.OwnerUserID != alice.User.ID {
+		t.Fatalf("job = %+v", job)
+	}
+}

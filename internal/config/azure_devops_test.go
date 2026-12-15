@@ -236,3 +236,43 @@ func TestAzureDevOpsReadsMachinistsTokenForOtherOrganizations(t *testing.T) {
 		t.Error("took other organizations without azure_devops.organization")
 	}
 }
+
+func TestEachOrganizationMayHaveItsOwnAzureBoards(t *testing.T) {
+	secrets := env(map[string]string{"AZURE_DEVOPS_PAT": "home-pat", "TIQRI_PAT": "tiqri-pat"})
+	board := func(projects map[string]string) *AzureBoards {
+		return &AzureBoards{AllowedUsers: []string{" ada@tiqri.com "}, Projects: projects}
+	}
+	azure, err := applyAzureDevOpsDefaults(AzureDevOps{
+		Organization: "contoso",
+		Boards:       board(map[string]string{"Platform": "owner/web"}),
+		Organizations: map[string]*AzureOrganization{
+			"TIQRI-Corp": {PATEnv: "TIQRI_PAT", Boards: board(map[string]string{"knowledge-assistant": "dev.azure.com/tiqri-corp/knowledge-assistant/tiqview"})},
+		},
+	}, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := azure.AllBoards()
+	if len(all) != 2 || !all[0].Home || all[0].Organization != "contoso" || all[1].Home || all[1].Organization != "TIQRI-Corp" {
+		t.Fatalf("AllBoards = %+v", all)
+	}
+	tiqri := all[1].Boards
+	if tiqri.Tag != "machinist" || tiqri.PollSeconds != 60 || tiqri.MaxJobsPerHour != 10 || tiqri.AllowedUsers[0] != "ada@tiqri.com" {
+		t.Fatalf("TIQRI-Corp's boards defaults = %+v", tiqri)
+	}
+	// Its organization is spelled as azure_devops.organizations spells it.
+	if got := tiqri.Projects["knowledge-assistant"]; got != "dev.azure.com/TIQRI-Corp/knowledge-assistant/tiqview" {
+		t.Fatalf("route = %s", got)
+	}
+	if got := all[0].Boards.Projects["Platform"]; got != "owner/web" {
+		t.Fatalf("home route = %s", got)
+	}
+
+	_, err = applyAzureDevOpsDefaults(AzureDevOps{
+		Organization:  "contoso",
+		Organizations: map[string]*AzureOrganization{"TIQRI-Corp": {PATEnv: "TIQRI_PAT", Boards: &AzureBoards{Projects: map[string]string{"P": "owner/repo"}}}},
+	}, secrets)
+	if err == nil || !strings.Contains(err.Error(), "azure_devops.organizations.TIQRI-Corp.boards.allowed_users") {
+		t.Fatalf("err = %v, want it to name TIQRI-Corp's boards", err)
+	}
+}

@@ -120,7 +120,8 @@ have a token in `user_pats` or linked on My Account.
 A repository may be in another organization than `organization`: list it in full, or paste
 its link on **Settings → Repositories**, such as
 `https://dev.azure.com/fabrikam/Platform/_git/api`. `pat_env`, `service_principal`,
-`user_pats` and Azure Boards are for `organization` alone. Work in another organization signs
+`user_pats` and `boards` are for `organization` alone; another organization has its own
+[Azure Boards](#another-organizations-boards). Work in another organization signs
 in with its owner's token for that organization, which each person links on **My Account →
 Azure DevOps → Add organization**. A person is a different account in each organization, so
 they link a token for each, made while signed in to that organization.
@@ -235,6 +236,28 @@ and their runner, as their other jobs do. A work item tagged by someone with no 
 account starts a job that belongs to no one, which uses Machinist's own sign-in and the
 shared runners.
 
+### Another organization's Boards
+
+An organization in `organizations` takes its own `boards`, read with Machinist's token for
+it, with the same settings and the same rules:
+
+```yaml
+azure_devops:
+  organization: contoso
+  pat_env: AZURE_DEVOPS_PAT
+  organizations:
+    fabrikam:
+      pat_env: AZURE_DEVOPS_PAT_FABRIKAM   # needs Work Items: Read & write too
+      boards:
+        allowed_users: [alice@fabrikam.com]
+        projects:
+          Platform: dev.azure.com/fabrikam/Platform/api
+```
+
+Each organization's Boards is read on its own, so work item 7 in one is never work item 7 in
+another. Its jobs show as *Azure Boards · fabrikam*. Who tagged a work item is matched to the
+Azure DevOps account a member linked, in any organization, by its email.
+
 ### Plans
 
 The [`plan-to-issues`](pipelines.md#plan-then-file-issues) pipeline works on Azure DevOps
@@ -260,8 +283,8 @@ GitHub issues: the ones that wait on nothing at once, the rest as their pull req
 work item in a *Resolved*, *Completed* or *Removed* state counts as done, whoever moved it, so
 remove one to skip it. Starting one tags it `machinist` and moves it to *In Progress*, and the
 job belongs to the person whose plan filed it. This needs the project's repository among
-`boards`' routes, so Machinist watches it on Azure Boards; without `boards`, the work items
-are filed and nothing starts them.
+the routes of its organization's `boards`, so Machinist watches it on Azure Boards; without
+them, the work items are filed and nothing starts them.
 
 ## Agents and MCP
 

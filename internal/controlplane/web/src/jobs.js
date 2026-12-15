@@ -172,6 +172,8 @@ const sourceOrder = Object.keys(sourceLabels);
 
 export function sourceLabel(source) {
   if (!source) return "Unknown";
+  // Another organization's Azure Boards is azure-boards:<organization>.
+  if (source.startsWith("azure-boards:")) return `Azure Boards · ${source.slice("azure-boards:".length)}`;
   return sourceLabels[source] || source.charAt(0).toUpperCase() + source.slice(1);
 }
 

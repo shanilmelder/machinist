@@ -49,6 +49,10 @@ type AzureBoards struct {
 	Tag string
 	// InProgressTag, when set, is on a work item while its job runs.
 	InProgressTag string
+	// Source names the tracker, its jobs' source and what it keeps; empty is
+	// AzureBoardsName. Each organization's Boards needs its own: see
+	// AzureBoardsSource.
+	Source string
 
 	mu     sync.Mutex
 	states map[string][]azdo.WorkItemState
@@ -115,7 +119,23 @@ func containsFold(list []string, value string) bool {
 	return false
 }
 
-func (b *AzureBoards) Name() string { return AzureBoardsName }
+func (b *AzureBoards) Name() string {
+	if b.Source != "" {
+		return b.Source
+	}
+	return AzureBoardsName
+}
+
+// AzureBoardsSource names the Boards of an organization other than
+// azure_devops.organization, whose Boards is AzureBoardsName, so the same work
+// item number in two organizations is two work items.
+func AzureBoardsSource(organization string) string { return AzureBoardsName + ":" + organization }
+
+// IsAzureBoards reports whether a ticket source is an organization's Azure
+// Boards.
+func IsAzureBoards(source string) bool {
+	return source == AzureBoardsName || strings.HasPrefix(source, AzureBoardsName+":")
+}
 
 func (b *AzureBoards) tag() string {
 	if tag := strings.TrimSpace(b.Tag); tag != "" {
@@ -223,7 +243,7 @@ func (b *AzureBoards) assignment(item azdo.WorkItem) Assignment {
 	}
 	identifier := strings.TrimSpace(fields.Type + " " + strconv.Itoa(item.ID))
 	return Assignment{
-		Key:        AzureBoardsName + ":" + issue,
+		Key:        b.Name() + ":" + issue,
 		Issue:      issue,
 		Identifier: identifier,
 		Ref:        strconv.Itoa(item.ID),
@@ -486,7 +506,7 @@ func (b *AzureBoards) Replies(ctx context.Context, since, until time.Time) ([]Re
 				continue
 			}
 			replies = append(replies, Reply{
-				Key:       AzureBoardsName + ":" + issue,
+				Key:       b.Name() + ":" + issue,
 				ID:        strconv.Itoa(item.ID) + "-" + strconv.Itoa(comment.ID),
 				Issue:     issue,
 				Author:    comment.Author(),

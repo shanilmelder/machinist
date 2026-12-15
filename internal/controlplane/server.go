@@ -67,8 +67,8 @@ type Server struct {
 	// githubIssues takes work from GitHub Issues, when it is on.
 	githubIssues        *sources.Poller
 	githubIssuesChanged chan struct{}
-	// boards takes work from Azure Boards, when it is on.
-	boards  *sources.Poller
+	// boards take work from each organization's Azure Boards, when it is on.
+	boards  []*sources.Poller
 	now     func() time.Time
 	presets []presetView
 	factory *factory.Factory
@@ -190,10 +190,14 @@ func (s *Server) runLinear(ctx context.Context) {
 	s.runPoller(ctx, func() *sources.Poller { return s.state().linear }, s.linearChanged)
 }
 
-// runBoards takes work from Azure Boards, which changes only with a restart,
-// as azure_devops does.
+// runBoards takes work from each organization's Azure Boards, which change
+// only with a restart, as azure_devops does.
 func (s *Server) runBoards(ctx context.Context) {
-	s.runPoller(ctx, func() *sources.Poller { return s.boards }, nil)
+	var wg sync.WaitGroup
+	for _, poller := range s.boards {
+		wg.Go(func() { s.runPoller(ctx, func() *sources.Poller { return poller }, nil) })
+	}
+	wg.Wait()
 }
 
 func (s *Server) runGitHubIssues(ctx context.Context) {
@@ -302,7 +306,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if err != nil {
 		return nil, err
 	}
-	boards, err := azureBoardsPoller(context.Background(), machinistConfig, loaded, intake, store, azure, log)
+	boards, err := azureBoardsPollers(context.Background(), machinistConfig, loaded, intake, store, azure, log)
 	if err != nil {
 		return nil, err
 	}
