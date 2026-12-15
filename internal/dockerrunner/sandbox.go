@@ -65,6 +65,18 @@ func readRequest(exchange string) (runner.RunRequest, error) {
 	return request, nil
 }
 
+// sandboxToken is the run's token inside the container. The connector strips
+// it from request.json, so it never touches disk, and passes the token it
+// chose in GH_TOKEN instead: the run's own, which for an Azure DevOps run is
+// its only one, or for GitHub the runner's GH_TOKEN. So GH_TOKEN here is the
+// run's token, not a fallback that GitHub alone may use.
+func sandboxToken(request runner.RunRequest, environmentToken string) (string, error) {
+	if request.GitHubToken == "" {
+		request.GitHubToken = environmentToken
+	}
+	return runner.RunToken(request, "")
+}
+
 func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, home string) runner.RunResult {
 	failure := func(err error) runner.RunResult {
 		state := runner.StateFailed
@@ -73,7 +85,7 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 		}
 		return runner.RunResult{State: state, Error: err.Error()}
 	}
-	token, err := runner.RunToken(request, os.Getenv("GH_TOKEN"))
+	token, err := sandboxToken(request, os.Getenv("GH_TOKEN"))
 	if err != nil {
 		return failure(err)
 	}
