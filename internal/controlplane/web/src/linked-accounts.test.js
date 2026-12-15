@@ -58,9 +58,10 @@ test("a member who signs in with Microsoft links an Azure DevOps token on My Acc
   let accounts = {
     github: { available: true, linked: false, sign_in: true },
     microsoft: { available: true, linked: true, sign_in: true, name: "Ada Lovelace", email: "ada@contoso.com", linked_at: "2026-12-01T10:00:00Z" },
-    azure_devops: { available: true, linked: false, organization: "shanilmelder" },
+    azure_devops: { available: true, linked: false, organization: "shanilmelder", known_organizations: ["shanilmelder", "TIQRI-Corp"] },
   };
   const posted = [];
+  const deleted = [];
   const env = await setupDOM(context, {
     url: "http://localhost/#/settings/account?linked=microsoft",
     fetchImpl: async (url, options = {}) => {
@@ -68,10 +69,18 @@ test("a member who signs in with Microsoft links an Azure DevOps token on My Acc
       if (url === "/api/v1/me/linked-accounts") return reply(200, accounts);
       if (url === "/api/v1/me/linked-accounts/azure-devops" && options.method === "POST") {
         const body = JSON.parse(options.body);
-        posted.push(body.token);
-        if (body.token === "bad") return reply(400, { error: "shanilmelder did not accept that token" });
-        accounts = { ...accounts, azure_devops: { available: true, linked: true, name: "Ada Lovelace", email: "ada@contoso.com", organization: "shanilmelder" } };
-        return reply(200, accounts.azure_devops);
+        posted.push(`${body.organization}:${body.token}`);
+        if (body.token === "bad") return reply(400, { error: "the Azure DevOps organization shanilmelder did not accept that token" });
+        const linked = { organization: body.organization, name: "Ada Lovelace", email: body.organization === "TIQRI-Corp" ? "ada@tiqri.com" : "ada@contoso.com", linked_at: "2026-12-15T10:00:00Z" };
+        accounts = { ...accounts, azure_devops: { ...accounts.azure_devops, linked: true, organizations: [...(accounts.azure_devops.organizations || []), linked] } };
+        return reply(200, linked);
+      }
+      if (url.startsWith("/api/v1/me/linked-accounts/azure-devops?organization=") && options.method === "DELETE") {
+        const organization = decodeURIComponent(url.split("=")[1]);
+        deleted.push(organization);
+        const organizations = accounts.azure_devops.organizations.filter(item => item.organization !== organization);
+        accounts = { ...accounts, azure_devops: { ...accounts.azure_devops, linked: organizations.length > 0, organizations } };
+        return reply(204, null);
       }
       return reply(404, { error: `unexpected ${url}` });
     },
@@ -92,16 +101,32 @@ test("a member who signs in with Microsoft links an Azure DevOps token on My Acc
   assert.equal(document.querySelector('a[href="/auth/github/start?link=1"]').textContent, "Link GitHub");
 
   await act(async () => button("Add token").click());
+  assert.equal(document.querySelector("#azure-organization").value, "shanilmelder");
+  assert.deepEqual([...document.querySelectorAll("#azure-organizations option")].map(option => option.value), ["shanilmelder", "TIQRI-Corp"]);
   assert.match(document.querySelector("#azure-token-hint a").href, /dev\.azure\.com\/shanilmelder\/_usersSettings\/tokens/);
   await act(async () => type("#azure-token", "bad"));
   await act(async () => document.querySelector(".linked-token-form").requestSubmit());
   await eventually(() => assert.match(document.querySelector(".page-error")?.textContent || "", /did not accept that token/));
   await act(async () => type("#azure-token", "good-pat"));
   await act(async () => document.querySelector(".linked-token-form").requestSubmit());
-  await eventually(() => assert.match(document.querySelector(".linked-notice")?.textContent || "", /Azure DevOps is linked/));
-  assert.deepEqual(posted, ["bad", "good-pat"]);
+  await eventually(() => assert.match(document.querySelector(".linked-notice")?.textContent || "", /Azure DevOps token is linked/));
   assert.equal(document.querySelector("#azure-token"), null);
   assert.equal(document.querySelectorAll(".linked-item .pill-success").length, 2);
+
+  // A token for another organization: the form starts on the one not linked
+  // yet, and the token link follows the organization typed.
+  await act(async () => button("Add organization").click());
+  assert.equal(document.querySelector("#azure-organization").value, "TIQRI-Corp");
+  assert.match(document.querySelector("#azure-token-hint a").href, /dev\.azure\.com\/TIQRI-Corp\/_usersSettings\/tokens/);
+  await act(async () => type("#azure-token", "tiqri-pat"));
+  await act(async () => document.querySelector(".linked-token-form").requestSubmit());
+  await eventually(() => assert.equal(document.querySelectorAll(".linked-organizations li").length, 2));
+  assert.deepEqual(posted, ["shanilmelder:bad", "shanilmelder:good-pat", "TIQRI-Corp:tiqri-pat"]);
+  assert.match(document.querySelectorAll(".linked-organizations li")[1].textContent, /TIQRI-Corp.*ada@tiqri\.com/);
+
+  await act(async () => document.querySelector('[aria-label="Unlink TIQRI-Corp"]').click());
+  await eventually(() => assert.equal(document.querySelectorAll(".linked-organizations li").length, 1));
+  assert.deepEqual(deleted, ["TIQRI-Corp"]);
 });
 
 test("a member who signs in with a password links a GitHub token for another email, and changes the password", { timeout: 30000 }, async context => {

@@ -33,22 +33,36 @@ function accountLineOf(provider, account) {
 }
 
 // TokenForm takes a personal access token, and the email of the account it is
-// for when that differs from the one the member signs in with.
-function TokenForm({ id, provider, working, onSubmit, onCancel, children }) {
+// for when that differs from the one the member signs in with. Given
+// organizations, it asks which Azure DevOps organization the token is for,
+// offering those, and children is a function of the one chosen.
+function TokenForm({ id, provider, organizations, organization: initialOrganization = "", working, onSubmit, onCancel, children }) {
   const [token, setToken] = useState("");
   const [email, setEmail] = useState("");
+  const [organization, setOrganization] = useState(initialOrganization);
   const name = providerNames[provider];
-  return <form className="linked-token-form" onSubmit={event => { event.preventDefault(); if (token.trim()) onSubmit({ token: token.trim(), email: email.trim() }); }}>
+  const asksOrganization = Array.isArray(organizations);
+  const ready = token.trim() && (!asksOrganization || organization.trim());
+  return <form className="linked-token-form" onSubmit={event => {
+    event.preventDefault();
+    if (ready) onSubmit({ token: token.trim(), email: email.trim(), ...(asksOrganization ? { organization: organization.trim() } : {}) });
+  }}>
+    {asksOrganization && <>
+      <label className="field-label" htmlFor={`${id}-organization`}>Organization</label>
+      <input id={`${id}-organization`} className="field-control" list={`${id}-organizations`} autoComplete="off" spellCheck="false" value={organization} onChange={event => setOrganization(event.target.value)} disabled={working} autoFocus aria-describedby={`${id}-organization-hint`} />
+      <datalist id={`${id}-organizations`}>{organizations.map(known => <option key={known} value={known} />)}</datalist>
+      <p id={`${id}-organization-hint`} className="field-hint">As in dev.azure.com/<em>organization</em>. Add a token for each organization you work in: each is a different account there.</p>
+    </>}
     <label className="field-label" htmlFor={`${id}-token`}>Personal access token</label>
-    <input id={`${id}-token`} className="field-control" type="password" autoComplete="off" spellCheck="false" value={token} onChange={event => setToken(event.target.value)} disabled={working} autoFocus aria-describedby={`${id}-token-hint`} />
-    <p id={`${id}-token-hint`} className="field-hint">{children}</p>
+    <input id={`${id}-token`} className="field-control" type="password" autoComplete="off" spellCheck="false" value={token} onChange={event => setToken(event.target.value)} disabled={working} autoFocus={!asksOrganization} aria-describedby={`${id}-token-hint`} />
+    <p id={`${id}-token-hint`} className="field-hint">{typeof children === "function" ? children(organization.trim()) : children}</p>
     <label className="field-label" htmlFor={`${id}-email`}>{name} account email <span className="field-optional">optional</span></label>
     <input id={`${id}-email`} className="field-control" type="email" autoComplete="off" placeholder="If it differs from the one you sign in with" value={email} onChange={event => setEmail(event.target.value)} disabled={working} aria-describedby={`${id}-email-hint`} />
     <p id={`${id}-email-hint`} className="field-hint">Machinist asks {name} whose token this is, and refuses it if that account does not have this email.</p>
     <div className="linked-token-actions">
-      <Button type="submit" size="sm" disabled={working || !token.trim()} aria-busy={working || undefined}>
+      <Button type="submit" size="sm" disabled={working || !ready} aria-busy={working || undefined}>
         {working && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
-        {working ? "Checking" : `Link ${name}`}
+        {working ? "Checking" : `Link ${asksOrganization && organization.trim() ? organization.trim() : name}`}
       </Button>
       <Button type="button" variant="ghost" size="sm" onClick={onCancel} disabled={working}>Cancel</Button>
     </div>
@@ -85,10 +99,18 @@ function PasswordForm({ account, profileEmail, working, onSubmit, onCancel }) {
   </form>;
 }
 
+// nextOrganization is the Azure DevOps organization the token form starts on:
+// the first Machinist knows of that the member has no token for yet.
+export function nextOrganization(account) {
+  const linked = new Set((account.organizations || []).map(item => item.organization.toLowerCase()));
+  const known = account.known_organizations || [];
+  return known.find(organization => !linked.has(organization.toLowerCase())) ?? (known.length ? "" : account.organization || "");
+}
+
 const savedMessages = {
   password: "Your password is saved. You can sign in with it.",
   github: "Your GitHub token is linked. Your jobs on GitHub now act as you.",
-  azure_devops: "Azure DevOps is linked. Your jobs on Azure Repos now sign in as you.",
+  azure_devops: "Your Azure DevOps token is linked. Your jobs on Azure Repos in that organization now sign in as you.",
 };
 
 // LinkedAccountsPanel lists the accounts a member can link to theirs, and
@@ -160,9 +182,24 @@ export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
               {account.linked && <span className="pill pill-success">{provider === "password" ? "Set" : "Linked"}</span>}
               {provider === "github" && account.token && <span className="pill">Token</span>}
             </div>
-            {account.linked
+            {account.linked && provider !== "azure_devops"
               ? <p className="ticket-meta">{accountLineOf(provider, account)}</p>
               : <p className="ticket-meta">{account.available ? purpose : account.reason}</p>}
+            {provider === "azure_devops" && account.organizations?.length > 0 && <ul className="linked-organizations">
+              {account.organizations.map(linked => {
+                const organizationPath = `azure-devops?organization=${encodeURIComponent(linked.organization)}`;
+                return <li key={linked.organization}>
+                  <div>
+                    <strong>{linked.organization}</strong>
+                    <span className="ticket-meta">{[linked.name, linked.email].filter(Boolean).join(" · ")}{linked.linked_at ? ` · Linked ${dayLabel(linked.linked_at)}` : ""}</span>
+                  </div>
+                  <Button variant="ghost" size="sm" onClick={() => unlink(organizationPath)} disabled={Boolean(busy)} aria-busy={busy === organizationPath || undefined} aria-label={`Unlink ${linked.organization}`}>
+                    {busy === organizationPath ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
+                    Unlink
+                  </Button>
+                </li>;
+              })}
+            </ul>}
           </div>
           <div className="linked-actions">
             {provider === "password" && account.available && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
@@ -175,10 +212,10 @@ export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
             {provider === "github" && account.token_available && !account.token && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
               <KeyRound className="size-3.5" aria-hidden="true" />Add token
             </Button>}
-            {provider === "azure_devops" && account.available && !account.linked && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
-              <KeyRound className="size-3.5" aria-hidden="true" />Add token
+            {provider === "azure_devops" && account.available && !isEditing && <Button variant="outline" size="sm" onClick={() => open(provider)} disabled={Boolean(busy)}>
+              <KeyRound className="size-3.5" aria-hidden="true" />{account.linked ? "Add organization" : "Add token"}
             </Button>}
-            {account.linked && <Button variant="outline" size="sm" onClick={() => unlink(path)} disabled={Boolean(busy) || lastSignIn} aria-busy={busy === path || undefined} title={lastSignIn ? "This is how you sign in. Add another way first." : undefined}>
+            {account.linked && provider !== "azure_devops" && <Button variant="outline" size="sm" onClick={() => unlink(path)} disabled={Boolean(busy) || lastSignIn} aria-busy={busy === path || undefined} title={lastSignIn ? "This is how you sign in. Add another way first." : undefined}>
               {busy === path ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
               {provider === "password" ? "Remove" : "Unlink"}
             </Button>}
@@ -194,9 +231,12 @@ export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
             {" "}<strong>Contents</strong>, <strong>Pull requests</strong> and <strong>Issues</strong> (Read &amp; write). Machinist checks it with GitHub and keeps it encrypted; your jobs then commit and open pull requests as you.
           </TokenForm>}
           {isEditing && provider === "azure_devops" && <TokenForm id="azure" provider="azure_devops" working={working} onCancel={close}
+            organizations={account.known_organizations || []} organization={nextOrganization(account)}
             onSubmit={body => save(provider, "/api/v1/me/linked-accounts/azure-devops", "POST", body)}>
-            Make one in <a href={azureTokenLink(account.organization)} target="_blank" rel="noreferrer">{account.organization || "Azure DevOps"} → Personal access tokens <ExternalLink className="inline size-3" aria-hidden="true" /></a> with
-            {" "}<strong>Code (Read &amp; write)</strong> and <strong>Work Items (Read &amp; write)</strong>. Machinist checks it with Azure DevOps and keeps it encrypted; when it expires, add a new one.
+            {organization => <>
+              Make one in <a href={azureTokenLink(organization)} target="_blank" rel="noreferrer">{organization || "Azure DevOps"} → Personal access tokens <ExternalLink className="inline size-3" aria-hidden="true" /></a>, signed in as the account you use there, with
+              {" "}<strong>Code (Read &amp; write)</strong> and <strong>Work Items (Read &amp; write)</strong>. Machinist checks it with Azure DevOps and keeps it encrypted; when it expires, add a new one.
+            </>}
           </TokenForm>}
         </li>;
       })}

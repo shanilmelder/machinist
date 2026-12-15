@@ -229,6 +229,11 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store, githubTokens))
 	azure := newAzureDevOps(machinistConfig.AzureDevOps, store.UserLogin)
+	if azure != nil && store != nil {
+		if err := store.AdoptAzureDevOpsOrganization(context.Background(), azure.settings.Organization); err != nil {
+			return nil, fmt.Errorf("file linked Azure DevOps tokens under %s: %w", azure.settings.Organization, err)
+		}
+	}
 	if azure != nil && secrets != nil {
 		azure.linked = linkedAzureTokens(store, secrets)
 	}

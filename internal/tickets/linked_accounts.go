@@ -46,9 +46,12 @@ type LinkedAccount struct {
 	// Email is the account's sign-in name, lower case.
 	Email string `json:"email"`
 	// Secret is a sealed token, for Azure DevOps; see the secretbox package.
-	Secret    string    `json:"-"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Secret string `json:"-"`
+	// Organization is the Azure DevOps organization the account and its
+	// token are for: a member links one for each. It is empty for others.
+	Organization string    `json:"organization,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 // MicrosoftProfile is who a Microsoft sign-in proved someone to be.
@@ -265,7 +268,7 @@ func (s *Store) UnlinkGitHub(ctx context.Context, userID string) error {
 }
 
 // LinkAccount links account to its member, in place of any account of that
-// kind they linked before.
+// kind they linked before: for Azure DevOps, in the same organization.
 func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 	if account.UserID == "" || strings.TrimSpace(account.Subject) == "" {
 		return errors.New("a linked account needs a member and a subject")
@@ -273,12 +276,16 @@ func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 	if account.Provider != ProviderMicrosoft && account.Provider != ProviderAzureDevOps {
 		return errors.New("unknown account provider " + account.Provider)
 	}
+	account.Organization = strings.TrimSpace(account.Organization)
+	if (account.Provider == ProviderAzureDevOps) != (account.Organization != "") {
+		return errors.New("an Azure DevOps account, and only it, is linked for an organization")
+	}
 	account.Name = truncateField(strings.TrimSpace(account.Name), 256)
 	account.Email = truncateField(strings.ToLower(strings.TrimSpace(account.Email)), 320)
 	nowStamp := stamp(s.now().UTC())
 	return s.inTx(ctx, func(tx querier) error {
 		var owner string
-		err := tx.QueryRowContext(ctx, `SELECT user_id FROM linked_accounts WHERE provider = ? AND subject = ?`, account.Provider, account.Subject).Scan(&owner)
+		err := tx.QueryRowContext(ctx, `SELECT user_id FROM linked_accounts WHERE provider = ? AND lower(organization) = lower(?) AND subject = ?`, account.Provider, account.Organization, account.Subject).Scan(&owner)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -288,7 +295,7 @@ func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 		if _, err := userInTx(ctx, tx, account.UserID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM linked_accounts WHERE user_id = ? AND provider = ?`, account.UserID, account.Provider); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM linked_accounts WHERE user_id = ? AND provider = ? AND lower(organization) = lower(?)`, account.UserID, account.Provider, account.Organization); err != nil {
 			return err
 		}
 		return insertLinkedAccount(ctx, tx, account, nowStamp)
@@ -323,8 +330,8 @@ func (s *Store) UnlinkAccount(ctx context.Context, userID, provider string) erro
 // LinkedAccounts lists the accounts a member linked to theirs.
 func (s *Store) LinkedAccounts(ctx context.Context, userID string) ([]LinkedAccount, error) {
 	rows, err := s.q().QueryContext(ctx, `
-		SELECT user_id, provider, subject, name, email, secret, created_at, updated_at
-		FROM linked_accounts WHERE user_id = ? ORDER BY provider`, userID)
+		SELECT user_id, provider, subject, name, email, secret, organization, created_at, updated_at
+		FROM linked_accounts WHERE user_id = ? ORDER BY provider, lower(organization)`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -340,15 +347,55 @@ func (s *Store) LinkedAccounts(ctx context.Context, userID string) ([]LinkedAcco
 	return accounts, rows.Err()
 }
 
-// LinkedAccountOf is a member's linked account of provider.
+// LinkedAccountOf is a member's linked account of provider: for Azure DevOps,
+// the first by organization; LinkedAzureDevOps reads one organization's.
 func (s *Store) LinkedAccountOf(ctx context.Context, userID, provider string) (LinkedAccount, error) {
 	account, err := scanLinkedAccount(s.q().QueryRowContext(ctx, `
-		SELECT user_id, provider, subject, name, email, secret, created_at, updated_at
-		FROM linked_accounts WHERE user_id = ? AND provider = ?`, userID, provider))
+		SELECT user_id, provider, subject, name, email, secret, organization, created_at, updated_at
+		FROM linked_accounts WHERE user_id = ? AND provider = ? ORDER BY lower(organization) LIMIT 1`, userID, provider))
 	if errors.Is(err, sql.ErrNoRows) {
 		return LinkedAccount{}, ErrNotFound
 	}
 	return account, err
+}
+
+// LinkedAzureDevOps is the Azure DevOps account a member linked for an
+// organization.
+func (s *Store) LinkedAzureDevOps(ctx context.Context, userID, organization string) (LinkedAccount, error) {
+	account, err := scanLinkedAccount(s.q().QueryRowContext(ctx, `
+		SELECT user_id, provider, subject, name, email, secret, organization, created_at, updated_at
+		FROM linked_accounts WHERE user_id = ? AND provider = ? AND lower(organization) = lower(?)`,
+		userID, ProviderAzureDevOps, strings.TrimSpace(organization)))
+	if errors.Is(err, sql.ErrNoRows) {
+		return LinkedAccount{}, ErrNotFound
+	}
+	return account, err
+}
+
+// UnlinkAzureDevOps takes the Azure DevOps account a member linked for an
+// organization off theirs.
+func (s *Store) UnlinkAzureDevOps(ctx context.Context, userID, organization string) error {
+	res, err := s.q().ExecContext(ctx, `DELETE FROM linked_accounts WHERE user_id = ? AND provider = ? AND lower(organization) = lower(?)`,
+		userID, ProviderAzureDevOps, strings.TrimSpace(organization))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// AdoptAzureDevOpsOrganization files the Azure DevOps accounts linked before
+// they were kept by organization under organization: the one Machinist was
+// connected to, the only one they could be for.
+func (s *Store) AdoptAzureDevOpsOrganization(ctx context.Context, organization string) error {
+	organization = strings.TrimSpace(organization)
+	if organization == "" {
+		return nil
+	}
+	_, err := s.q().ExecContext(ctx, `UPDATE linked_accounts SET organization = ? WHERE provider = ? AND organization = ''`, organization, ProviderAzureDevOps)
+	return err
 }
 
 // UserByLinkedEmail finds the active member whose linked account of one of
@@ -395,7 +442,7 @@ type rowScanner interface{ Scan(dest ...any) error }
 func scanLinkedAccount(row rowScanner) (LinkedAccount, error) {
 	var account LinkedAccount
 	var created, updated string
-	if err := row.Scan(&account.UserID, &account.Provider, &account.Subject, &account.Name, &account.Email, &account.Secret, &created, &updated); err != nil {
+	if err := row.Scan(&account.UserID, &account.Provider, &account.Subject, &account.Name, &account.Email, &account.Secret, &account.Organization, &created, &updated); err != nil {
 		return LinkedAccount{}, err
 	}
 	account.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
@@ -405,9 +452,9 @@ func scanLinkedAccount(row rowScanner) (LinkedAccount, error) {
 
 func insertLinkedAccount(ctx context.Context, tx querier, account LinkedAccount, nowStamp string) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO linked_accounts(user_id, provider, subject, name, email, secret, created_at, updated_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
-		account.UserID, account.Provider, account.Subject, account.Name, account.Email, account.Secret, nowStamp, nowStamp)
+		INSERT INTO linked_accounts(user_id, provider, subject, name, email, secret, organization, created_at, updated_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		account.UserID, account.Provider, account.Subject, account.Name, account.Email, account.Secret, account.Organization, nowStamp, nowStamp)
 	return err
 }
 

@@ -99,6 +99,17 @@ func repoPath(repo forge.Repo) string {
 	return "/" + url.PathEscape(repo.Owner) + "/" + url.PathEscape(repo.Project) + "/_apis/git/repositories/" + url.PathEscape(repo.Name)
 }
 
+// pathOrganization is the organization a request path, which starts at it,
+// is for.
+func pathOrganization(path string) string {
+	first, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	organization, err := url.PathUnescape(first)
+	if err != nil {
+		return first
+	}
+	return organization
+}
+
 // do sends one request. path starts at the organization; query must not set
 // api-version, which do adds. A reply other than 2xx is an *Error.
 func (c *Client) do(ctx context.Context, operation, method, path string, query url.Values, version string, body, reply any) error {
@@ -122,7 +133,7 @@ func (c *Client) do(ctx context.Context, operation, method, path string, query u
 	if err != nil {
 		return err
 	}
-	authorization, err := c.Credentials.Authorization(ctx)
+	authorization, err := c.Credentials.Authorization(ForOrganization(ctx, pathOrganization(path)))
 	if err != nil {
 		return err
 	}

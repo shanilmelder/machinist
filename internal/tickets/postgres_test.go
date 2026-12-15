@@ -1001,10 +1001,7 @@ func TestPostgresMigrationV22ConnectsMCPAccounts(t *testing.T) {
 }
 
 func TestPostgresMigrationV23SignsInWithPasswords(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 23 {
-		t.Fatalf("latest postgres migration = v%d, want v23", last.version)
-	}
+	last := migrationTo(t, 23)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS passwords (`,
@@ -1015,6 +1012,23 @@ func TestPostgresMigrationV23SignsInWithPasswords(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v23 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV24KeepsAzureDevOpsTokensByOrganization(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 24 {
+		t.Fatalf("latest postgres migration = v%d, want v24", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ADD COLUMN IF NOT EXISTS organization TEXT NOT NULL DEFAULT ''`,
+		`PRIMARY KEY (user_id, provider, organization)`,
+		`UNIQUE (provider, organization, subject)`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v24 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

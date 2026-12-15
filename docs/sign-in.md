@@ -130,9 +130,12 @@ DevOps.
   no GitHub account linked yet, that account is linked too, so issues you open are yours and
   you can sign in with GitHub when it is on. From then on your jobs on GitHub use your token,
   in place of any GitHub App, so their commits and pull requests are yours.
-- **Azure DevOps**: **Add token** takes a personal access token from your organization's
-  *Personal access tokens* page, with **Code (Read & write)** and **Work Items (Read & write)**.
-  Machinist asks Azure DevOps who the token belongs to, then keeps it encrypted. From then on:
+- **Azure DevOps**: **Add token** takes the organization and a personal access token from
+  that organization's *Personal access tokens* page, with **Code (Read & write)** and **Work
+  Items (Read & write)**. Machinist asks that organization who the token belongs to, then keeps
+  it encrypted. Working in several organizations, you add a token for each with **Add
+  organization**: each is a different account, and each organization's line has its own
+  **Unlink**. From then on:
   - your jobs on Azure Repos sign in with your token alone, so their pull requests and
     comments appear as you (see [A token for each person](azure-devops.md#a-token-for-each-person));
   - work items you tag on [Azure Boards](azure-devops.md#azure-boards) start jobs that are

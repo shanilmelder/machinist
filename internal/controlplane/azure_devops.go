@@ -38,11 +38,13 @@ type azureDevOps struct {
 	logins map[string]string
 	// login returns the GitHub login of a Machinist user.
 	login func(ctx context.Context, userID string) (string, error)
-	// linked returns the token a member linked on My Account, or nil when
-	// they linked none; nil when linking tokens is off.
-	linked func(ctx context.Context, userID string) (azdo.Credentials, error)
-	// credentials sign each call in as the job owner in its context, if they
-	// brought a token, and as Machinist otherwise.
+	// linked returns the token a member linked on My Account for an
+	// organization, or nil when they linked none; nil when linking tokens is
+	// off.
+	linked func(ctx context.Context, userID, organization string) (azdo.Credentials, error)
+	// credentials sign each call in, in the organization it is for, as the
+	// job owner in its context if they brought a token, and as Machinist
+	// otherwise.
 	credentials azdo.Credentials
 	forge       *azdo.Forge
 
@@ -61,6 +63,23 @@ type azureAccess struct {
 // errNoAzureSignIn means no credentials cover a call: its job's owner brought
 // no token, and Machinist has none of its own.
 var errNoAzureSignIn = errors.New("azure_devops: there is no shared sign-in, and this job's owner has linked no Azure DevOps token on My Account")
+
+// noOrganizationToken means work in an organization other than
+// azure_devops.organization has no one's token to sign in with: Machinist's
+// own sign-in is for that organization alone.
+type noOrganizationToken struct{ organization, home string }
+
+func (e noOrganizationToken) Error() string {
+	return fmt.Sprintf("azure_devops: no token signs in to %s: Machinist's own sign-in is for %s only, so work in %s signs in with its owner's token, which they link for %s on My Account", e.organization, e.home, e.organization, e.organization)
+}
+
+func (e noOrganizationToken) Is(target error) bool { return target == errNoAzureSignIn }
+
+// home reports whether organization is azure_devops.organization, the one
+// Machinist's own sign-in and user_pats are for.
+func (a *azureDevOps) home(organization string) bool {
+	return organization == "" || strings.EqualFold(organization, a.settings.Organization)
+}
 
 func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context, userID string) (string, error)) *azureDevOps {
 	if !settings.Enabled() {
@@ -84,19 +103,27 @@ func newAzureDevOps(settings config.AzureDevOps, login func(ctx context.Context,
 	return azure
 }
 
-// forOwner returns the credentials for work a job owned by owner (empty for
-// no one) does, and whose token they are: a login, "linked" for the token the
-// owner linked on My Account, or "" for Machinist's own. A person who brought
-// a token uses it alone: the one they linked, else theirs in user_pats.
-func (a *azureDevOps) forOwner(ctx context.Context, owner string) (azdo.Credentials, string, error) {
+// forOwner returns the credentials for work in organization ("" for
+// azure_devops.organization) that a job owned by owner (empty for no one)
+// does, and whose token they are: a login, "linked" for the token the owner
+// linked on My Account, or "" for Machinist's own. A person who brought a
+// token uses it alone: the one they linked, else theirs in user_pats. Other
+// organizations take only the tokens people link for them.
+func (a *azureDevOps) forOwner(ctx context.Context, owner, organization string) (azdo.Credentials, string, error) {
+	if organization == "" {
+		organization = a.settings.Organization
+	}
 	if owner != "" && a.linked != nil {
-		credentials, err := a.linked(ctx, owner)
+		credentials, err := a.linked(ctx, owner, organization)
 		if err != nil {
-			return nil, "", fmt.Errorf("read the job owner's linked Azure DevOps token: %w", err)
+			return nil, "", fmt.Errorf("read the job owner's linked Azure DevOps token for %s: %w", organization, err)
 		}
 		if credentials != nil {
 			return credentials, "linked", nil
 		}
+	}
+	if !a.home(organization) {
+		return nil, "", noOrganizationToken{organization: organization, home: a.settings.Organization}
 	}
 	if owner != "" && len(a.people) > 0 && a.login != nil {
 		login, err := a.login(ctx, owner)
@@ -117,7 +144,7 @@ func (a *azureDevOps) forOwner(ctx context.Context, owner string) (azdo.Credenti
 type ownerCredentials struct{ azure *azureDevOps }
 
 func (o ownerCredentials) Authorization(ctx context.Context) (string, error) {
-	credentials, _, err := o.azure.forOwner(ctx, forge.OwnerOf(ctx))
+	credentials, _, err := o.azure.forOwner(ctx, forge.OwnerOf(ctx), azdo.OrganizationOf(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -125,7 +152,7 @@ func (o ownerCredentials) Authorization(ctx context.Context) (string, error) {
 }
 
 func (o ownerCredentials) RunToken(ctx context.Context) (string, error) {
-	credentials, _, err := o.azure.forOwner(ctx, forge.OwnerOf(ctx))
+	credentials, _, err := o.azure.forOwner(ctx, forge.OwnerOf(ctx), azdo.OrganizationOf(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -154,7 +181,11 @@ func runTokens(github engine.TokenMinter, azure *azureDevOps) engine.TokenMinter
 	}
 	return func(ctx context.Context, owner, repository string) (string, error) {
 		if forge.ProviderOf(repository) == forge.AzureDevOps {
-			return azure.credentials.RunToken(forge.ForOwner(ctx, owner))
+			repo, err := forge.ParseRepo(repository)
+			if err != nil {
+				return "", err
+			}
+			return azure.credentials.RunToken(azdo.ForOrganization(forge.ForOwner(ctx, owner), repo.Owner))
 		}
 		if github == nil {
 			return "", engine.ErrNoGitHubApp
@@ -270,11 +301,7 @@ func (a *azureDevOps) problem(ctx context.Context, repository string, refresh bo
 	}
 	found := ""
 	repo, err := forge.ParseRepo(repository)
-	switch {
-	case err != nil:
-	case !strings.EqualFold(repo.Owner, a.settings.Organization):
-		err = fmt.Errorf("it is in organization %s, and Machinist is connected to %s", repo.Owner, a.settings.Organization)
-	default:
+	if err == nil {
 		_, err = a.forge.Client.Repository(ctx, repo)
 	}
 	if errors.Is(err, errNoAzureSignIn) {

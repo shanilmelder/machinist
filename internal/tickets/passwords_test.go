@@ -217,7 +217,7 @@ func TestAnOlderSQLiteDatabaseKeepsItsLinkedAccountsAndTakesGitHubTokens(t *test
   PRIMARY KEY (user_id, provider),
   UNIQUE (provider, subject))`,
 		`CREATE INDEX idx_linked_accounts_email ON linked_accounts(provider, email)`,
-		`INSERT INTO linked_accounts SELECT * FROM old_accounts`,
+		`INSERT INTO linked_accounts SELECT user_id, provider, subject, name, email, secret, created_at, updated_at FROM old_accounts`,
 		`DROP TABLE old_accounts`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
