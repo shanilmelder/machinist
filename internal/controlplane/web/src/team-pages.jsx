@@ -7,7 +7,7 @@ import { copyText } from "@/lib/clipboard";
 import { memberHandle, memberName } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
-import { EmailSetupForm, LinkedAccountsPanel } from "./linked-accounts.jsx";
+import { EmailSetupForm, LinkedAccountsPanel, McpAccountsPanel } from "./linked-accounts.jsx";
 import { dayLabel } from "./settings.js";
 import { useResource } from "./settings-pages.jsx";
 import { SettingsHead } from "./setup-page.jsx";
@@ -132,6 +132,8 @@ export function AccountPage({ me, onSignedOut }) {
     </section>
 
     {user && <LinkedAccountsPanel onSignedOut={onSignedOut} />}
+
+    {user && <McpAccountsPanel onSignedOut={onSignedOut} />}
 
     <section className="panel" aria-labelledby="account-sessions-heading">
       <h2 id="account-sessions-heading" className="label">Active sessions</h2>

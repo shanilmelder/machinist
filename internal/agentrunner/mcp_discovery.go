@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/owainlewis/machinist/internal/harness"
+	"github.com/owainlewis/machinist/internal/mcptools"
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
@@ -23,10 +23,6 @@ const (
 	// discoveryListTimeout bounds connecting to a server and listing its
 	// tools, which may start a stdio server's command first.
 	discoveryListTimeout = 60 * time.Second
-	// maxDiscoveredTools and maxToolDescription bound what one server can
-	// send back.
-	maxDiscoveredTools = 500
-	maxToolDescription = 400
 )
 
 // discoverySetup is what a runner lists MCP servers' tools with: the names of
@@ -115,10 +111,10 @@ func listMCPTools(ctx context.Context, body string, setup discoverySetup) ([]pro
 	}
 	var transport mcp.Transport
 	switch server.Type {
-	case "http":
-		transport = &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: headerClient(server.Headers)}
-	case "sse":
-		transport = &mcp.SSEClientTransport{Endpoint: server.URL, HTTPClient: headerClient(server.Headers)}
+	case "http", "sse":
+		if transport, err = mcptools.RemoteTransport(server); err != nil {
+			return nil, err
+		}
 	case "stdio":
 		if !setup.stdio {
 			return nil, errors.New("this runner starts stdio servers inside its containers, so it cannot list their tools")
@@ -142,52 +138,7 @@ func listMCPTools(ctx context.Context, body string, setup discoverySetup) ([]pro
 	default:
 		return nil, fmt.Errorf("type %q is not stdio, http or sse", server.Type)
 	}
-	client := mcp.NewClient(&mcp.Implementation{Name: "machinist", Title: "Machinist"}, nil)
-	session, err := client.Connect(ctx, transport, nil)
-	if err != nil {
-		return nil, fmt.Errorf("connect: %w", err)
-	}
-	defer session.Close()
-	tools := []protocol.MCPTool{}
-	for tool, err := range session.Tools(ctx, nil) {
-		if err != nil {
-			return nil, fmt.Errorf("list tools: %w", err)
-		}
-		if len(tools) == maxDiscoveredTools {
-			break
-		}
-		tools = append(tools, toolOf(tool))
-	}
-	return tools, nil
-}
-
-// toolOf is what Machinist keeps of a tool: its name, a short description and
-// the server's hints about what it changes.
-func toolOf(tool *mcp.Tool) protocol.MCPTool {
-	found := protocol.MCPTool{Name: tool.Name, Title: tool.Title, Description: shortDescription(tool.Description)}
-	if annotations := tool.Annotations; annotations != nil {
-		if found.Title == "" {
-			found.Title = annotations.Title
-		}
-		found.ReadOnly = annotations.ReadOnlyHint
-		found.Destructive = !annotations.ReadOnlyHint && annotations.DestructiveHint != nil && *annotations.DestructiveHint
-	}
-	return found
-}
-
-// shortDescription is a tool's description up to its first blank line, cut
-// to maxToolDescription bytes on a word.
-func shortDescription(description string) string {
-	description, _, _ = strings.Cut(strings.TrimSpace(description), "\n\n")
-	description = strings.Join(strings.Fields(description), " ")
-	if len(description) <= maxToolDescription {
-		return description
-	}
-	cut := strings.LastIndexByte(description[:maxToolDescription], ' ')
-	if cut < maxToolDescription/2 {
-		cut = maxToolDescription
-	}
-	return description[:cut] + "…"
+	return mcptools.List(ctx, transport)
 }
 
 // stdioEnvironment is what a stdio server starts with: what every step gets,
@@ -203,25 +154,4 @@ func stdioEnvironment(setup discoverySetup, home string, serverEnv map[string]st
 		environment = append(environment, name+"="+value)
 	}
 	return environment
-}
-
-// headerClient sends headers with every request to a server.
-func headerClient(headers map[string]string) *http.Client {
-	if len(headers) == 0 {
-		return &http.Client{}
-	}
-	return &http.Client{Transport: headerTransport{headers: headers, next: http.DefaultTransport}}
-}
-
-type headerTransport struct {
-	headers map[string]string
-	next    http.RoundTripper
-}
-
-func (t headerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	request = request.Clone(request.Context())
-	for name, value := range t.headers {
-		request.Header.Set(name, value)
-	}
-	return t.next.RoundTrip(request)
 }

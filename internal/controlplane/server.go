@@ -87,6 +87,9 @@ type Server struct {
 	// secrets seal the tokens people link to their accounts; nil without
 	// MACHINIST_SECRET_KEY, which turns linking tokens off.
 	secrets *secretbox.Box
+	// mcp keeps the accounts connected to MCP servers that sign in with
+	// OAuth; nil without MACHINIST_SECRET_KEY.
+	mcp *mcpAccounts
 	// mailer sends invite links as config.yaml's email section sets up; nil
 	// without one, when an admin may set up email in the web app instead.
 	mailer mailer
@@ -223,6 +226,12 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	}
 	tokens, identity = runTokens(tokens, azure), runIdentities(identity, azure)
 	forges := newForges(client, azure)
+	oauthHTTPClient := &http.Client{Timeout: 10 * time.Second}
+	mcp := newMCPAccounts(store, secrets, oauthHTTPClient)
+	var mcpTokens engine.MCPTokenSource
+	if mcp != nil {
+		mcpTokens = mcp.tokens
+	}
 	var notifier engine.Notifier
 	if machinistConfig.Notify.Webhook != "" {
 		notifier = engine.NewWebhookNotifier(machinistConfig.Notify.Webhook, machinistConfig.Server.PublicURL, log)
@@ -268,6 +277,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		PublicURL:   machinistConfig.Server.PublicURL,
 		GitHubToken: tokens,
 		Identity:    identity,
+		MCPTokens:   mcpTokens,
 		Log:         log,
 	})
 	linear, err := linearPoller(context.Background(), machinistConfig, loaded, intake, store, log)
@@ -310,13 +320,17 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		githubOAuthBase:     defaultGitHubOAuthBase,
 		githubAPIBase:       defaultGitHubAPIBase,
 		microsoftLoginBase:  defaultMicrosoftLoginBase,
-		oauthHTTPClient:     &http.Client{Timeout: 10 * time.Second},
+		oauthHTTPClient:     oauthHTTPClient,
 		secrets:             secrets,
+		mcp:                 mcp,
 		mailer:              newMailer(machinistConfig.Email),
 		githubSem:           make(chan struct{}, maxConcurrentGitHubLookups),
 	}
 	if app != nil {
 		server.app = app
+	}
+	if mcp != nil {
+		mcp.factory = func() *factory.Factory { return server.state().factory }
 	}
 	if log != nil {
 		if config.IsPostgresURL(machinistConfig.Server.Database) {
@@ -617,6 +631,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/github/callback", s.githubOAuthCallback)
 	mux.HandleFunc("GET /auth/microsoft/start", s.microsoftOAuthStart)
 	mux.HandleFunc("GET /auth/microsoft/callback", s.microsoftOAuthCallback)
+	mux.HandleFunc("GET /auth/mcp/{name}/start", s.mcpOAuthStart)
+	mux.HandleFunc("GET /auth/mcp/callback", s.mcpOAuthCallback)
 	mux.HandleFunc("POST /api/v1/invites/prepare", s.prepareInvite)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("POST /api/v1/session", s.signIn)
@@ -661,6 +677,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/runs/{id}/events", s.requireRunner(s.ingestEvents))
 	mux.HandleFunc("POST /api/v1/runs/{id}/complete", s.requireRunner(s.complete))
 	mux.HandleFunc("POST /api/v1/runs/{id}/github-token", s.requireRunner(s.runToken))
+	mux.HandleFunc("POST /api/v1/runs/{id}/mcp-tokens", s.requireRunner(s.runMCPTokens))
 	mux.HandleFunc("GET /api/v1/repositories", s.requireScope(tickets.ScopeRead, s.listRepositories))
 	mux.HandleFunc("GET /api/v1/setup", s.requireToken(s.getSetup))
 	mux.HandleFunc("POST /api/v1/repositories", s.requireToken(s.addRepository))
@@ -693,6 +710,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/v1/factory-files/{path...}", s.requireToken(s.updateFactoryFile))
 	mux.HandleFunc("DELETE /api/v1/factory-files/{path...}", s.requireToken(s.deleteFactoryFile))
 	mux.HandleFunc("POST /api/v1/mcp-servers/{name}/discover", s.requireToken(s.discoverMCPTools))
+	mux.HandleFunc("GET /api/v1/mcp-accounts", s.requireScope(tickets.ScopeRead, s.listMCPAccounts))
+	mux.HandleFunc("DELETE /api/v1/mcp-accounts/{name}/{account}", s.requireScope(tickets.ScopeRead, s.disconnectMCPAccount))
 	mux.HandleFunc("GET /api/v1/settings/github", s.requireToken(s.githubSettings))
 	mux.HandleFunc("GET /api/v1/settings/linear", s.requireToken(s.linearSettings))
 	mux.HandleFunc("GET /api/v1/settings/email", s.requireToken(s.emailSettings))

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 )
 
@@ -76,6 +77,13 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 	if err != nil {
 		return failure(err)
 	}
+	// The connector passes the run's MCP access tokens in the environment,
+	// not in request.json, so they never touch disk.
+	if body := os.Getenv(protocol.MCPTokensEnv); body != "" {
+		if err := json.Unmarshal([]byte(body), &request.MCPTokens); err != nil {
+			return failure(fmt.Errorf("read the run's MCP tokens: %w", err))
+		}
+	}
 	workspace, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
 		Request:     request,
 		Root:        root,
@@ -92,7 +100,7 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 // stepEnvironment keeps the container's environment except variables that
 // PrepareWorkspace sets itself.
 func stepEnvironment(environ []string) []string {
-	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN"}
+	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", protocol.MCPTokensEnv}
 	kept := []string{}
 next:
 	for _, entry := range runner.SanitizedEnvironment(environ) {

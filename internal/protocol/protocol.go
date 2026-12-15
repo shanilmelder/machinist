@@ -59,10 +59,25 @@ const (
 	// FeatureKeep is a runner whose checkpoints save the control-directory
 	// paths a pipeline keeps, and whose resumed runs put them back.
 	FeatureKeep = "keep"
+	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
+	// MCP servers and gives each to the agents that use its server.
+	FeatureMCPOAuth = "mcp-oauth"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth}
+
+// MCPTokensEnv is the step variable that holds a run's OAuth access tokens
+// for MCP servers, as a JSON object from server name to token. machinist
+// agent reads it; nothing else should.
+const MCPTokensEnv = "MACHINIST_MCP_TOKENS"
+
+// MCPTokens is a run's fresh OAuth access tokens for MCP servers, by server.
+// A runner asks for them by naming the servers it has tokens for.
+type MCPTokens struct {
+	Servers []string          `json:"servers,omitempty"`
+	Tokens  map[string]string `json:"tokens,omitempty"`
+}
 
 // MCPDiscoveryPoll is a runner asking for an MCP server to list the tools
 // of. Env names the environment variables its steps get, never their values,

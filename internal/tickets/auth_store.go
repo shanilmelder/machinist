@@ -127,9 +127,13 @@ type OAuthTransaction struct {
 	// empty for signing in.
 	LinkUserID string
 	// Nonce is the OpenID Connect nonce the ID token must carry back.
-	Nonce     string
-	ExpiresAt time.Time
-	CreatedAt time.Time
+	Nonce string
+	// MCPServer is the MCP server a handshake connects an account to, and
+	// MCPAccount whose account it is: MCPAccountShared or MCPAccountOwn.
+	MCPServer  string
+	MCPAccount string
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
 }
 
 // GitHubProfile holds the verified identity returned by GitHub's OAuth APIs.
@@ -525,9 +529,9 @@ func (s *Store) BeginOAuth(ctx context.Context, transaction OAuthTransaction) (s
 		inviteArg = inviteID
 	}
 	_, err = s.q().ExecContext(ctx, `
-		INSERT INTO oauth_transactions(id_hash, provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, expires_at, created_at)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		hashToken(secret), provider, state, pkceVerifier, returnTo, inviteArg, transaction.LinkUserID, transaction.Nonce, stamp(exp), stamp(now),
+		INSERT INTO oauth_transactions(id_hash, provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, mcp_server, mcp_account, expires_at, created_at)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		hashToken(secret), provider, state, pkceVerifier, returnTo, inviteArg, transaction.LinkUserID, transaction.Nonce, transaction.MCPServer, transaction.MCPAccount, stamp(exp), stamp(now),
 	)
 	if err != nil {
 		return "", err
@@ -552,9 +556,9 @@ func (s *Store) ConsumeOAuthTransaction(ctx context.Context, secret string) (OAu
 	err := s.q().QueryRowContext(ctx, `
 		DELETE FROM oauth_transactions
 		WHERE id_hash = ? AND expires_at > ?
-		RETURNING provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, expires_at, created_at`,
+		RETURNING provider, state, pkce_verifier, return_to, invite_id, link_user_id, nonce, mcp_server, mcp_account, expires_at, created_at`,
 		hash, nowStamp,
-	).Scan(&out.Provider, &out.State, &out.PKCEVerifier, &out.ReturnTo, &inviteID, &out.LinkUserID, &out.Nonce, &expiresStr, &createdStr)
+	).Scan(&out.Provider, &out.State, &out.PKCEVerifier, &out.ReturnTo, &inviteID, &out.LinkUserID, &out.Nonce, &out.MCPServer, &out.MCPAccount, &expiresStr, &createdStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return OAuthTransaction{}, ErrNotFound
 	}

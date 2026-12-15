@@ -57,6 +57,7 @@ async function mount(context, role, { view = "list" } = {}) {
 
   const state = {
     dryRuns: [],
+    mcpAccounts: { available: true, admin: true, servers: [] },
     blocks: {
       review: { version: 2, used_by: ["ship → check"], spec: { description: "Review the change.", steps: [{ name: "look", agent: "implement" }, { name: "judge", run: "judge.sh" }] } },
     },
@@ -163,6 +164,7 @@ async function mount(context, role, { view = "list" } = {}) {
       file.discovery = { state: "pending", needs: ["LINEAR_API_KEY"], runners: ["server"], tools: [] };
       return reply(202, file.discovery);
     }
+    if (url === "/api/v1/mcp-accounts") return reply(200, state.mcpAccounts);
     if (url === "/api/v1/recipes") return reply(200, { recipes: state.recipes });
     if (url === "/api/v1/blocks" && method === "GET") return reply(200, { blocks: Object.entries(state.blocks).map(([name, stored]) => ({ name, ...stored })) });
     if (url === "/api/v1/blocks" && method === "POST") {
@@ -409,6 +411,38 @@ test("an admin adds an MCP server, with its secret on the runners, and gives it 
   await setValue(document.querySelector("#agent-harness"), "codex");
   assert.equal(document.querySelector('input[name="agent-tools"]'), null);
   assert.match(document.querySelector('[role="dialog"]').textContent, /Codex agents use all of the harness's own tools and no MCP servers/);
+});
+
+test("an admin adds an MCP server that signs in with OAuth and connects its shared account", { timeout: 30000 }, async context => {
+  const { state, requests } = await mount(context, "admin");
+  await go("#/settings/pipelines");
+  await eventually(() => assert.ok(button("New MCP server")));
+
+  await click(button("New MCP server"));
+  await setValue(document.querySelector("#mcp-name"), "figma");
+  await setValue(document.querySelector("#mcp-url"), "https://mcp.figma.com/mcp");
+  await setValue(document.querySelector("#mcp-sign-in"), "oauth");
+  assert.match(document.querySelector(".mcp-needs").textContent, /connect the account every job shares/);
+  await setValue(document.querySelector("#mcp-scope"), "files:read  profile");
+  await click(button("Create server"));
+  await eventually(() => assert.equal(document.querySelector('[role="dialog"]'), null));
+  const created = requests.find(request => request.url === "/api/v1/factory-files" && request.method === "POST");
+  assert.deepEqual(JSON.parse(created.body.body), { type: "http", url: "https://mcp.figma.com/mcp", oauth: { scope: "files:read profile" } });
+
+  // Until someone connects an account, the row says jobs cannot sign in. The
+  // page looks again while Machinist lists the server's tools.
+  state.mcpAccounts = { available: true, admin: true, servers: [{ name: "figma", url: "https://mcp.figma.com/mcp", own_only: false, shared: null, own: null, people: 0 }] };
+  await eventually(() => assert.match(document.querySelector('[aria-label="MCP servers"] li').textContent, /No shared account/), 250);
+  const row = document.querySelector('[aria-label="MCP servers"] li');
+  assert.match(row.textContent, /HTTP · https:\/\/mcp\.figma\.com\/mcp · OAuth/);
+  assert.equal(button("Connect the shared account of figma").getAttribute("href"), "/auth/mcp/figma/start?account=shared");
+
+  // Once connected, it says who connected it, and it can be disconnected.
+  state.mcpAccounts.servers[0].shared = { connected_by: "Owain Lewis", connected_at: new Date().toISOString(), refreshable: true };
+  state.mcpAccounts.servers[0].people = 2;
+  await eventually(() => assert.match(document.querySelector('[aria-label="MCP servers"] li').textContent, /Shared account\. Connected by Owain Lewis just now\. Machinist renews its access by itself\. 2 people have connected their own\./), 250);
+  assert.ok(button("Disconnect the shared account of figma"));
+  assert.ok(button("Reconnect the shared account of figma"));
 });
 
 test("a member reads pipelines but cannot open the editor", { timeout: 30000 }, async context => {

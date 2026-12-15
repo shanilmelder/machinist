@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Boxes, CheckCircle2, ExternalLink, KeyRound, Link2, LoaderCircle, Mail, Unlink } from "lucide-react";
+import { Boxes, CheckCircle2, ExternalLink, KeyRound, Link2, LoaderCircle, Mail, Plug, Unlink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
 import { accountNotice, azureTokenLink, smtpPorts } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
+import { accountLine, connectHref, mcpNotice } from "./mcp-servers.js";
 import { dayLabel } from "./settings.js";
-import { useResource } from "./settings-pages.jsx";
+import { useMcpAccounts, useResource } from "./settings-pages.jsx";
 import { ProviderMark } from "./sign-in.jsx";
 
 const rows = [
@@ -121,6 +122,84 @@ export function LinkedAccountsPanel({ onSignedOut }) {
               <Button type="button" variant="ghost" size="sm" onClick={() => { setAddingToken(false); setToken(""); }} disabled={working}>Cancel</Button>
             </div>
           </form>}
+        </li>;
+      })}
+    </ul>}
+  </section>;
+}
+
+// mcpAccountStatus says what a member's jobs sign in to an OAuth MCP server
+// with.
+export function mcpAccountStatus(server) {
+  if (server.own) return accountLine({ ...server.own, connected_by: "" });
+  if (server.own_only) return "Connect your account: your jobs cannot use this server without it.";
+  if (server.shared) return "Your jobs use the shared account. Connect yours to have them sign in as you.";
+  return "No account is connected yet, so agents cannot use this server. Connect yours.";
+}
+
+// McpAccountsPanel lists the MCP servers that sign in with OAuth, and connects
+// and disconnects the member's own account on each.
+export function McpAccountsPanel({ onSignedOut }) {
+  const [loads, setLoads] = useState(1);
+  const accounts = useMcpAccounts(true, loads, onSignedOut);
+  const [notice, setNotice] = useState(() => mcpNotice(window.location.hash));
+  const [busy, setBusy] = useState("");
+  const [actionError, setActionError] = useState("");
+
+  useEffect(() => {
+    if (notice) window.history.replaceState(null, "", window.location.hash.split("?")[0]);
+  }, []);
+
+  // A Machinist with no such servers, or one this panel cannot reach, has
+  // nothing to show here; a notice from connecting still shows.
+  if (!notice && !accounts?.servers?.length) return null;
+
+  async function disconnect(name) {
+    setBusy(name);
+    setActionError("");
+    setNotice(null);
+    try {
+      await api(`/api/v1/mcp-accounts/${encodeURIComponent(name)}/own`, { method: "DELETE" });
+      setLoads(count => count + 1);
+    } catch (failure) {
+      if (failure instanceof SignedOutError) onSignedOut?.();
+      else setActionError(failure.message);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return <section className="panel" aria-labelledby="account-mcp-heading">
+    <h2 id="account-mcp-heading" className="label"><Plug className="size-3.5" aria-hidden="true" /> MCP server accounts</h2>
+    <p className="page-note">Agents sign in to these servers with your account when they run your jobs.</p>
+    {notice && <p className={notice.ok ? "linked-notice" : "form-error"} role={notice.ok ? "status" : "alert"}>
+      {notice.ok && <CheckCircle2 className="size-4" aria-hidden="true" />}{notice.message}
+    </p>}
+    {actionError && <ErrorBanner message={actionError} />}
+    {accounts && !accounts.available && <p className="page-note">{accounts.reason}</p>}
+    {accounts?.available && <ul className="list linked-list">
+      {accounts.servers.map(server => {
+        const working = busy === server.name;
+        return <li key={server.name} className="linked-item">
+          <div className="linked-mark"><Plug className="size-4" aria-hidden="true" /></div>
+          <div className="linked-info">
+            <div className="session-title">
+              <strong className="mono">{server.name}</strong>
+              {server.own && !server.own.stale && <span className="pill pill-success">Connected</span>}
+            </div>
+            <p className="ticket-meta">{mcpAccountStatus(server)}</p>
+          </div>
+          <div className="linked-actions">
+            {server.own
+              ? <span className="inline-actions">
+                {server.own.stale && <a className="btn-link-account" href={connectHref(server.name, "own")}><Link2 className="size-3.5" aria-hidden="true" />Reconnect</a>}
+                <Button variant="outline" size="sm" onClick={() => disconnect(server.name)} disabled={Boolean(busy)} aria-busy={working || undefined}>
+                  {working ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
+                  Disconnect
+                </Button>
+              </span>
+              : <a className="btn-link-account" href={connectHref(server.name, "own")} aria-label={`Connect your account to ${server.name}`}><Link2 className="size-3.5" aria-hidden="true" />Connect</a>}
+          </div>
         </li>;
       })}
     </ul>}

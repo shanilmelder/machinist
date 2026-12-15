@@ -977,11 +977,28 @@ func TestPostgresMigrationV20LinksAccounts(t *testing.T) {
 }
 
 func TestPostgresMigrationV21KeepsCheckpointPaths(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 21 {
-		t.Fatalf("latest postgres migration = v%d, want v21", last.version)
-	}
+	last := migrationTo(t, 21)
 	if joined := strings.Join(last.statements, "\n"); !strings.Contains(joined, `ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS kept BYTEA`) {
 		t.Fatalf("v21 migration = %s", joined)
+	}
+}
+
+func TestPostgresMigrationV22ConnectsMCPAccounts(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 22 {
+		t.Fatalf("latest postgres migration = v%d, want v22", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CHECK (provider IN ('github', 'microsoft', 'mcp'))`,
+		`ADD COLUMN IF NOT EXISTS mcp_server`,
+		`ADD COLUMN IF NOT EXISTS mcp_account`,
+		`CREATE TABLE IF NOT EXISTS mcp_oauth_clients (`,
+		`CREATE TABLE IF NOT EXISTS mcp_oauth_accounts (`,
+		`PRIMARY KEY (server, user_id)`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v22 migration missing %q:\n%s", want, joined)
+		}
 	}
 }

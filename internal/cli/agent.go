@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -146,10 +147,30 @@ func agentRules(control string) ([]string, error) {
 	return rules, nil
 }
 
+// mcpTokens are the run's OAuth access tokens for MCP servers, by server. It
+// takes them out of the environment, so the agent and the commands it runs
+// get each token only in the MCP config of a server it may use.
+func mcpTokens() (map[string]string, error) {
+	body := os.Getenv(protocol.MCPTokensEnv)
+	os.Unsetenv(protocol.MCPTokensEnv)
+	if body == "" {
+		return nil, nil
+	}
+	var tokens map[string]string
+	if err := json.Unmarshal([]byte(body), &tokens); err != nil {
+		return nil, fmt.Errorf("%s: %w", protocol.MCPTokensEnv, err)
+	}
+	return tokens, nil
+}
+
 // writeMCPConfig writes the agent's MCP servers, with the runner's secrets
 // filled in, to a file in the control directory only this user can read, and
 // returns its path. An agent with no MCP servers has no file.
 func writeMCPConfig(control string, agent harness.Agent) (string, error) {
+	tokens, err := mcpTokens()
+	if err != nil {
+		return "", err
+	}
 	if len(agent.MCP) == 0 {
 		return "", nil
 	}
@@ -166,6 +187,13 @@ func writeMCPConfig(control string, agent harness.Agent) (string, error) {
 		}
 		if servers[name], err = server.Expand(os.LookupEnv); err != nil {
 			return "", fmt.Errorf("MCP server %s: %w", name, err)
+		}
+		if server.UsesOAuth() {
+			token := tokens[name]
+			if token == "" {
+				return "", fmt.Errorf("MCP server %s signs in with OAuth, and this run has no token for it: connect it in Settings → Pipelines and agents → MCP servers, or on My Account", name)
+			}
+			servers[name] = servers[name].SignedIn(token)
 		}
 	}
 	config, err := harness.MCPConfig(servers)

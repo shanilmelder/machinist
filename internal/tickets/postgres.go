@@ -523,6 +523,37 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE run_checkpoints ADD COLUMN IF NOT EXISTS kept BYTEA`,
 		},
 	},
+	{
+		// Accounts connected to MCP servers that sign in with OAuth: the
+		// client Machinist registered with each server's authorization
+		// server, and the sealed tokens of the shared account and people's
+		// own.
+		version: 22,
+		statements: []string{
+			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
+			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft', 'mcp'))`,
+			`ALTER TABLE oauth_transactions ADD COLUMN IF NOT EXISTS mcp_server TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE oauth_transactions ADD COLUMN IF NOT EXISTS mcp_account TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
+  server TEXT PRIMARY KEY,
+  client_key TEXT NOT NULL,
+  metadata TEXT NOT NULL,
+  client TEXT NOT NULL,
+  created_at TEXT NOT NULL)`,
+			`CREATE TABLE IF NOT EXISTS mcp_oauth_accounts (
+  server TEXT NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  client_key TEXT NOT NULL,
+  access_token TEXT NOT NULL,
+  refresh_token TEXT NOT NULL DEFAULT '',
+  expires_at TEXT,
+  scope TEXT NOT NULL DEFAULT '',
+  connected_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (server, user_id))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

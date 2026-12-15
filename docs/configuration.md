@@ -160,8 +160,9 @@ Environment variables read by the control plane process (`DATABASE_URL`, `GH_TOK
 `LINEAR_API_TOKEN`) also need a restart when changed.
 
 `MACHINIST_SECRET_KEY` (32 random bytes in base64 or hex, such as from
-`openssl rand -base64 32`) encrypts the Azure DevOps tokens people link on My Account and a
-mail password saved in the web app. Keep it: without it, Machinist cannot open what it
+`openssl rand -base64 32`) encrypts the Azure DevOps tokens people link on My Account, the
+tokens of accounts connected to [MCP servers that sign in with OAuth](factory.md#servers-that-sign-in-with-oauth),
+and a mail password saved in the web app. Keep it: without it, Machinist cannot open what it
 encrypted.
 
 ### Merge gate, observe mode and per-repository policy

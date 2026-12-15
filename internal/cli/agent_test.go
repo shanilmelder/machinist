@@ -445,3 +445,44 @@ func TestAgentSwitchedToAHarnessThatCannotLimitItIsRefused(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAgentSignsInToAnOAuthServerWithTheRunsToken(t *testing.T) {
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(control, "mcp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server := `{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {}}`
+	if err := os.WriteFile(filepath.Join(control, "mcp", "figma.json"), []byte(server), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	agent := harness.Agent{Name: "design", Harness: "claude", MCP: []string{"figma"}, Prompt: "Build it."}
+
+	t.Setenv(protocol.MCPTokensEnv, `{"figma": "figma-access"}`)
+	path, err := writeMCPConfig(control, agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The agent and the commands it runs do not inherit the tokens.
+	if _, ok := os.LookupEnv(protocol.MCPTokensEnv); ok {
+		t.Fatalf("%s is still set", protocol.MCPTokensEnv)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		MCPServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(body, &config); err != nil {
+		t.Fatal(err)
+	}
+	figma := config.MCPServers["figma"]
+	if headers, _ := figma["headers"].(map[string]any); headers["Authorization"] != "Bearer figma-access" || figma["oauth"] != nil {
+		t.Fatalf("config = %s", body)
+	}
+
+	// A run without a token for it fails before the agent starts.
+	if _, err := writeMCPConfig(control, agent); err == nil || !strings.Contains(err.Error(), "signs in with OAuth, and this run has no token for it") {
+		t.Fatalf("no token: %v", err)
+	}
+}

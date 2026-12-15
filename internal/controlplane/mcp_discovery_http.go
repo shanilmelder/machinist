@@ -34,6 +34,9 @@ type mcpDiscoveryView struct {
 	// online runners that have them all.
 	Needs   []string `json:"needs"`
 	Runners []string `json:"runners"`
+	// OAuth says the server signs in with an account someone connected, so
+	// the control plane lists its tools, not a runner.
+	OAuth bool `json:"oauth,omitempty"`
 }
 
 // mcpDiscoveryViews describes the tools of each MCP server in files, by path.
@@ -59,7 +62,7 @@ func (s *Server) mcpDiscoveryViews(r *http.Request, files map[string]string) map
 		if err != nil {
 			continue
 		}
-		view := &mcpDiscoveryView{State: tickets.DiscoveryIdle, Tools: []protocol.MCPTool{}, Needs: orEmpty(server.Variables()), Runners: []string{}}
+		view := &mcpDiscoveryView{State: tickets.DiscoveryIdle, Tools: []protocol.MCPTool{}, Needs: orEmpty(server.Variables()), Runners: []string{}, OAuth: server.UsesOAuth()}
 		for _, runner := range online {
 			if hasAll(runner.Env, view.Needs) {
 				view.Runners = append(view.Runners, runner.Name)
@@ -109,9 +112,20 @@ func (s *Server) discoverMCPTools(w http.ResponseWriter, r *http.Request, tokenN
 		writeError(w, http.StatusNotFound, fmt.Errorf("MCP server %s is not found", name))
 		return
 	}
+	server, err := harness.ParseMCPServer(body)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, err)
+		return
+	}
 	if err := s.store.RequestMCPDiscovery(r.Context(), name, body); err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+	// The control plane alone holds the tokens of a server that signs in
+	// with OAuth, so it lists that server's tools itself.
+	if server.UsesOAuth() {
+		p, _ := principalFromRequest(r)
+		go s.listOAuthServerTools(name, body, p.UserID)
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "mcp_server.discover", actorID, actorName, name, "succeeded")
@@ -141,7 +155,7 @@ func (s *Server) pollMCPDiscovery(w http.ResponseWriter, r *http.Request, tokenN
 		if err != nil {
 			return false
 		}
-		return (server.Type != "stdio" || poll.Stdio) && hasAll(poll.Env, server.Variables())
+		return !server.UsesOAuth() && (server.Type != "stdio" || poll.Stdio) && hasAll(poll.Env, server.Variables())
 	}
 	claimed, err := s.store.ClaimMCPDiscovery(r.Context(), tokenName, s.now().Add(-discoveryTimeout), canRun)
 	if err != nil {

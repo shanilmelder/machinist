@@ -1,10 +1,14 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/owainlewis/machinist/internal/factory"
+	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/runner"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -197,5 +201,59 @@ func TestAPipelineThatKeepsPathsNeedsARunnerThatKeepsThem(t *testing.T) {
 	}
 	if !slices.Equal(request.Keep, []string{"orch"}) {
 		t.Fatalf("request keep = %v", request.Keep)
+	}
+}
+
+// A pipeline whose agents sign in to an MCP server with OAuth goes only to a
+// runner that takes access tokens, with a token for its owner's job.
+func TestARunGetsAccessTokensForItsAgentsOAuthServers(t *testing.T) {
+	e := newEngine(t)
+	e.Factory = &factory.Factory{
+		Presets: map[string]factory.Preset{
+			"design": {Name: "design", Steps: []runner.Step{{Name: "build", Run: "machinist agent design"}}},
+		},
+		Agents: map[string]harness.Agent{"design": {Name: "design", Harness: "claude", MCP: []string{"figma"}, Prompt: "Build it."}},
+		Files:  map[string]string{"mcp/figma.json": `{"type": "http", "url": "https://mcp.figma.com/mcp", "oauth": {}}`},
+	}
+	var asked []string
+	e.MCPTokens = func(_ context.Context, owner string, servers []string) (map[string]string, error) {
+		asked = append(asked, owner)
+		if owner == "" {
+			return nil, errors.New("no account is connected to MCP server figma")
+		}
+		return map[string]string{"figma": "token-for-" + owner}, nil
+	}
+	var ownerless tickets.Ticket
+	for _, owner := range []string{"usr_ada", ""} {
+		ticket, _, err := e.Store.CreateTicket(t.Context(), tickets.NewTicket{
+			Source: "api", Repo: "owner/repo", Title: "design", Body: "Do it", Agent: "design", CreatedBy: "alice", SourceKey: "design-" + owner, OwnerUserID: owner,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ownerless = ticket
+	}
+	if err := e.Tick(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	withoutTokens := slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureMCPOAuth })
+	if request, err := e.Assign(t.Context(), "kubernetes", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, withoutTokens); err != nil || request != nil {
+		t.Fatalf("a runner that takes no tokens got %+v, err %v", request, err)
+	}
+	request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features)
+	if err != nil || request == nil {
+		t.Fatalf("local runner got %+v, err %v", request, err)
+	}
+	if request.MCPTokens["figma"] != "token-for-usr_ada" {
+		t.Fatalf("tokens = %v", request.MCPTokens)
+	}
+	// A job with no account to use fails and says why.
+	if request, err := e.Assign(t.Context(), "local", tickets.RunnerOwner{}, []string{"steps", "claude"}, nil, true, protocol.Features); err != nil || request != nil {
+		t.Fatalf("the job with no account got %+v, err %v", request, err)
+	}
+	message := lastMessage(t, e, ownerless.ID)
+	failed := state(t, e, ownerless.ID) == tickets.StateFailed && strings.Contains(message, "could not sign the job's agents in to their MCP servers: no account is connected to MCP server figma")
+	if !failed || len(asked) != 2 {
+		t.Fatalf("the ownerless job did not fail as it should: %q (asked %v)", message, asked)
 	}
 }

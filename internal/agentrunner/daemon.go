@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,6 +143,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	return nil
 }
 
+// features is what this runner's steps support. A Kubernetes run gets one
+// token, for its repository, so it cannot take MCP access tokens.
+func (d *Daemon) features() []string {
+	if d.config.Kubernetes == nil {
+		return protocol.Features
+	}
+	return slices.DeleteFunc(slices.Clone(protocol.Features), func(feature string) bool { return feature == protocol.FeatureMCPOAuth })
+}
+
 func (d *Daemon) serveSlot(ctx context.Context) {
 	wait := d.pollInterval
 	for ctx.Err() == nil {
@@ -151,7 +162,7 @@ func (d *Daemon) serveSlot(ctx context.Context) {
 			Probed:    d.installed != nil,
 			Kind:      d.config.Kind(),
 			Slots:     d.config.Slots,
-			Features:  protocol.Features,
+			Features:  d.features(),
 		}
 		err := d.client.Post(ctx, "/api/v1/runners/poll", poll, &request)
 		if rejectedToken(err) {
@@ -211,6 +222,14 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 			var reply protocol.GitHubToken
 			err := d.client.Post(ctx, "/api/v1/runs/"+request.RunID+"/github-token", struct{}{}, &reply)
 			return reply.Token, err
+		}
+	}
+	if len(request.MCPTokens) > 0 {
+		servers := slices.Sorted(maps.Keys(request.MCPTokens))
+		request.RefreshMCPTokens = func(ctx context.Context) (map[string]string, error) {
+			var reply protocol.MCPTokens
+			err := d.client.Post(ctx, "/api/v1/runs/"+request.RunID+"/mcp-tokens", protocol.MCPTokens{Servers: servers}, &reply)
+			return reply.Tokens, err
 		}
 	}
 	result := d.executor.Execute(runContext, request)
