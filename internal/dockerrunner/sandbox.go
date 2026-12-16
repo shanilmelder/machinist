@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -96,6 +97,8 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 			return failure(fmt.Errorf("read the run's MCP tokens: %w", err))
 		}
 	}
+	containers := sandboxContainers{exchange: exchange, executable: executable(), tokens: TokenDirectory}
+	refreshTokens(&request, token, os.Getenv(RefreshVariable), containers)
 	workspace, err := runner.PrepareWorkspace(runner.WorkspaceOptions{
 		Request:     request,
 		Root:        root,
@@ -103,7 +106,7 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 		Environment: stepEnvironment(os.Environ()),
 		Home:        home,
 		Image:       os.Getenv(JobImageVariable),
-		Containers:  sandboxContainers{exchange: exchange, executable: executable()},
+		Containers:  containers,
 	})
 	if err != nil {
 		return failure(err)
@@ -113,10 +116,26 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 	return runner.RunSteps(ctx, request, workspace, filepath.Join(exchange, "runtime"))
 }
 
+// refreshTokens lets each step start with fresh tokens, as on a local runner,
+// for the kinds the runner answers asks for: refresh is RefreshVariable, the
+// kinds comma separated. So the run may outlast the hour a GitHub App token
+// lasts. token is the run's token, which the connector kept out of
+// request.json.
+func refreshTokens(request *runner.RunRequest, token, refresh string, containers sandboxContainers) {
+	kinds := strings.Split(refresh, ",")
+	if slices.Contains(kinds, kindGitHubToken) && token != "" {
+		request.GitHubToken = token
+		request.RefreshToken = containers.GitHubToken
+	}
+	if slices.Contains(kinds, kindMCPTokens) && len(request.MCPTokens) > 0 {
+		request.RefreshMCPTokens = containers.MCPTokens
+	}
+}
+
 // stepEnvironment keeps the container's environment except variables that
 // PrepareWorkspace sets itself.
 func stepEnvironment(environ []string) []string {
-	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", protocol.MCPTokensEnv, JobImageVariable}
+	skip := []string{"HOME", "GH_TOKEN", "GITHUB_TOKEN", protocol.MCPTokensEnv, JobImageVariable, RefreshVariable}
 	kept := []string{}
 next:
 	for _, entry := range runner.SanitizedEnvironment(environ) {

@@ -37,6 +37,12 @@ import (
 // The runner trusts nothing in the request but the step's name and its
 // environment: it runs the command and image the run request gives that step,
 // and adds the run's secrets itself, so they never touch disk.
+//
+// The job's container asks the same way for a fresh token before each step,
+// since it cannot reach the control plane itself. The runner gets one and
+// puts it, with docker exec, in the container's TokenDirectory, which is in
+// memory, so the token never touches disk either; done.json only says
+// whether it is there.
 const (
 	containersDirectory = "containers"
 	requestFile         = "request.json"
@@ -54,6 +60,19 @@ const (
 	HostEnvVariable = "MACHINIST_HOST_ENV"
 	// JobImageVariable is the image the job's container runs.
 	JobImageVariable = "MACHINIST_JOB_IMAGE"
+	// RefreshVariable is set in the job's container when the runner answers
+	// asks for fresh tokens.
+	RefreshVariable = "MACHINIST_REFRESH_TOKENS"
+	// TokenDirectory is the in-memory directory of the job's container that
+	// fresh tokens are put in.
+	TokenDirectory = "/run/machinist"
+
+	githubTokenFile = "github-token"
+	mcpTokensFile   = "mcp-tokens"
+	maxTokenBytes   = 1 << 20
+	// tokenWait bounds how long a step waits for a fresh token before it
+	// starts with the one it has.
+	tokenWait = time.Minute
 
 	heartbeatInterval = time.Second
 	// staleAfter is how long the runner waits for a heartbeat before it
@@ -67,8 +86,10 @@ const (
 
 // Request kinds.
 const (
-	kindStep     = "step"
-	kindServices = "services"
+	kindStep        = "step"
+	kindServices    = "services"
+	kindGitHubToken = "github-token"
+	kindMCPTokens   = "mcp-tokens"
 )
 
 // containerRequest is what an ask's request.json holds.
@@ -85,11 +106,13 @@ type containerDone struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// sandboxContainers asks the runner for a run's containers from inside the
-// job's container.
+// sandboxContainers asks the runner for a run's containers, and for fresh
+// tokens, from inside the job's container.
 type sandboxContainers struct {
 	exchange   string
 	executable string
+	// tokens is where the runner puts fresh tokens: TokenDirectory.
+	tokens string
 }
 
 var _ runner.Containers = sandboxContainers{}
@@ -157,6 +180,86 @@ func (s sandboxContainers) StartServices(ctx context.Context, step runner.Step) 
 		}
 	}
 	return stop, nil
+}
+
+// GitHubToken asks the runner for a fresh token for the run's repository.
+func (s sandboxContainers) GitHubToken(ctx context.Context) (string, error) {
+	body, err := s.freshTokens(ctx, kindGitHubToken, githubTokenFile)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(body)), nil
+}
+
+// MCPTokens asks the runner for fresh MCP access tokens, by server.
+func (s sandboxContainers) MCPTokens(ctx context.Context) (map[string]string, error) {
+	body, err := s.freshTokens(ctx, kindMCPTokens, mcpTokensFile)
+	if err != nil {
+		return nil, err
+	}
+	var tokens map[string]string
+	if err := json.Unmarshal(body, &tokens); err != nil {
+		return nil, fmt.Errorf("read the fresh MCP tokens: %w", err)
+	}
+	return tokens, nil
+}
+
+// freshTokens asks for kind and reads, then removes, the file the runner put
+// the tokens in.
+func (s sandboxContainers) freshTokens(ctx context.Context, kind, name string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, tokenWait)
+	defer cancel()
+	path := filepath.Join(s.tokens, name)
+	_ = os.Remove(path)
+	ask, err := s.newAsk()
+	if err != nil {
+		return nil, err
+	}
+	heartbeat := ask.beat()
+	defer heartbeat()
+	if err := ask.send(containerRequest{Kind: kind}); err != nil {
+		return nil, err
+	}
+	done, err := ask.wait(ctx)
+	if err != nil {
+		ask.stop()
+		return nil, err
+	}
+	if done.Error != "" {
+		return nil, errors.New(done.Error)
+	}
+	body, err := os.ReadFile(path)
+	_ = os.Remove(path)
+	return body, err
+}
+
+// ReceiveTokens is machinist sandbox tokens, which the runner runs in the
+// job's container with docker exec. It writes each token getenv holds to
+// directory, all at once, so the sandbox never reads part of one.
+func ReceiveTokens(directory string, getenv func(string) string) error {
+	for name, file := range map[string]string{"GH_TOKEN": githubTokenFile, protocol.MCPTokensEnv: mcpTokensFile} {
+		value := getenv(name)
+		if value == "" {
+			continue
+		}
+		if len(value) > maxTokenBytes {
+			return fmt.Errorf("the fresh %s is too big", name)
+		}
+		temporary, err := os.CreateTemp(directory, ".token-*")
+		if err != nil {
+			return err
+		}
+		_, writeErr := temporary.WriteString(value)
+		if err := errors.Join(writeErr, temporary.Close()); err != nil {
+			_ = os.Remove(temporary.Name())
+			return err
+		}
+		if err := os.Rename(temporary.Name(), filepath.Join(directory, file)); err != nil {
+			_ = os.Remove(temporary.Name())
+			return err
+		}
+	}
+	return nil
 }
 
 // waitForPort waits until host takes TCP connections on port.

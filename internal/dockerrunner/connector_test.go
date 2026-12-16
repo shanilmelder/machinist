@@ -126,7 +126,7 @@ func TestBuildRunArgsHardenedDefaults(t *testing.T) {
 func TestBuildRunArgsPassesMCPTokensInTheEnvironment(t *testing.T) {
 	c := Connector{Config: fixtureConfig(), getenv: func(string) string { return "" }, hostEnv: func() []string { return nil }}
 	dirs := RunDirs{Workspace: "/w", Control: "/c", Home: "/h", Tmp: "/t", Exchange: "/e"}
-	args, env := c.buildRunArgs(ContainerName(fixtureRun), dirs, "", `{"figma":"figma-secret"}`, "1001:1001")
+	args, env := c.buildRunArgs(ContainerName(fixtureRun), dirs, "", `{"figma":"figma-secret"}`, "1001:1001", "")
 	joined := strings.Join(args, " ")
 	if !strings.Contains(joined, "-e "+protocol.MCPTokensEnv) || strings.Contains(joined, "figma-secret") {
 		t.Fatalf("args = %s", joined)

@@ -240,16 +240,16 @@ type RunRequest struct {
 	// versions still understand each other.
 	GitHubToken string `json:"github_token,omitempty"`
 	// RefreshToken, when set, asks the control plane for a new GitHubToken.
-	// A local runner sets it, and each step starts with a fresh token, so no
-	// step outlives the hour a token lasts. It is never sent.
+	// A local or Docker runner sets it, and each step starts with a fresh
+	// token, so no step outlives the hour a token lasts. It is never sent.
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// MCPTokens are OAuth access tokens for the MCP servers the run's agents
 	// sign in to, by server. Steps get them as protocol.MCPTokensEnv. Like
 	// GitHubToken, they are never written to disk.
 	MCPTokens map[string]string `json:"mcp_tokens,omitempty"`
 	// RefreshMCPTokens, when set, asks the control plane for new MCPTokens. A
-	// local runner sets it, so each step starts with fresh ones. It is never
-	// sent.
+	// local or Docker runner sets it, so each step starts with fresh ones. It
+	// is never sent.
 	RefreshMCPTokens func(ctx context.Context) (map[string]string, error) `json:"-"`
 	// PauseRequested, when set, says whether someone has paused the job.
 	// The run asks it before each step after checkout, and when it says yes

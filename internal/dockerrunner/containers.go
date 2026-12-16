@@ -40,28 +40,32 @@ const (
 
 var environmentName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// containerHost serves a run's asks for containers: a step in its own image,
-// and a step's services. It runs on the runner, beside the job's container.
+// containerHost serves a run's asks: for containers, a step in its own image
+// and a step's services, and for fresh tokens. It runs on the runner, beside
+// the job's container.
 type containerHost struct {
-	connector Connector
-	cfg       config.Docker
-	request   runner.RunRequest
-	runID     string
-	job       string
-	dirs      RunDirs
-	user      string
-	exchange  *os.Root
-	// secrets are the variables the runner gives a step's container itself,
-	// by name; secretArgs passes them as bare -e NAME.
-	secrets    map[string]string
-	secretArgs []string
+	connector  Connector
+	cfg        config.Docker
+	request    runner.RunRequest
+	runID      string
+	job        string
+	dirs       RunDirs
+	user       string
+	exchange   *os.Root
 	runnerArgs []string
 
-	mu      sync.Mutex
-	network string
-	asks    sync.WaitGroup
-	seen    map[string]bool
-	active  int
+	mu sync.Mutex
+	// secrets are the variables the runner gives a step's container itself,
+	// by name; secretArgs passes them as bare -e NAME. A fresh token
+	// replaces the ones that hold it.
+	secrets    map[string]string
+	secretArgs []string
+	// mcpTokens are the run's MCP access tokens, by server.
+	mcpTokens map[string]string
+	network   string
+	asks      sync.WaitGroup
+	seen      map[string]bool
+	active    int
 }
 
 // newContainerHost prepares to serve the run's asks. token and mcpTokens are
@@ -79,8 +83,12 @@ func (c Connector) newContainerHost(request runner.RunRequest, dirs RunDirs, use
 			secrets[name] = value
 		}
 	}
+	var servers map[string]string
 	if mcpTokens != "" {
 		secrets[protocol.MCPTokensEnv] = mcpTokens
+		if err := json.Unmarshal([]byte(mcpTokens), &servers); err != nil {
+			return nil, fmt.Errorf("read the run's MCP tokens: %w", err)
+		}
 	}
 	host := &containerHost{
 		connector:  c,
@@ -92,6 +100,7 @@ func (c Connector) newContainerHost(request runner.RunRequest, dirs RunDirs, use
 		user:       user,
 		exchange:   exchange,
 		secrets:    secrets,
+		mcpTokens:  servers,
 		runnerArgs: runnerArgs,
 		seen:       map[string]bool{},
 	}
@@ -101,6 +110,19 @@ func (c Connector) newContainerHost(request runner.RunRequest, dirs RunDirs, use
 		}
 	}
 	return host, nil
+}
+
+// refreshes are the kinds of token the runner can get the run fresh ones of,
+// comma separated, as RefreshVariable holds them.
+func refreshes(request runner.RunRequest) string {
+	var kinds []string
+	if request.GitHubToken != "" && request.RefreshToken != nil {
+		kinds = append(kinds, kindGitHubToken)
+	}
+	if len(request.MCPTokens) > 0 && request.RefreshMCPTokens != nil {
+		kinds = append(kinds, kindMCPTokens)
+	}
+	return strings.Join(kinds, ",")
 }
 
 // needed reports whether the run has a step that asks for containers.
@@ -159,9 +181,9 @@ func (h *containerHost) take(ctx context.Context) {
 		refused := ""
 		switch {
 		case len(h.seen) > maxAsks:
-			refused = fmt.Sprintf("the run asked for containers more than %d times", maxAsks)
+			refused = fmt.Sprintf("the run asked the runner more than %d times", maxAsks)
 		case h.active >= maxActiveAsks:
-			refused = fmt.Sprintf("the run has %d containers running already", maxActiveAsks)
+			refused = fmt.Sprintf("the run has %d asks of the runner open already", maxActiveAsks)
 		default:
 			h.active++
 		}
@@ -203,6 +225,14 @@ func (h *containerHost) readRequest(id string) (containerRequest, bool) {
 
 // answer serves one ask.
 func (h *containerHost) answer(ctx context.Context, id string, request containerRequest) {
+	if request.Kind == kindGitHubToken || request.Kind == kindMCPTokens {
+		done := containerDone{}
+		if err := h.refresh(ctx, request.Kind); err != nil {
+			done = containerDone{ExitCode: 1, Error: err.Error()}
+		}
+		h.finish(id, done)
+		return
+	}
 	step, ok := runner.FindStep(h.request.Steps, request.Step)
 	switch {
 	case !ok:
@@ -281,14 +311,17 @@ func (h *containerHost) runStep(ctx context.Context, id string, step runner.Step
 	if err := h.imageAllowed(step.Image); err != nil {
 		return containerDone{ExitCode: 1, Error: err.Error()}
 	}
+	h.mu.Lock()
 	overrides := maps.Clone(h.secrets)
+	secretArgs := slices.Clone(h.secretArgs)
+	h.mu.Unlock()
 	var envArgs []string
 	for _, entry := range environment {
 		name, value, found := strings.Cut(entry, "=")
 		if !found || !environmentName.MatchString(name) || strings.ContainsRune(value, 0) || name == "PATH" {
 			continue
 		}
-		if _, secret := h.secrets[name]; secret {
+		if _, secret := overrides[name]; secret {
 			continue
 		}
 		envArgs = append(envArgs, "-e", name)
@@ -303,7 +336,7 @@ func (h *containerHost) runStep(ctx context.Context, id string, step runner.Step
 	args = append(args, jobMounts(h.dirs)...)
 	args = append(args, envArgs...)
 	args = append(args, h.runnerArgs...)
-	args = append(args, h.secretArgs...)
+	args = append(args, secretArgs...)
 	args = append(args, "-e", "MACHINIST_STEP_RUN", "--entrypoint", "sh", step.Image, "-c", stepScript)
 
 	stdin, _, err := openRegularFileInRoot(h.exchange, path.Join(containersDirectory, id, stdinFile))
@@ -352,6 +385,64 @@ func (h *containerHost) runStep(ctx context.Context, id string, step runner.Step
 		}
 		return containerDone{ExitCode: 1, Error: "the step's container was stopped"}
 	}
+}
+
+// refresh gets the run a fresh token of kind from the control plane, gives it
+// to the containers of steps that start from now on, and puts it in the job's
+// container with docker exec, in the docker CLI's environment, so it never
+// touches disk.
+func (h *containerHost) refresh(ctx context.Context, kind string) error {
+	if !slices.Contains(strings.Split(refreshes(h.request), ","), kind) {
+		return fmt.Errorf("the runner cannot get this run a fresh %s", kind)
+	}
+	var name, value string
+	switch kind {
+	case kindGitHubToken:
+		token, err := h.request.RefreshToken(ctx)
+		if err == nil && (token == "" || strings.ContainsAny(token, "\r\n\x00")) {
+			err = errors.New("the control plane sent no usable token")
+		}
+		if err != nil {
+			return fmt.Errorf("get a fresh token for the run: %w", err)
+		}
+		entries, err := runner.HostEnvironment(token, h.request.Repository)
+		if err != nil {
+			return err
+		}
+		h.mu.Lock()
+		for _, entry := range entries {
+			key, entryValue, _ := strings.Cut(entry, "=")
+			h.secrets[key] = entryValue
+		}
+		h.mu.Unlock()
+		name, value = "GH_TOKEN", token
+	case kindMCPTokens:
+		fresh, err := h.request.RefreshMCPTokens(ctx)
+		if err != nil {
+			return fmt.Errorf("get fresh MCP tokens for the run: %w", err)
+		}
+		h.mu.Lock()
+		for server, token := range fresh {
+			if _, ok := h.mcpTokens[server]; ok && token != "" {
+				h.mcpTokens[server] = token
+			}
+		}
+		body, err := json.Marshal(h.mcpTokens)
+		if err == nil {
+			h.secrets[protocol.MCPTokensEnv] = string(body)
+		}
+		h.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		name, value = protocol.MCPTokensEnv, string(body)
+	}
+	args := []string{"exec", "--user", h.user, "-e", name, h.job, "machinist", "sandbox", "tokens"}
+	env := mergeEnv(h.connector.baseEnv(), map[string]string{name: value})
+	if _, err := h.connector.command(ctx, env, maxDiagnosticBytes, args...); err != nil {
+		return fmt.Errorf("hand the job its fresh %s: %w", kind, err)
+	}
+	return nil
 }
 
 // exitOf is how a step's docker run ended.
