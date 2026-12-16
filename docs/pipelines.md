@@ -59,16 +59,17 @@ itself changes no code:
       time it writes `plan.md`: the whole goal in one plan, up to 300 tasks, with the first batch
       written in full, each one small pull request with the whole prompt for the agent that
       will do it, and every later task outlined in a sentence or two. Each later time it writes
-      the next batch in full to `batch-plan.md`, and may revise the outline after it. Because the
+      the next batch in full to `batch-plan.md`, and may revise the outline after it, keeping the
+      whole plan within 300 tasks, as its brief says. Because the
       whole backlog is one plan, any task can wait on any earlier one.
    3. `plan-summary` runs `machinist plan-summary --batch`, which puts `batch-plan.md` into
       `plan.md`, checks that the plan will file, so a malformed plan fails here rather than after
       you approve it, and writes `plan-summary.md` for the gate: the plan's introduction, this
       batch's tasks in full, and the later tasks by title. A later batch that changes a task
-      already filed fails here too, and so does a later batch with no `batch-plan.md`. A job
-      that failed at `plan-summary` goes on with **Retry round N**, which plans the batch again:
-      retrying from `plan-summary` itself would find no `batch-plan.md`, since the pipeline does
-      not keep it.
+      already filed fails here too, and so do a later batch that takes the plan past 300 tasks and
+      a later batch with no `batch-plan.md`. A job that failed at `plan-summary` goes on with
+      **Retry round N**, which plans the batch again: retrying from `plan-summary` itself would
+      find no `batch-plan.md`, since the pipeline does not keep it.
    4. `approve-plan` pauses the job. Read the batch in the job's **Gate** panel and approve it,
       or deny it and start again with a clearer goal.
    5. `file-issues` runs `machinist file-issues --batch`, which files the batch's tasks as

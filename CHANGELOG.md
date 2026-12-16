@@ -237,6 +237,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A later batch of a plan filed in batches tells the planner the plan may have at most 300 tasks
+  and where a rewritten outline must end. Planners rewriting the outline of a plan near the
+  limit used to add a few tasks, and every retry failed with "the plan has 303 tasks". A batch
+  that still goes past the limit, or does not fit into `plan.md` for another reason, now says to
+  retry the round, which plans the batch again
 - `machinist plan-summary --batch` fails when a later batch has no `batch-plan.md`, and says to run
   the round again from its plan step. A job retried from `plan-summary` after it failed used to
   find only the pipeline's kept files, approve the batch's one-line outlines and file them as issues

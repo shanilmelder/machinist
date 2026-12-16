@@ -131,7 +131,7 @@ func TestALaterBatchWithoutItsTasksInFullFails(t *testing.T) {
 	}
 	before := readControlFile(t, control, PlanFile)
 	err := SummarizePlan(control, true, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "there is no batch-plan.md with tasks 3 to 3 in full") || !strings.Contains(err.Error(), "from its plan step") {
+	if err == nil || !strings.Contains(err.Error(), "there is no batch-plan.md with tasks 3 to 3 in full") || !strings.Contains(err.Error(), "retry the round") {
 		t.Fatalf("error = %v", err)
 	}
 	if after := readControlFile(t, control, PlanFile); after != before {
@@ -176,15 +176,11 @@ func TestABatchGrowsToFitTheRoundsLeft(t *testing.T) {
 
 // A plan filed in batches may be larger than one filed at once.
 func TestABatchedPlanMayHaveMoreThanAHundredTasks(t *testing.T) {
-	var plan strings.Builder
-	plan.WriteString("# Plan: A big backlog\n\n")
-	for number := 1; number <= 150; number++ {
-		fmt.Fprintf(&plan, "## %d. Task %d\nBlocked by: none\nDo part %d.\n\n", number, number, number)
-	}
-	if _, err := ParsePlan(plan.String()); err == nil {
+	plan := numberedPlan(150)
+	if _, err := ParsePlan(plan); err == nil {
 		t.Fatal("a plan of 150 tasks files at once")
 	}
-	control := writeControl(t, plan.String(), "A big backlog\n")
+	control := writeControl(t, plan, "A big backlog\n")
 	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 20, Rounds: 10, Iteration: 2}); err != nil {
 		t.Fatal(err)
 	}
@@ -242,5 +238,54 @@ func TestAPlanThatDoesNotFollowTheIssueTemplateFails(t *testing.T) {
 	err := SummarizePlan(control, false, io.Discard)
 	if err == nil || !strings.HasPrefix(err.Error(), "3 tasks do not follow issue-template.md: task 1 leaves out \"Story\", \"Acceptance criteria\"; task 2") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// numberedPlan is a plan of count outlined tasks.
+func numberedPlan(count int) string {
+	var plan strings.Builder
+	plan.WriteString("# Plan: A big backlog\n\n")
+	for number := 1; number <= count; number++ {
+		fmt.Fprintf(&plan, "## %d. Task %d\nBlocked by: none\nDo part %d.\n\n", number, number, number)
+	}
+	return plan.String()
+}
+
+// A later batch's brief says how many tasks the whole plan may have, since
+// its planner may rewrite the outline after the batch.
+func TestALaterBatchIsToldHowLargeThePlanMayGrow(t *testing.T) {
+	control := writeControl(t, numberedPlan(280), "A big backlog\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 30, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if brief := readControlFile(t, control, BatchBriefFile); !strings.Contains(brief, "at most 300 tasks, so the new outline ends at `## 300.` at the latest") {
+		t.Fatalf("batch.md = %q", brief)
+	}
+
+	// The batch that ends at the limit may add nothing after it.
+	if brief := nextBatchBrief(planBatch{First: 271, Last: 300}, 300); !strings.Contains(brief, "task 300 is the last of them: add no tasks after it") {
+		t.Fatalf("batch.md = %q", brief)
+	}
+}
+
+// A batch that grows the plan past the limit fails before its gate, saying
+// how large it made the plan and to plan the batch again.
+func TestABatchThatGrowsThePlanPastTheLimitFails(t *testing.T) {
+	control := writeControl(t, numberedPlan(290), "A big backlog\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 10, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	// The batch's tasks in full, then a new outline of the later tasks that
+	// runs past the limit.
+	if err := os.WriteFile(filepath.Join(control, BatchPlanFile), []byte(numberedPlan(303)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := readControlFile(t, control, PlanFile)
+	err := SummarizePlan(control, true, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the plan has 303 tasks, more than the 300 a plan filed in batches may have") || !strings.Contains(err.Error(), "retry the round") {
+		t.Fatalf("error = %v", err)
+	}
+	if after := readControlFile(t, control, PlanFile); after != before {
+		t.Fatal("plan.md changed")
 	}
 }
