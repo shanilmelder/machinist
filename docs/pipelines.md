@@ -65,7 +65,10 @@ itself changes no code:
       `plan.md`, checks that the plan will file, so a malformed plan fails here rather than after
       you approve it, and writes `plan-summary.md` for the gate: the plan's introduction, this
       batch's tasks in full, and the later tasks by title. A later batch that changes a task
-      already filed fails here too.
+      already filed fails here too, and so does a later batch with no `batch-plan.md`. A job
+      that failed at `plan-summary` goes on with **Retry round N**, which plans the batch again:
+      retrying from `plan-summary` itself would find no `batch-plan.md`, since the pipeline does
+      not keep it.
    4. `approve-plan` pauses the job. Read the batch in the job's **Gate** panel and approve it,
       or deny it and start again with a clearer goal.
    5. `file-issues` runs `machinist file-issues --batch`, which files the batch's tasks as

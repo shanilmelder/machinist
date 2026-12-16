@@ -181,19 +181,25 @@ each waiting only on tasks before it; it replaces the old outline. Otherwise sto
 
 // mergeBatchPlan puts the tasks the planner wrote to batch-plan.md into
 // plan.md: the batch's tasks in full in place of their outlines, and a new
-// outline of the later tasks, if it gave one. With no batch-plan.md, plan.md
-// is as the planner left it.
+// outline of the later tasks, if it gave one. The first batch has no
+// batch-plan.md, since its planner writes plan.md itself; a later batch
+// without one fails, since plan.md holds only its outlines.
 func mergeBatchPlan(control string, log io.Writer) error {
-	written, err := os.ReadFile(filepath.Join(control, BatchPlanFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read %s: %w", BatchPlanFile, err)
-	}
 	batch, err := readBatch(control)
 	if err != nil {
 		return err
+	}
+	written, err := os.ReadFile(filepath.Join(control, BatchPlanFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		if batch.First <= 1 {
+			return nil
+		}
+		// A run resumed after the plan step, from a checkpoint, finds no
+		// batch-plan.md: the planner's tasks were never kept.
+		return fmt.Errorf("there is no %s with tasks %d to %d in full, so %s holds only their outlines; run this time round again from its plan step", BatchPlanFile, batch.First, batch.Last, PlanFile)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", BatchPlanFile, err)
 	}
 	body, err := os.ReadFile(filepath.Join(control, PlanFile))
 	if err != nil {

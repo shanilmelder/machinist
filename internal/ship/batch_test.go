@@ -111,6 +111,34 @@ func TestAPlanIsFiledABatchAtATime(t *testing.T) {
 	}
 }
 
+// A later batch whose planner's tasks were lost, as when a run resumes from
+// plan-summary with only the pipeline's kept files, fails instead of filing
+// the batch's outlines.
+func TestALaterBatchWithoutItsTasksInFullFails(t *testing.T) {
+	control := writeControl(t, testPlan, "Accounts\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SummarizePlan(control, true, io.Discard); err != nil {
+		t.Fatalf("the first batch, which has no %s: %v", BatchPlanFile, err)
+	}
+	github := newFakeIssues()
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Batch: true, GH: github.gh}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 2}); err != nil {
+		t.Fatal(err)
+	}
+	before := readControlFile(t, control, PlanFile)
+	err := SummarizePlan(control, true, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "there is no batch-plan.md with tasks 3 to 3 in full") || !strings.Contains(err.Error(), "from its plan step") {
+		t.Fatalf("error = %v", err)
+	}
+	if after := readControlFile(t, control, PlanFile); after != before {
+		t.Fatalf("plan.md changed: %q", after)
+	}
+}
+
 // A later batch must keep the tasks earlier batches filed.
 func TestALaterBatchCannotChangeAFiledTask(t *testing.T) {
 	control := writeControl(t, testPlan, "Accounts\n")

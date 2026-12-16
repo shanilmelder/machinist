@@ -237,6 +237,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- `machinist plan-summary --batch` fails when a later batch has no `batch-plan.md`, and says to run
+  the round again from its plan step. A job retried from `plan-summary` after it failed used to
+  find only the pipeline's kept files, approve the batch's one-line outlines and file them as issues
 - The pipeline editor no longer fails to show a trigger step that passes input values: its
   remove button's icon was missing
 - Claude Code agents no longer load the runner user's own settings, plugins or MCP servers on a
