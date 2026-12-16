@@ -148,7 +148,9 @@ or renamed while one does. Then:
   to `issue-template.md` in the control directory. An issue form's fields become the
   `### <label>` sections GitHub files a form as, with each field's description as a comment.
 - The planner writes each task in those sections, so the plan you approve already reads like
-  the issues it files.
+  the issues it files. `machinist plan-summary` fails, before the gate, when a task it would
+  have you approve (the batch's, or every task without batches) leaves out one of the
+  template's headings, and names the tasks and headings.
 - `machinist file-issues --template` files each issue with the template's `title` prefix,
   `labels` and `assignees`. It logs each task that leaves out one of the template's sections,
   and leaves your trigger label off even if the template carries it, so blocked tasks do not
