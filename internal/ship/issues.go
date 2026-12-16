@@ -110,6 +110,8 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 	switch {
 	case len(tasks) == 0:
 		return nil, errors.New("the plan has no tasks; each starts with a heading such as \"## 1. Add the users table\"")
+	case len(tasks) > limit && limit == maxBatchedPlanTasks:
+		return nil, fmt.Errorf("the plan has %d tasks, more than the %d a plan filed in batches may have", len(tasks), limit)
 	case len(tasks) > limit:
 		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), limit)
 	}

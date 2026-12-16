@@ -165,6 +165,13 @@ func nextBatchBrief(batch planBatch, total int) string {
 	if batch.First > 1 {
 		filed = fmt.Sprintf("Tasks 1 to %d are approved and filed as issues: leave their headings, `Blocked by` lines and\ntext exactly as they are.\n\n", batch.First-1)
 	}
+	last := batch.last(total)
+	// Without the limit in front of it, a planner rewriting the later
+	// outline tends to add a few tasks, and a plan near the limit fails.
+	room := fmt.Sprintf("The whole plan may have at most %d tasks, so the new outline ends at `## %d.` at the latest:\nmerge or drop outlined tasks rather than add more.", maxBatchedPlanTasks, maxBatchedPlanTasks)
+	if last >= maxBatchedPlanTasks {
+		room = fmt.Sprintf("The whole plan may have at most %d tasks, and task %d is the last of them: add no tasks after it.", maxBatchedPlanTasks, last)
+	}
 	return fmt.Sprintf(`# This batch: tasks %[1]d to %[2]d in full
 
 %[3]s`+"`plan.md`"+` holds the whole plan, with tasks %[1]d to %[2]d only outlined. Write them in full, as the
@@ -176,7 +183,8 @@ Read the code again where you need to: the repository has not changed, but what 
 for the earlier tasks is now settled. If the tasks after %[2]d should change, add their new
 outline to `+"`%[4]s`"+` after task %[2]d, from `+"`## %[5]d.`"+` to the last task, numbered on in order with
 each waiting only on tasks before it; it replaces the old outline. Otherwise stop at task %[2]d.
-`, batch.First, batch.last(total), filed, BatchPlanFile, batch.last(total)+1)
+%[6]s
+`, batch.First, last, filed, BatchPlanFile, last+1, room)
 }
 
 // mergeBatchPlan puts the tasks the planner wrote to batch-plan.md into
@@ -196,7 +204,7 @@ func mergeBatchPlan(control string, log io.Writer) error {
 		}
 		// A run resumed after the plan step, from a checkpoint, finds no
 		// batch-plan.md: the planner's tasks were never kept.
-		return fmt.Errorf("there is no %s with tasks %d to %d in full, so %s holds only their outlines; run this time round again from its plan step", BatchPlanFile, batch.First, batch.Last, PlanFile)
+		return fmt.Errorf("there is no %s with tasks %d to %d in full, so %s holds only their outlines; retry the round, which plans the batch again", BatchPlanFile, batch.First, batch.Last, PlanFile)
 	}
 	if err != nil {
 		return fmt.Errorf("read %s: %w", BatchPlanFile, err)
@@ -221,7 +229,8 @@ func mergeBatchPlan(control string, log io.Writer) error {
 	}
 	result := strings.Join(merged, "")
 	if _, err := parsePlan(result, maxBatchedPlanTasks); err != nil {
-		return fmt.Errorf("%s does not fit into %s: %w", BatchPlanFile, PlanFile, err)
+		// Only planning the batch again helps, so say where to retry from.
+		return fmt.Errorf("%s does not fit into %s: %w; retry the round, which plans the batch again", BatchPlanFile, PlanFile, err)
 	}
 	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(result), 0o600); err != nil {
 		return fmt.Errorf("write the plan: %w", err)
