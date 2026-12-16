@@ -164,7 +164,7 @@ func (c Connector) runJob(ctx context.Context, name string, request runner.RunRe
 		return result, fmt.Errorf("%w%s", err, c.prepareLog(ctx, pod))
 	}
 	events := c.newEventTailer(pod, request.RunID, dataDirectory)
-	if err = c.awaitResult(ctx, pod, events); err != nil {
+	if err = c.awaitResult(ctx, pod, events, request.PauseRequested); err != nil {
 		return result, fmt.Errorf("%w%s", err, c.prepareLog(ctx, pod))
 	}
 	// The result carries a saved patch and optional failure checkpoint, base64 in JSON, besides the rest.
@@ -372,12 +372,18 @@ func (c Connector) sendToken(ctx context.Context, pod, token string) error {
 }
 
 // awaitResult waits for the sandbox to finish, copying new event lines while
-// it runs. A failed Kubernetes call says nothing about the agent, so only a
-// gone or stopped Pod ends the wait.
-func (c Connector) awaitResult(ctx context.Context, pod string, events *eventTailer) error {
+// it runs, and makes the pause file once paused says someone paused the job.
+// A failed Kubernetes call says nothing about the agent, so only a gone or
+// stopped Pod ends the wait.
+func (c Connector) awaitResult(ctx context.Context, pod string, events *eventTailer, paused func() bool) error {
+	pauseSent := false
 	for {
 		if _, err := c.command(ctx, nil, 128, "exec", pod, "-c", "agent", "--", "test", "-f", "/exchange/done"); err == nil {
 			return nil
+		}
+		if !pauseSent && paused != nil && paused() {
+			_, err := c.command(ctx, nil, 128, "exec", pod, "-c", "agent", "--", "touch", "/exchange/"+runner.PauseFile)
+			pauseSent = err == nil
 		}
 		if err := c.podStopped(ctx, pod); err != nil {
 			return err

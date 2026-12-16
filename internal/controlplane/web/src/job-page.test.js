@@ -1401,3 +1401,57 @@ async function eventually(check, attempts = 80) {
     await act(() => new Promise(resolve => setTimeout(resolve, 20)));
   }
 }
+
+test("a job can be paused while it runs, says so until it stops, and resumes from its panel", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView } = await server.ssrLoadModule("/src/job-page.jsx");
+  const page = (detail, role = "admin") => renderToStaticMarkup(React.createElement(JobView, { detail, role }));
+  const steps = [{ name: "checkout", agents: [] }, { name: "plan", agents: [] }, { name: "implement", agents: [] }];
+
+  const queued = page({ ticket: { ...ticket, state: "working" }, steps, runs: [] });
+  assert.match(queued, /class="job-action pause-job"><button[^>]*title="Stop the job before its next step, keeping its work"[^>]*>.*Pause<\/button>/);
+  assert.doesNotMatch(page({ ticket: { ...ticket, state: "working" }, steps, runs: [] }, "viewer"), />Pause<\/button>/, "a viewer cannot pause");
+
+  const pausing = page({
+    ticket: { ...ticket, state: "working" },
+    steps,
+    runs: [{ id: "run_1", status: "running", runner: "runner-1", started_at: now, pause_requested: true }],
+  });
+  assert.match(pausing, /<button[^>]*disabled=""[^>]*>.*Pausing<\/button>/, pausing);
+  assert.match(pausing, /class="run-pausing" role="status">.*Pausing: the job stops once/);
+
+  const paused = page({
+    ticket: { ...ticket, state: "paused" },
+    steps,
+    entries: [{ id: 1, kind: "message", author: "machinist", body: "Paused before step implement.", created_at: now }],
+    runs: [{
+      id: "run_1",
+      status: "paused",
+      paused_step: "implement",
+      runner: "runner-1",
+      started_at: now,
+      ended_at: now,
+      stages: [
+        { name: "checkout", state: "succeeded", duration_millis: 2000 },
+        { name: "plan", state: "succeeded", duration_millis: 60000 },
+        { name: "implement", state: "skipped" },
+      ],
+    }],
+  });
+  assert.match(paused, /class="pill pill-warning"[^>]*>.*<span>Paused<\/span><\/span>/);
+  assert.match(paused, /<section class="panel gate-panel paused-panel" aria-labelledby="job-paused">/);
+  assert.match(paused, /<code class="gate-panel-step">implement<\/code>/);
+  assert.match(paused, /The job stopped before <code>implement<\/code>/);
+  assert.match(paused, /class="job-action resume-job"><button[^>]*>.*Resume<\/button>/);
+  assert.match(paused, />Cancel<\/button>/, "a paused job can still be cancelled");
+  assert.doesNotMatch(paused, />Pause<\/button>/);
+  assert.doesNotMatch(paused, />Run again<\/button>/);
+  assert.doesNotMatch(paused, /failed/i, "a paused job is not a failure");
+  assert.match(paused, /<li class="step" data-state="paused">.*<span class="step-name">implement<\/span>.*<span class="step-time">Paused<\/span>/);
+  assert.match(paused, /<span>paused<\/span>/, "the attempt says it is paused, not on a runner");
+
+  const viewer = page({ ticket: { ...ticket, state: "paused" }, steps, runs: [] }, "viewer");
+  assert.match(viewer, /The job was paused before its run started/);
+  assert.doesNotMatch(viewer, />Resume<\/button>/, "a viewer cannot resume");
+});

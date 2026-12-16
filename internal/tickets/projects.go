@@ -192,14 +192,14 @@ func (s *Store) DeleteProject(ctx context.Context, id string) error {
 // ActiveTicketsInProject counts a project's jobs that have not ended.
 func (s *Store) ActiveTicketsInProject(ctx context.Context, id string) (int, error) {
 	var count int
-	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE project_id=? AND state IN (?,?,?)`, id, StateWorking, StateWaiting, StatePRReady).Scan(&count)
+	err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE project_id=? AND state IN (?,?,?,?)`, id, StateWorking, StateWaiting, StatePaused, StatePRReady).Scan(&count)
 	return count, err
 }
 
 // ActiveTicketsByProject counts every project's jobs that have not ended.
 // Projects with none are left out.
 func (s *Store) ActiveTicketsByProject(ctx context.Context) (map[string]int, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT project_id,COUNT(*) FROM tickets WHERE project_id<>'' AND state IN (?,?,?) GROUP BY project_id`, StateWorking, StateWaiting, StatePRReady)
+	rows, err := s.q().QueryContext(ctx, `SELECT project_id,COUNT(*) FROM tickets WHERE project_id<>'' AND state IN (?,?,?,?) GROUP BY project_id`, StateWorking, StateWaiting, StatePaused, StatePRReady)
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,9 @@ const (
 	StateDone      = "done"
 	StateFailed    = "failed"
 	StateCancelled = "cancelled"
+	// StatePaused is a job someone paused between two steps. It holds a
+	// checkpoint and no runner until someone resumes it.
+	StatePaused = "paused"
 
 	// Gate decisions recorded when a waiting gate resolves.
 	GateDecisionApproved = "approved"
@@ -48,6 +51,9 @@ const (
 	RunCancelled   = "cancelled"
 	RunTimedOut    = "timed_out"
 	RunInterrupted = "interrupted"
+	// RunPaused is a run that stopped between two steps because someone
+	// paused its job, saving a checkpoint to resume from.
+	RunPaused = "paused"
 
 	EntryRequest = "request"
 	EntryComment = "comment"
@@ -67,6 +73,7 @@ var (
 	ErrTicketEnded       = errors.New("ticket has ended")
 	ErrNotWorking        = errors.New("ticket is not working")
 	ErrNotWaiting        = errors.New("ticket is not waiting at a gate")
+	ErrNotPaused         = errors.New("ticket is not paused")
 	ErrTokenExists       = errors.New("an active token with this name exists")
 	ErrAutomationExists  = errors.New("an automation with this name already exists")
 	ErrNoCheckpoint      = errors.New("no saved checkpoint is available to resume from")
@@ -100,7 +107,7 @@ CREATE TABLE IF NOT EXISTS runs (
   id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, kind TEXT NOT NULL, reviewer TEXT NOT NULL DEFAULT '', harness TEXT NOT NULL, runner TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL, lease_expires_at TEXT, tokens INTEGER, cost REAL, report TEXT, failed_step TEXT NOT NULL DEFAULT '',
   resume_from_step TEXT NOT NULL DEFAULT '', checkpoint_run_id TEXT NOT NULL DEFAULT '', queued_at TEXT, started_at TEXT, ended_at TEXT,
-  cancel_requested_at TEXT, seq INTEGER NOT NULL DEFAULT 0);
+  cancel_requested_at TEXT, pause_requested_at TEXT, paused_step TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_agent_run ON runs(ticket_id) WHERE kind='agent' AND status IN ('queued','running');
 CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
 CREATE INDEX IF NOT EXISTS runs_ticket_status ON runs(ticket_id, status);
@@ -486,9 +493,14 @@ type Run struct {
 	CheckpointRunID string `json:"-"`
 	// CancelRequested says someone cancelled the run while it was running.
 	// It stops at its next heartbeat and its result never moves the ticket.
-	CancelRequested bool       `json:"cancel_requested,omitempty"`
-	StartedAt       *time.Time `json:"started_at,omitempty"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+	// PauseRequested says someone paused the job while this run was running.
+	// It stops before its next step and saves a checkpoint to resume from.
+	PauseRequested bool `json:"pause_requested,omitempty"`
+	// PausedStep names the step the run stopped before, when someone paused it.
+	PausedStep string     `json:"paused_step,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	EndedAt    *time.Time `json:"ended_at,omitempty"`
 }
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
@@ -600,6 +612,8 @@ type RunCompletion struct {
 	Patch []byte
 	// FailedStep names the step that failed or timed out, if any.
 	FailedStep string
+	// PausedStep names the step a paused run stopped before.
+	PausedStep string
 	// Checkpoint is the workspace snapshot captured when a step after checkout failed.
 	Checkpoint *protocol.Checkpoint
 }
@@ -818,6 +832,10 @@ func openSQLite(path string) (*Store, error) {
 		return nil, err
 	}
 	if err = addColumns(db, "runs", "cancel_requested_at TEXT"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runs", "pause_requested_at TEXT", "paused_step TEXT NOT NULL DEFAULT ''"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -1120,14 +1138,14 @@ const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost
   EXISTS(SELECT 1 FROM run_patches WHERE run_patches.run=runs.id),
   EXISTS(SELECT 1 FROM run_checkpoints WHERE run_checkpoints.run=runs.id),
   COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),
-  cancel_requested_at IS NOT NULL`
+  cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL,COALESCE(paused_step,'')`
 
 func scanRun(row scanner) (Run, error) {
 	var run Run
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
 	var report, started, ended sql.NullString
-	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested); err != nil {
+	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &run.PauseRequested, &run.PausedStep); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
 		}
@@ -1203,7 +1221,7 @@ func latestCheckpoint(ctx context.Context, q querier, ticketID string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
-	if status != RunFailed && status != RunTimedOut && status != RunWaiting {
+	if status != RunFailed && status != RunTimedOut && status != RunWaiting && status != RunPaused {
 		return "", nil, ErrNoCheckpoint
 	}
 	cp, err := loadRunCheckpoint(ctx, q, runID)
@@ -1350,7 +1368,7 @@ func (s *Store) findExistingTicket(ctx context.Context, q querier, request NewTi
 	if strings.HasPrefix(request.Source, sourceSchedulePrefix) {
 		// An automation runs one ticket at a time. Machinist no longer
 		// follows pull requests, so an open one does not hold the schedule.
-		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND state IN (?,?) LIMIT 1`, request.Source, StateWorking, StateWaiting))
+		existing, err = scanTicket(q.QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE source=? AND state IN (?,?,?) LIMIT 1`, request.Source, StateWorking, StateWaiting, StatePaused))
 		if err == nil || !errors.Is(err, ErrNotFound) {
 			return existing, err
 		}
@@ -1433,7 +1451,7 @@ func hasOtherWorkingScheduleTicket(ctx context.Context, q querier, ticket Ticket
 		return false, nil
 	}
 	var otherWorking int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE source=? AND state IN (?,?) AND id<>?`, ticket.Source, StateWorking, StateWaiting, ticket.ID).Scan(&otherWorking); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE source=? AND state IN (?,?,?) AND id<>?`, ticket.Source, StateWorking, StateWaiting, StatePaused, ticket.ID).Scan(&otherWorking); err != nil {
 		return false, err
 	}
 	return otherWorking > 0, nil
@@ -1444,7 +1462,7 @@ func hasOtherActiveIssueTicket(ctx context.Context, q querier, ticket Ticket) (b
 		return false, nil
 	}
 	var otherActive int
-	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?) AND id<>?`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE repo=? AND issue_number=? AND state IN (?,?,?,?) AND id<>?`, ticket.Repo, ticket.IssueNumber, StateWorking, StateWaiting, StatePaused, StatePRReady, ticket.ID).Scan(&otherActive); err != nil {
 		return false, err
 	}
 	return otherActive > 0, nil
@@ -1549,6 +1567,7 @@ type TicketCounts struct {
 	Queued      int `json:"queued"`
 	Running     int `json:"running"`
 	Waiting     int `json:"waiting"`
+	Paused      int `json:"paused"`
 	Done        int `json:"done"`
 	Failed      int `json:"failed"`
 	NeedsPerson int `json:"needs_person"`
@@ -1673,6 +1692,9 @@ func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketC
 			}
 		case StateWaiting:
 			counts.Waiting += n
+			counts.NeedsPerson += n
+		case StatePaused:
+			counts.Paused += n
 			counts.NeedsPerson += n
 		case StatePRReady:
 			counts.Done += n
@@ -1856,7 +1878,7 @@ func (s *Store) LatestTicketBySource(ctx context.Context, source string) (Ticket
 }
 
 func activeState(state string) bool {
-	return state == StateWorking || state == StateWaiting || state == StatePRReady
+	return state == StateWorking || state == StateWaiting || state == StatePaused || state == StatePRReady
 }
 
 // ApproveGate approves a ticket waiting at a human approval gate, records the
@@ -2084,6 +2106,98 @@ func (s *Store) Cancel(ctx context.Context, ticketID, by string) (Ticket, error)
 	return ticket, err
 }
 
+// Pause stops a working ticket between two steps. A run that is running is
+// marked and told by its next heartbeat to stop before its next step, saving
+// a checkpoint; the ticket moves to paused when it reports back. A ticket with
+// no run going pauses at once: its queued run is dropped, and it keeps where
+// it was to resume from. It returns ErrNotWorking when the ticket is not
+// working and ErrTicketEnded when its run has been cancelled.
+func (s *Store) Pause(ctx context.Context, ticketID, by string) (Ticket, error) {
+	var ticket Ticket
+	err := s.inTx(ctx, func(tx querier) error {
+		var err error
+		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
+			return err
+		}
+		if ticket.State != StateWorking {
+			return ErrNotWorking
+		}
+		now := s.now()
+		var runID string
+		var cancelled, pausing bool
+		err = tx.QueryRowContext(ctx, `SELECT id,cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL FROM runs WHERE ticket_id=? AND kind=? AND status=?`, ticketID, RunKindAgent, RunRunning).Scan(&runID, &cancelled, &pausing)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if err = cancelQueuedRuns(ctx, tx, ticketID, now); err != nil {
+				return err
+			}
+			// Not applyTransition: it would forget the step a queued
+			// resume was to start from.
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,updated_at=? WHERE id=?`, StatePaused, stamp(now), ticketID); err != nil {
+				return err
+			}
+			if err = insertMessage(ctx, tx, ticket, "Paused by "+by+".", nil, now); err != nil {
+				return err
+			}
+		case err != nil:
+			return err
+		case cancelled:
+			return ErrTicketEnded
+		case !pausing:
+			if _, err = tx.ExecContext(ctx, `UPDATE runs SET pause_requested_at=? WHERE id=?`, stamp(now), runID); err != nil {
+				return err
+			}
+			if err = insertMessage(ctx, tx, ticket, "Pause requested by "+by+". The job stops before its next step.", nil, now); err != nil {
+				return err
+			}
+		}
+		ticket, err = loadTicket(ctx, tx, ticketID)
+		return err
+	})
+	return ticket, err
+}
+
+// Resume sends a paused ticket back to work. A ticket whose run paused picks
+// up at the step it stopped before, from the checkpoint that run saved; one
+// paused before its run started keeps the step it was to start from. It
+// returns ErrNotPaused when the ticket is not paused.
+func (s *Store) Resume(ctx context.Context, ticketID, by string) (Ticket, error) {
+	var ticket Ticket
+	err := s.inTx(ctx, func(tx querier) error {
+		var err error
+		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
+			return err
+		}
+		if ticket.State != StatePaused {
+			return ErrNotPaused
+		}
+		now := s.now()
+		var lastStatus string
+		err = tx.QueryRowContext(ctx, `SELECT status FROM runs WHERE ticket_id=? AND kind=? ORDER BY seq DESC, id DESC LIMIT 1`, ticketID, RunKindAgent).Scan(&lastStatus)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if lastStatus == RunPaused {
+			runID, checkpoint, err := latestCheckpoint(ctx, tx, ticketID)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET resume_from_step=?,resume_checkpoint_run=? WHERE id=?`, checkpoint.FailedStep, runID, ticketID); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,updated_at=? WHERE id=?`, StateWorking, stamp(now), ticketID); err != nil {
+			return err
+		}
+		if err = insertMessage(ctx, tx, ticket, "Resumed by "+by+".", nil, now); err != nil {
+			return err
+		}
+		ticket, err = loadTicket(ctx, tx, ticketID)
+		return err
+	})
+	return ticket, err
+}
+
 // DeleteTicket permanently removes a ticket and every row belonging to it or
 // its runs. It returns ErrNotFound when the ticket does not exist and
 // ErrStillWorking when the ticket is still working or has a queued or running
@@ -2094,7 +2208,7 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 		if err != nil {
 			return err
 		}
-		if ticket.State == StateWorking || ticket.State == StateWaiting {
+		if ticket.State == StateWorking || ticket.State == StateWaiting || ticket.State == StatePaused {
 			return ErrStillWorking
 		}
 		var active int
@@ -2172,7 +2286,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		if ticket, err = s.loadTicketForUpdate(ctx, tx, ticketID); err != nil {
 			return err
 		}
-		if ticket.State == StateWorking || ticket.State == StateWaiting {
+		if ticket.State == StateWorking || ticket.State == StateWaiting || ticket.State == StatePaused {
 			return ErrStillWorking
 		}
 		otherWorking, err := hasOtherWorkingScheduleTicket(ctx, tx, ticket)
@@ -2271,7 +2385,7 @@ func (s *Store) queueRun(ctx context.Context, q querier, ticketID, kind, reviewe
 }
 
 func terminalRunStatus(status string) bool {
-	return status == RunSucceeded || status == RunFailed || status == RunTimedOut || status == RunWaiting
+	return status == RunSucceeded || status == RunFailed || status == RunTimedOut || status == RunWaiting || status == RunPaused
 }
 
 func deleteTicketCheckpoints(ctx context.Context, q querier, ticketID, keepRunID string) error {
@@ -2633,9 +2747,17 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 	return nil, nil
 }
 
-// RenewLease extends a running run's lease and reports whether it should stop.
-func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Time) (bool, error) {
-	cancel := false
+// LeaseSignal tells a runner what to do with a run it holds.
+type LeaseSignal struct {
+	// Cancel says to stop the run now.
+	Cancel bool
+	// Pause says to stop the run before its next step, saving a checkpoint.
+	Pause bool
+}
+
+// RenewLease extends a running run's lease and says whether it should stop.
+func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Time) (LeaseSignal, error) {
+	var signal LeaseSignal
 	err := s.inTx(ctx, func(tx querier) error {
 		var ticketID string
 		if err := tx.QueryRowContext(ctx, `SELECT ticket_id FROM runs WHERE id=?`, runID).Scan(&ticketID); errors.Is(err, sql.ErrNoRows) {
@@ -2655,11 +2777,12 @@ func (s *Store) RenewLease(ctx context.Context, runID string, leaseUntil time.Ti
 		if run.Status != RunRunning {
 			return ErrRunNotActive
 		}
-		cancel = run.CancelRequested || !activeState(ticket.State) || (run.Kind == RunKindAgent && ticket.State != StateWorking)
+		signal.Cancel = run.CancelRequested || !activeState(ticket.State) || (run.Kind == RunKindAgent && ticket.State != StateWorking)
+		signal.Pause = run.PauseRequested && !signal.Cancel
 		_, err = tx.ExecContext(ctx, `UPDATE runs SET lease_expires_at=? WHERE id=?`, stamp(leaseUntil), runID)
 		return err
 	})
-	return cancel, err
+	return signal, err
 }
 
 // ExpireLeases marks running runs whose lease has passed as interrupted.
@@ -2718,7 +2841,11 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 			report = string(body)
 		}
 		now := s.now()
-		res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,tokens=?,cost=?,report=?,failed_step=?,ended_at=? WHERE id=? AND status=?`, status, completion.Tokens, completion.Cost, report, completion.FailedStep, stamp(now), run.ID, RunRunning)
+		pausedStep := ""
+		if status == RunPaused {
+			pausedStep = completion.PausedStep
+		}
+		res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,tokens=?,cost=?,report=?,failed_step=?,paused_step=?,ended_at=? WHERE id=? AND status=?`, status, completion.Tokens, completion.Cost, report, completion.FailedStep, pausedStep, stamp(now), run.ID, RunRunning)
 		if err != nil {
 			return err
 		}
@@ -2792,6 +2919,7 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		}
 		if transition.State != StateDone && transition.State != StateCancelled {
 			if (status == RunWaiting && transition.State == StateWaiting) ||
+				(status == RunPaused && transition.State == StatePaused) ||
 				((status == RunFailed || status == RunTimedOut) && transition.State == StateFailed) {
 				if err = deleteTicketCheckpoints(ctx, tx, ticket.ID, run.ID); err != nil {
 					return err
@@ -2891,7 +3019,7 @@ func (s *Store) RunEvents(ctx context.Context, runID string, after int64) (proto
 
 // ActiveTicketFor finds the active ticket on an issue or PR number.
 func (s *Store) ActiveTicketFor(ctx context.Context, repo string, number int) (Ticket, error) {
-	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN (?,?,?) ORDER BY created_at DESC LIMIT 1`, repo, number, number, StateWorking, StateWaiting, StatePRReady))
+	return scanTicket(s.q().QueryRowContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE repo=? AND (issue_number=? OR pr_number=?) AND state IN (?,?,?,?) ORDER BY created_at DESC LIMIT 1`, repo, number, number, StateWorking, StateWaiting, StatePaused, StatePRReady))
 }
 
 // Cursor returns a source's stored position. The bool is false on first use.

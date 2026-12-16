@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Play, Repeat, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Pause, Play, Repeat, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -154,6 +154,7 @@ const stepIcons = {
   approved: [Check, "text-success"],
   held: [CircleAlert, "text-warning"],
   waiting: [CirclePause, "text-warning"],
+  paused: [Pause, "text-warning"],
   running: [LoaderCircle, "text-info state-working"],
   failed: [CircleAlert, "text-danger"],
   denied: [X, "text-danger"],
@@ -176,13 +177,14 @@ function stepOutputs(step) {
   return Object.entries(step.outputs || {}).sort(([a], [b]) => a.localeCompare(b));
 }
 
-const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting: "Waiting", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
+const stateWords = { succeeded: "Passed", approved: "Approved", held: "Held", waiting: "Waiting", paused: "Paused", running: "Running", failed: "Failed", denied: "Denied", timed_out: "Timed out", cancelled: "Cancelled", skipped: "Skipped", pending: "Pending", unknown: "" };
 
 function stepStatusText(step, now, fallbackToWord = false) {
   if (step.state === "approved") return "Approved";
   if (step.state === "denied") return "Denied";
   if (step.state === "held") return "Held";
   if (step.state === "waiting") return "Waiting";
+  if (step.state === "paused") return "Paused";
   if (step.state === "pending") return "Pending";
   if (step.state === "skipped") return step.outcome === "resumed" ? "Resumed" : step.outcome === "stopped" ? "Stopped" : "Skipped";
   if (step.state === "timed_out") return stepTime(step, now) || "Timed out";
@@ -413,6 +415,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
   const lastRun = runs[runs.length - 1];
   const now = useNow(stitched.status === "running");
   const current = stitched.status === "running" ? list.find(step => step.state === "running") : null;
+  const pausing = lastRun.status === "running" && lastRun.pause_requested && !lastRun.cancel_requested;
   const action = current ? latestAction(current.output) : "";
   const nodes = presetSteps ? markHeldMerge(pipeline(presetSteps, list, stitched.status), held) : [];
   const allStages = runs.flatMap(run => run.stages || []);
@@ -424,8 +427,8 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
       ? "denied"
       : stitched.status === "timed_out"
         ? "timed out"
-        : stitched.status === "cancelled"
-          ? "cancelled"
+        : stitched.status === "cancelled" || stitched.status === "paused"
+          ? stitched.status
           : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}`;
   // chosen counts each choice, so choosing the same step twice still opens it.
   const [chosen, setChosen] = useState({ name: "", times: 0 });
@@ -442,6 +445,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
       <a href={`/api/v1/runs/${encodeURIComponent(patchRun.id)}/patch`} download><Download className="size-3.5" aria-hidden="true" />Download the change as a patch</a>
       <span>This attempt could not push its work. Apply it with <code>git am</code>.</span>
     </p>}
+    {pausing && <p className="run-pausing" role="status"><Pause className="size-3.5" aria-hidden="true" />Pausing: the job stops once {current ? <code>{current.name}</code> : "this step"} finishes.</p>}
     {current
       ? <p className="run-now" aria-live="polite"><span className="run-now-step">{current.name}</span>{action || "Working"}</p>
       : stitched.activeRestore && <p className="run-now" aria-live="polite"><span className="run-now-step">restore</span>Restoring workspace</p>}
@@ -555,15 +559,16 @@ function RunAgain({ ticketID, retries = [], onDone, onSignedOut }) {
   </div>;
 }
 
-// CancelJob stops an active or needs_you job.
-function CancelJob({ ticketID, onDone, onSignedOut }) {
+// JobAction is a button that posts one action on a job, such as cancel or
+// pause, and says why it failed.
+function JobAction({ ticketID, action, label, busyLabel, icon: Icon, variant = "outline", className = "", disabled = false, title, onDone, onSignedOut }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  async function cancel() {
+  async function act() {
     setBusy(true);
     setError("");
     try {
-      await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/cancel`, { method: "POST" });
+      await api(`/api/v1/tickets/${encodeURIComponent(ticketID)}/${action}`, { method: "POST" });
       await onDone?.();
     } catch (failure) {
       if (failure instanceof SignedOutError) {
@@ -575,13 +580,54 @@ function CancelJob({ ticketID, onDone, onSignedOut }) {
       setBusy(false);
     }
   }
-  return <div className="cancel-job">
-    <Button variant="outline" size="sm" className="text-danger" onClick={cancel} disabled={busy} aria-busy={busy || undefined}>
-      {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Ban className="size-3.5" aria-hidden="true" />}
-      {busy ? "Cancelling" : "Cancel"}
+  return <div className={`job-action ${action}-job`}>
+    <Button variant={variant} size="sm" className={className} onClick={act} disabled={busy || disabled} aria-busy={busy || undefined} title={title}>
+      {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Icon className="size-3.5" aria-hidden="true" />}
+      {busy ? busyLabel : label}
     </Button>
     {error && <p className="form-error" role="alert">{error}</p>}
   </div>;
+}
+
+// CancelJob stops an active or needs_you job.
+function CancelJob(props) {
+  return <JobAction {...props} action="cancel" label="Cancel" busyLabel="Cancelling" icon={Ban} className="text-danger" />;
+}
+
+// PauseJob pauses a queued or running job. A running one finishes the step
+// it is on first, so the button says so until it has stopped.
+function PauseJob({ pausing, ...props }) {
+  return <JobAction
+    {...props}
+    action="pause"
+    label={pausing ? "Pausing" : "Pause"}
+    busyLabel="Pausing"
+    icon={Pause}
+    disabled={pausing}
+    title={pausing ? "The job stops once its current step finishes" : "Stop the job before its next step, keeping its work"}
+  />;
+}
+
+// PausedPanel shows where a paused job stopped, and resumes it from there.
+function PausedPanel({ ticket, runs, canRun, onDone, onSignedOut }) {
+  const step = [...runs].reverse().find(run => run.status === "paused")?.paused_step || "";
+  return <section className="panel gate-panel paused-panel" aria-labelledby="job-paused">
+    <div className="gate-panel-head">
+      <div className="gate-panel-title">
+        <h2 id="job-paused" className="label"><Pause className="size-3.5" aria-hidden="true" />Paused</h2>
+        {step && <code className="gate-panel-step">{step}</code>}
+      </div>
+      <div className="gate-panel-timing"><span>Paused <time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time></span></div>
+    </div>
+    <p className="prose gate-panel-message">
+      {step
+        ? <>The job stopped before <code>{step}</code> and holds no runner. Resuming runs it from there, with the work done so far, on any runner.</>
+        : "The job was paused before its run started. Resuming queues it again."}
+    </p>
+    {canRun && <div className="gate-panel-buttons">
+      <JobAction ticketID={ticket.id} action="resume" label="Resume" busyLabel="Resuming" icon={Play} variant="default" onDone={onDone} onSignedOut={onSignedOut} />
+    </div>}
+  </section>;
 }
 
 // DeleteJob permanently removes an ended or needs_you job after inline
@@ -835,6 +881,8 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const state = jobState(ticket, runs.some(run => run.status === "running"));
   const finished = isFinished(state);
   const canCancel = !finished || state === "needs_you";
+  const canPause = state === "queued" || state === "running";
+  const pausing = runs.some(run => run.status === "running" && run.pause_requested && !run.cancel_requested);
   const pr = prLink(ticket);
   const original = sourceLink(ticket);
   const prompt = entries.find(entry => entry.kind === "request")?.body || "";
@@ -872,6 +920,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div className="job-actions">
         <State value={state} />
         {canRun && finished && <RunAgain ticketID={ticket.id} retries={retries} onDone={onChange} onSignedOut={onSignedOut} />}
+        {canRun && canPause && <PauseJob ticketID={ticket.id} pausing={pausing} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}
         {isAdmin && finished && <DeleteJob ticketID={ticket.id} back={project.id && !project.gone ? projectHref(project.id) : projectsHref} onSignedOut={onSignedOut} />}
       </div>
@@ -893,6 +942,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       <div><dt>Created</dt><dd><time dateTime={ticket.created_at}>{relativeTime(ticket.created_at)}</time></dd></div>
     </dl>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
+    {state === "paused" && <PausedPanel ticket={ticket} runs={runs} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {failure && <section className="panel job-failure" aria-labelledby="job-failure">
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>

@@ -4,6 +4,7 @@ export const stateLabels = {
   queued: "Queued",
   running: "Running",
   waiting: "Waiting",
+  paused: "Paused",
   waiting_for_ci: "Waiting for CI",
   needs_you: "Needs you",
   done: "Done",
@@ -27,12 +28,13 @@ export function isWaitingForCI(ticket) {
 
 // jobState maps a ticket to its UI state. A working job is running once a
 // runner holds it, and queued until then. A waiting job is paused at a human
-// approval gate. A pr_ready job waiting on CI checks to auto-merge shows as
+// approval gate, and a paused one was paused by someone between two steps. A pr_ready job waiting on CI checks to auto-merge shows as
 // waiting_for_ci; one waiting on a person shows as needs_you rather than green done.
 export function jobState(ticket, running = false) {
   switch (ticket?.state) {
     case "working": return running ? "running" : "queued";
     case "waiting": return "waiting";
+    case "paused": return "paused";
     case "pr_ready": return isWaitingForCI(ticket) ? "waiting_for_ci" : "needs_you";
     case "done": return "done";
     case "cancelled": return "cancelled";
@@ -113,7 +115,7 @@ export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDo
     const state = jobState(ticket, running.has(ticket.id));
     const bucket = state === "waiting_for_ci"
       ? "running"
-      : state === "waiting" || state === "needs_you"
+      : state === "waiting" || state === "paused" || state === "needs_you"
         ? "needs_you"
         : state === "queued" || state === "running"
           ? state
@@ -222,7 +224,7 @@ const quickFilterStates = {
   running: "running",
   done: "done,pr_ready",
   failed: "failed",
-  needs_person: "pr_ready,waiting",
+  needs_person: "pr_ready,waiting,paused",
   cancelled: "cancelled",
 };
 
@@ -260,7 +262,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
-  if (quick === "needs_person") return ticket.state === "pr_ready" || ticket.state === "waiting";
+  if (quick === "needs_person") return ["pr_ready", "waiting", "paused"].includes(ticket.state);
   if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
   return jobState(ticket, running) === quick;
 }

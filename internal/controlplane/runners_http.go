@@ -293,12 +293,12 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, tokenName str
 		writeRunError(w, err)
 		return
 	}
-	cancel, err := s.engine.Heartbeat(r.Context(), r.PathValue("id"))
+	signal, err := s.engine.Heartbeat(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeRunError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, protocol.HeartbeatResponse{Cancel: cancel})
+	writeJSON(w, http.StatusOK, protocol.HeartbeatResponse{Cancel: signal.Cancel, Pause: signal.Pause})
 }
 
 // runToken gives a runner a new GitHub token for one of its own active runs.

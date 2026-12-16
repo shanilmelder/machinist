@@ -700,15 +700,16 @@ func (e *Engine) RunMCPTokens(ctx context.Context, runID string, servers []strin
 	return e.MCPTokens(ctx, ticket.OwnerUserID, wanted)
 }
 
-// Heartbeat renews a run's lease and reports whether the runner should stop it.
-func (e *Engine) Heartbeat(ctx context.Context, runID string) (bool, error) {
+// Heartbeat renews a run's lease and says whether the runner should stop it
+// now or pause it before its next step.
+func (e *Engine) Heartbeat(ctx context.Context, runID string) (tickets.LeaseSignal, error) {
 	return e.Store.RenewLease(ctx, runID, e.now().Add(LeaseDuration))
 }
 
 // Complete records the end of a run and applies its row of the state table.
 func (e *Engine) Complete(ctx context.Context, runID string, completion protocol.Completion) error {
 	switch completion.State {
-	case tickets.RunSucceeded, tickets.RunFailed, tickets.RunCancelled, tickets.RunTimedOut, tickets.RunWaiting:
+	case tickets.RunSucceeded, tickets.RunFailed, tickets.RunCancelled, tickets.RunTimedOut, tickets.RunWaiting, tickets.RunPaused:
 	default:
 		return fmt.Errorf("%w: unknown state %q", ErrInvalidCompletion, completion.State)
 	}
@@ -735,7 +736,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	var pr *PR
 	var err error
-	if completion.State != tickets.RunWaiting {
+	if completion.State != tickets.RunWaiting && completion.State != tickets.RunPaused {
 		pr, err = e.findPR(ctx, runID)
 		if err != nil {
 			return err
@@ -745,6 +746,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	checkpoint := completion.Checkpoint
 	var remainingTimeoutMillis *int64
 	var gateStepName string
+	var pausedStep string
 	var gate *runner.Gate
 	var automationNoTimeout bool
 	var loadedRun tickets.Run
@@ -792,6 +794,23 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			remainingTimeoutMillis = e.remainingBudgetMillisFor(loadedRun, loadedTicket)
 		}
 	}
+	if completion.State == tickets.RunPaused {
+		pausedStep = completion.PausedStep
+		if pausedStep == "" && completion.Checkpoint != nil {
+			pausedStep = completion.Checkpoint.FailedStep
+		}
+		if completion.Checkpoint == nil || pausedStep == "" {
+			// Nothing to resume from: the job cannot stay paused.
+			runStatus = tickets.RunFailed
+			reason = "the run paused without saving a checkpoint to resume from"
+			checkpoint = nil
+		} else {
+			if err := loadRunAndTicket(); err != nil {
+				return err
+			}
+			remainingTimeoutMillis = e.remainingBudgetMillisFor(loadedRun, loadedTicket)
+		}
+	}
 	var reviews *tickets.Reviews
 	if pr != nil && pr.Merged {
 		mergedAt := pr.ChangedAt
@@ -824,7 +843,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 	}
 	var stepTriggers []tickets.PendingTrigger
 	var onMergeTriggers []tickets.PendingTrigger
-	wantStepTriggers := len(completion.Triggers) > 0 && (runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting)
+	wantStepTriggers := len(completion.Triggers) > 0 && (runStatus == tickets.RunSucceeded || runStatus == tickets.RunWaiting || runStatus == tickets.RunPaused)
 	wantOnMerge := pr != nil && pr.Merged && runStatus == tickets.RunSucceeded
 	if wantStepTriggers || wantOnMerge {
 		if err := loadRunAndTicket(); err != nil {
@@ -832,7 +851,11 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 		if loadedRun.Kind == tickets.RunKindAgent && loadedRun.Status == tickets.RunRunning && !loadedRun.CancelRequested && loadedTicket.State == tickets.StateWorking {
 			if wantStepTriggers {
-				stepTriggers = e.resolveTriggers(ctx, runFac, loadedTicket, loadedRun, runStatus, gateStepName, completion.Triggers)
+				stopStep := gateStepName
+				if runStatus == tickets.RunPaused {
+					stopStep = pausedStep
+				}
+				stepTriggers = e.resolveTriggers(ctx, runFac, loadedTicket, loadedRun, runStatus, stopStep, completion.Triggers)
 			}
 			if wantOnMerge {
 				onMergeTriggers = e.resolveOnMerge(ctx, runFac, loadedTicket, pr.MergeSHA)
@@ -840,7 +863,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 		}
 	}
 	var enqueuedTriggers int
-	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
+	ticket, transitioned, err := e.completeRunWithResult(ctx, tickets.RunCompletion{RunID: runID, Status: runStatus, Report: runReport, Tokens: completion.Tokens, Cost: completion.Cost, Stages: completion.Stages, Patch: completion.Patch, FailedStep: failedStep, PausedStep: pausedStep, Checkpoint: checkpoint}, func(ticket tickets.Ticket, status string) tickets.Transition {
 		enqueuedTriggers = 0
 		if automationNoTimeout {
 			return tickets.Transition{
@@ -869,6 +892,10 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			}
 			transition.Gate = gateInfo
 		}
+		if transition.State == tickets.StatePaused {
+			transition.Message = fmt.Sprintf("Paused before step %s.", pausedStep)
+			transition.RemainingTimeoutMillis = remainingTimeoutMillis
+		}
 		if transition.State == tickets.StateFailed && len(completion.Patch) > 0 {
 			transition.Message = sentence(transition.Message) + " " + PatchSaved
 		}
@@ -885,7 +912,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			transition.Reviews = reviews
 		}
 		if transition.State != tickets.StateFailed && transition.State != tickets.StateCancelled {
-			if (status == tickets.RunSucceeded || status == tickets.RunWaiting) && len(stepTriggers) > 0 {
+			if (status == tickets.RunSucceeded || status == tickets.RunWaiting || status == tickets.RunPaused) && len(stepTriggers) > 0 {
 				transition.Triggers = append(transition.Triggers, stepTriggers...)
 			}
 			if transition.MergedAt != nil && pr != nil && pr.Merged && len(onMergeTriggers) > 0 {
@@ -919,6 +946,8 @@ func holdsGate(step runner.Step) bool {
 	return step.Gate != nil || (step.Loop != nil && slices.ContainsFunc(step.Loop.Steps, func(inner runner.Step) bool { return inner.Gate != nil }))
 }
 
+// resolveTriggers keeps the triggers a run may make. gateStepName is the gate
+// a waiting run stopped at, or the step a paused run stopped before.
 func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, parent tickets.Ticket, run tickets.Run, runStatus, gateStepName string, triggers []protocol.TriggerRequest) []tickets.PendingTrigger {
 	if len(triggers) == 0 {
 		return nil
@@ -952,6 +981,12 @@ func (e *Engine) resolveTriggers(ctx context.Context, fac *factory.Factory, pare
 		if holdsGate(parentPreset.Steps[i]) {
 			maxStepIdx = i
 			break
+		}
+	}
+	if runStatus == tickets.RunPaused {
+		// A paused run went no further than the step it stopped before.
+		if pausedIdx := presetStepIndex(parentPreset.Steps, gateStepName); pausedIdx >= minStepIdx && pausedIdx < maxStepIdx {
+			maxStepIdx = pausedIdx
 		}
 	}
 	if runStatus == tickets.RunWaiting {
@@ -1347,7 +1382,7 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 }
 
 // decide is the state table for the end of a run. A job ends done (with a pull
-// request or without one), waiting at a gate, or failed.
+// request or without one), waiting at a gate, paused, or failed.
 func decide(status string, report *protocol.Report, reason string, pr *PR) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {
@@ -1359,6 +1394,10 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 	}
 	if status == tickets.RunInterrupted {
 		transition.State = tickets.StateWorking
+		return transition
+	}
+	if status == tickets.RunPaused {
+		transition.State = tickets.StatePaused
 		return transition
 	}
 	if status == tickets.RunWaiting {

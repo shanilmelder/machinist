@@ -221,7 +221,7 @@ test("ticketsPath builds board and paginated list queries with filters", () => {
   assert.equal(ticketsPath({ view: "list", page: 0 }), `/api/v1/tickets?limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 4, pageSize: 50 }), "/api/v1/tickets?limit=50&offset=200");
   assert.equal(ticketsPath({ view: "list", page: 1, pageSize: 25, source: "api", quick: "done" }), "/api/v1/tickets?source=api&state=done%2Cpr_ready&limit=25&offset=25");
-  assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting&limit=${listPageSize}&offset=0`);
+  assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting%2Cpaused&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "running" }), `/api/v1/tickets?state=running&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "board", exclude: ["schedule"] }), "/api/v1/tickets?exclude_source=schedule&view=board&done_limit=20");
 });
@@ -266,4 +266,14 @@ test("merge gate helpers normalize risk levels, decisions, and absent verdicts",
   });
   assert.equal(mergeGate({}), null);
   assert.equal(mergeGate({ merge_gate_decision: "", merge_gate_risk: "  ", merge_gate_reason: "  " }), null);
+});
+
+test("a paused job waits on a person: in Review, and in Needs a person", () => {
+  const paused = { id: "t_p", state: "paused", created_at: "2026-12-16T10:00:00Z", updated_at: "2026-12-16T10:05:00Z" };
+  assert.equal(jobState(paused), "paused");
+  assert.equal(stateLabels.paused, "Paused");
+  assert.equal(isFinished("paused"), false);
+  const board = boardOf([paused]);
+  assert.deepEqual(board.needs_you.map(job => [job.ticket.id, job.state]), [["t_p", "paused"]]);
+  assert.deepEqual(filterJobs([paused, { id: "t_r", state: "working" }], { quick: "needs_person" }).map(ticket => ticket.id), ["t_p"]);
 });

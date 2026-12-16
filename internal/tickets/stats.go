@@ -17,6 +17,7 @@ type JobCounts struct {
 	Total     int `json:"total"`
 	Active    int `json:"active"`
 	Waiting   int `json:"waiting"`
+	Paused    int `json:"paused"`
 	Done      int `json:"done"`
 	Failed    int `json:"failed"`
 	Cancelled int `json:"cancelled"`
@@ -219,6 +220,8 @@ func countJob(counts *JobCounts, state string) {
 		counts.Active++
 	case StateWaiting:
 		counts.Waiting++
+	case StatePaused:
+		counts.Paused++
 	case StatePRReady, StateDone:
 		counts.Done++
 	case StateCancelled:
@@ -376,8 +379,9 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 			if day >= 0 {
 				stats.Daily[day].Cancelled++
 			}
-		case RunWaiting:
-			// A run that paused at a gate did not fail and does not affect SuccessRate.
+		case RunWaiting, RunPaused:
+			// A run that paused at a gate, or that someone paused, did not
+			// fail and does not affect SuccessRate.
 		default:
 			stats.Runs.Failed++
 			if day >= 0 {
