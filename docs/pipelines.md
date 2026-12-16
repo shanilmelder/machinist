@@ -65,7 +65,10 @@ itself changes no code:
       `plan.md`, checks that the plan will file, so a malformed plan fails here rather than after
       you approve it, and writes `plan-summary.md` for the gate: the plan's introduction, this
       batch's tasks in full, and the later tasks by title. A later batch that changes a task
-      already filed fails here too.
+      already filed fails here too, and so does a later batch with no `batch-plan.md`. A job
+      that failed at `plan-summary` goes on with **Retry round N**, which plans the batch again:
+      retrying from `plan-summary` itself would find no `batch-plan.md`, since the pipeline does
+      not keep it.
    4. `approve-plan` pauses the job. Read the batch in the job's **Gate** panel and approve it,
       or deny it and start again with a clearer goal.
    5. `file-issues` runs `machinist file-issues --batch`, which files the batch's tasks as
@@ -145,7 +148,9 @@ or renamed while one does. Then:
   to `issue-template.md` in the control directory. An issue form's fields become the
   `### <label>` sections GitHub files a form as, with each field's description as a comment.
 - The planner writes each task in those sections, so the plan you approve already reads like
-  the issues it files.
+  the issues it files. `machinist plan-summary` fails, before the gate, when a task it would
+  have you approve (the batch's, or every task without batches) leaves out one of the
+  template's headings, and names the tasks and headings.
 - `machinist file-issues --template` files each issue with the template's `title` prefix,
   `labels` and `assignees`. It logs each task that leaves out one of the template's sections,
   and leaves your trigger label off even if the template carries it, so blocked tasks do not

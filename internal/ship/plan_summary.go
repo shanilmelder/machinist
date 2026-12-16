@@ -1,8 +1,10 @@
 package ship
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,7 +21,8 @@ const PlanSummaryFile = "plan-summary.md"
 // protocol.MaxControlFileBytes, and a plan of a whole backlog is larger: then
 // the summary is the plan's introduction and each task's title and blockers,
 // and plan.md, kept by the pipeline, is filed as written. A plan that would
-// not file fails here, before anyone is asked to approve it.
+// not file fails here, before anyone is asked to approve it, and so does a
+// task that leaves out a section of the issue template the planner was given.
 //
 // With batched, the tasks a later batch's planner wrote to batch-plan.md go
 // into plan.md first, and the summary is the batch machinist plan-batch chose: the
@@ -41,14 +44,22 @@ func SummarizePlan(control string, batched bool, log io.Writer) error {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
 	summary := strings.TrimSpace(plan) + "\n"
-	if batched {
+	if !batched {
+		if err := checkTemplateSections(control, tasks); err != nil {
+			return err
+		}
+	} else {
 		filed, batch, err := batchOf(control, true, tasks)
 		if err != nil {
 			return err
 		}
+		if err := checkTemplateSections(control, batch); err != nil {
+			return err
+		}
 		summary = batchSummary(plan, tasks, len(filed), len(batch), protocol.MaxControlFileBytes)
 		fmt.Fprintf(log, "This batch is tasks %d to %d of the plan's %d\n", len(filed)+1, len(filed)+len(batch), len(tasks))
-	} else if len(summary) > protocol.MaxControlFileBytes {
+	}
+	if !batched && len(summary) > protocol.MaxControlFileBytes {
 		summary = planIndex(plan, tasks, protocol.MaxControlFileBytes)
 		fmt.Fprintf(log, "The plan is %d KiB, more than a gate shows, so its gate shows the %d tasks by title\n", len(plan)>>10, len(tasks))
 	}
@@ -156,4 +167,42 @@ func blockersText(blockers []int) string {
 		parts[i] = fmt.Sprint(number)
 	}
 	return strings.Join(parts, ", ")
+}
+
+// maxMissingListed bounds how many tasks an error about missing template
+// sections names.
+const maxMissingListed = 10
+
+// checkTemplateSections fails when any of tasks leaves out a section of the
+// issue template the planner was given, issue-template.md, so a task that
+// does not follow it fails before its gate rather than being approved and
+// filed. With no issue-template.md, any text will do.
+func checkTemplateSections(control string, tasks []Task) error {
+	body, err := os.ReadFile(filepath.Join(control, IssueTemplateFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read %s: %w", IssueTemplateFile, err)
+	}
+	template := IssueTemplate{Path: IssueTemplateFile, Sections: headings(string(body))}
+	var problems []string
+	count := 0
+	for _, task := range tasks {
+		missing := template.missingSections(task.Body)
+		if len(missing) == 0 {
+			continue
+		}
+		count++
+		if len(problems) < maxMissingListed {
+			problems = append(problems, fmt.Sprintf("task %d leaves out %s", task.Number, quoteAll(missing)))
+		}
+	}
+	if count == 0 {
+		return nil
+	}
+	if count > len(problems) {
+		problems = append(problems, fmt.Sprintf("and %d more", count-len(problems)))
+	}
+	return fmt.Errorf("%d %s not follow %s: %s; plan %s again", count, plural(count, "task does", "tasks do"), IssueTemplateFile, strings.Join(problems, "; "), plural(count, "it", "them"))
 }

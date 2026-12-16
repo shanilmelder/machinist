@@ -111,6 +111,34 @@ func TestAPlanIsFiledABatchAtATime(t *testing.T) {
 	}
 }
 
+// A later batch whose planner's tasks were lost, as when a run resumes from
+// plan-summary with only the pipeline's kept files, fails instead of filing
+// the batch's outlines.
+func TestALaterBatchWithoutItsTasksInFullFails(t *testing.T) {
+	control := writeControl(t, testPlan, "Accounts\n")
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SummarizePlan(control, true, io.Discard); err != nil {
+		t.Fatalf("the first batch, which has no %s: %v", BatchPlanFile, err)
+	}
+	github := newFakeIssues()
+	if err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Batch: true, GH: github.gh}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 2}); err != nil {
+		t.Fatal(err)
+	}
+	before := readControlFile(t, control, PlanFile)
+	err := SummarizePlan(control, true, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "there is no batch-plan.md with tasks 3 to 3 in full") || !strings.Contains(err.Error(), "from its plan step") {
+		t.Fatalf("error = %v", err)
+	}
+	if after := readControlFile(t, control, PlanFile); after != before {
+		t.Fatalf("plan.md changed: %q", after)
+	}
+}
+
 // A later batch must keep the tasks earlier batches filed.
 func TestALaterBatchCannotChangeAFiledTask(t *testing.T) {
 	control := writeControl(t, testPlan, "Accounts\n")
@@ -168,6 +196,51 @@ func TestABatchedPlanMayHaveMoreThanAHundredTasks(t *testing.T) {
 	}
 	// Too many left for the rounds left is refused, not a batch past what one files.
 	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 20, Rounds: 1, Iteration: 1}); err == nil || !strings.Contains(err.Error(), "more than the 100 a batch files") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
+// A batch whose tasks leave out the issue template's sections fails before
+// its gate; the later tasks, still outlines, are not checked.
+func TestABatchThatDoesNotFollowTheIssueTemplateFails(t *testing.T) {
+	const template = "## Story\n<As a …>\n\n## Acceptance criteria\n- Given …\n"
+	followed := "# Plan: Accounts\n\nTwo steps.\n\n" +
+		"## 1. Add the users table\nBlocked by: none\n\n## Story\nAs a user, I want an account.\n\n## Acceptance criteria\n- Given a migration, then the table exists.\n\n" +
+		"## 2. Add sign-up\nBlocked by: 1\nOutline: the pages.\n"
+	skipped := strings.Replace(followed, "\n## Acceptance criteria\n- Given a migration, then the table exists.\n", "", 1)
+	for _, test := range []struct {
+		name, plan, wantErr string
+	}{
+		{"followed", followed, ""},
+		{"skipped", skipped, `1 task does not follow issue-template.md: task 1 leaves out "Acceptance criteria"; plan it again`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			control := writeControl(t, test.plan, "Accounts\n")
+			if err := os.WriteFile(filepath.Join(control, IssueTemplateFile), []byte(template), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := PlanBatch(PlanBatchOptions{Control: control, Size: 1, Rounds: 10, Iteration: 1}); err != nil {
+				t.Fatal(err)
+			}
+			err := SummarizePlan(control, true, io.Discard)
+			switch {
+			case test.wantErr == "" && err != nil:
+				t.Fatal(err)
+			case test.wantErr != "" && (err == nil || err.Error() != test.wantErr):
+				t.Fatalf("error = %v, want %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+// Without batches, every task must follow the issue template.
+func TestAPlanThatDoesNotFollowTheIssueTemplateFails(t *testing.T) {
+	control := writeControl(t, testPlan, "Accounts\n")
+	if err := os.WriteFile(filepath.Join(control, IssueTemplateFile), []byte("## Story\n\n## Acceptance criteria\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := SummarizePlan(control, false, io.Discard)
+	if err == nil || !strings.HasPrefix(err.Error(), "3 tasks do not follow issue-template.md: task 1 leaves out \"Story\", \"Acceptance criteria\"; task 2") {
 		t.Fatalf("error = %v", err)
 	}
 }
