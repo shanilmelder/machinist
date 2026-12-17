@@ -550,6 +550,7 @@ export function TokensPage({ onSignedOut }) {
         </Button>
       </div>
       {copyError && <p className="form-error" role="alert">{copyError}</p>}
+      {revealed.role === "runner" && <p className="page-note">Put it in the runner's <code>.env</code> as <code>MACHINIST_RUNNER_TOKEN</code>. Once you have copied it, <a href="#/runners">Runners</a> has the setup steps and a sample to download.</p>}
     </section>}
     {error && <ErrorBanner message={error} onRetry={retry} retrying={retrying} />}
     {failure && <ErrorBanner message={failure} />}

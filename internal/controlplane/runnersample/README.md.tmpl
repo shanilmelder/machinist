@@ -1,0 +1,63 @@
+# Machinist runner
+
+This runner takes jobs from {{.ControlPlane}} and runs each one in its own
+Docker container on this machine. It connects out, so it needs no open port.
+
+You need Docker Desktop, or Docker Engine with Compose v2.
+
+## Set it up
+
+1. Copy the example settings:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+2. Fill in `.env`:
+
+   - `MACHINIST_RUNNER_TOKEN`: choose **Add runner** on the Runners page, and
+     copy the token it shows.
+   - `{{.Agent.Variable}}`: {{.Agent.How}}
+{{- if not .ImagesKnown}}
+
+3. Replace `registry.example.com/machinist` in `compose.yaml` and `runner.yaml`
+   with the registry that holds your Machinist images. Ask your admin for it.
+{{- end}}
+
+Then start it:
+
+```sh
+docker pull {{.JobImage}}
+docker compose up -d
+docker compose logs -f runner
+```
+
+The log says `runner connecting to {{.ControlPlane}}`, and the Runners page
+shows the runner as online.
+
+On a Mac, first change `{{.DataDirectory}}` to a folder under `/Users`,
+in `compose.yaml` (both sides of the volume) and in `runner.yaml`.
+
+To run another runner on the same machine, give it its own folder, its own token,
+its own `name` in `compose.yaml`, and its own data directory in both YAML files.
+
+## Change it
+
+| To | Do this |
+| --- | --- |
+| Change `.env` or `compose.yaml` | `docker compose up -d` |
+| Change `runner.yaml` | `docker compose restart` |
+| Upgrade | Change the version in `compose.yaml` and `runner.yaml`, then `docker compose up -d` |
+| Stop it | `docker compose down` |
+
+Each of these interrupts the jobs the runner is doing.
+
+## If it doesn't work
+
+- **The runner won't start:** read `docker compose logs runner`. It names a
+  variable that is empty or a setting it cannot read.
+- **It is online, but jobs wait:** the Runners page says what they wait for,
+  such as an image missing from `allowed_images`, or an agent missing from
+  `harnesses`.
+- **An image cannot be pulled:** sign in to its registry with `docker login`,
+  then `docker pull` the image on this machine.

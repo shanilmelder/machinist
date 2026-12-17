@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Container, Copy, KeyRound, LoaderCircle, Server, Trash2 } from "lucide-react";
+import React, { useCallback, useState } from "react";
+import { BookOpen, Container, KeyRound, LoaderCircle, Server, Trash2, X } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessLabel, harnessList, labelList, listOf } from "./agents.js";
@@ -8,26 +8,14 @@ import { relativeTime } from "./display.jsx";
 import { formatDuration } from "./jobs.js";
 import { jobHref } from "./routes.js";
 import { canHaveRunners, MyRunners } from "./my-runners.jsx";
+import { RunnerSetup } from "./runner-setup.jsx";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
-import { copyText } from "@/lib/clipboard";
 
 // A runner sends a heartbeat every 30 seconds while it is running work. One
 // that shuts down cleanly says so, and is offline at once.
 const onlineWindowMillis = 90_000;
 const kinds = { local: "Local", kubernetes: "Kubernetes", docker: "Docker" };
-
-export function runnerConfigSnippet(origin) {
-  const controlPlane = origin && origin !== "null" ? origin : "http://localhost:7331";
-  return [
-    `control_plane: ${controlPlane}`,
-    "token_file: .machinist/runner.token",
-    "slots: 2",
-    "env: [ANTHROPIC_API_KEY]",
-  ].join("\n");
-}
-
-export const runnerStartCommand = "machinist runner start";
 
 export function runnerKindLabel(kind) {
   if (!kind) return "";
@@ -267,40 +255,7 @@ function RunnersSkeleton() {
   </div>;
 }
 
-function CopySnippet({ label, code, copyLabel }) {
-  const [copied, setCopied] = useState(false);
-  const [copyError, setCopyError] = useState("");
-  const timerRef = useRef(null);
-  useEffect(() => () => { window.clearTimeout(timerRef.current); }, []);
-
-  async function handleCopy() {
-    setCopyError("");
-    try {
-      await copyText(code);
-      setCopied(true);
-      window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setCopied(false);
-      setCopyError("Could not copy automatically. Select the text and copy it.");
-    }
-  }
-
-  return <div className="empty-panel-snippet">
-    <div className="empty-panel-snippet-head">
-      <span className="inspector-file-label">{label}</span>
-      <Button type="button" variant="outline" size="sm" onClick={handleCopy} aria-label={copied ? `${copyLabel} copied` : copyLabel}>
-        {copied ? <Check className="size-3.5" aria-hidden="true" /> : <Copy className="size-3.5" aria-hidden="true" />}
-        {copied ? "Copied" : "Copy"}
-      </Button>
-    </div>
-    <pre className="inspector-code">{code}</pre>
-    {copyError && <p className="form-error" role="alert">{copyError}</p>}
-  </div>;
-}
-
-function RunnersEmpty({ isAdmin }) {
-  const origin = typeof window !== "undefined" ? window.location?.origin : "";
+function RunnersEmpty({ isAdmin, onSignedOut }) {
   return <section className="panel empty-panel runners-empty" aria-labelledby="runners-empty-title">
     <div className="empty-panel-head">
       <Server className="size-5" aria-hidden="true" />
@@ -308,26 +263,38 @@ function RunnersEmpty({ isAdmin }) {
     </div>
     <p className="page-note">
       {isAdmin
-        ? <>Runners poll this control plane and execute job steps. Create a runner token on <a href="#/settings/tokens">Tokens</a> (or run <code>machinist token create &lt;name&gt; --runner</code>), save it to <code>.machinist/runner.token</code>, then start a runner.</>
-        : <>Runners poll this control plane and execute job steps. Ask an admin to create a runner token and connect a runner before jobs can start.</>}
+        ? <>A runner asks this control plane for jobs and runs their steps. Create a runner token for one the whole team shares, then follow the steps.</>
+        : <>A runner asks this control plane for jobs and runs their steps. Ask an admin to connect one before jobs can start.</>}
     </p>
-    {isAdmin && <div className="empty-panel-actions">
-      <Button asChild>
-        <a href="#/settings/tokens">
-          <KeyRound className="size-4" aria-hidden="true" />
-          Create runner token
-        </a>
-      </Button>
-    </div>}
-    <div className="empty-panel-snippets">
-      <CopySnippet label={<>Minimal <code>runner.yaml</code></>} code={runnerConfigSnippet(origin)} copyLabel="Copy runner.yaml" />
-      <CopySnippet label="Start the runner" code={runnerStartCommand} copyLabel="Copy start command" />
+    {isAdmin && <>
+      <div className="empty-panel-actions">
+        <Button asChild>
+          <a href="#/settings/tokens">
+            <KeyRound className="size-4" aria-hidden="true" />
+            Create runner token
+          </a>
+        </Button>
+      </div>
+      <RunnerSetup onSignedOut={onSignedOut} />
+    </>}
+  </section>;
+}
+
+// SetupGuide is the same steps for someone who has a token already, or is
+// setting a runner up again.
+function SetupGuide({ onClose, onSignedOut }) {
+  return <section className="panel empty-panel runner-guide" aria-label="Runner setup guide">
+    <div className="token-reveal-head">
+      <h2 className="chart-title">Set up a runner</h2>
+      <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close the setup guide"><X className="size-3.5" aria-hidden="true" />Close</Button>
     </div>
+    <RunnerSetup onSignedOut={onSignedOut} />
   </section>;
 }
 
 export function RunnersPage({ runners = [], queue, loaded, error, role = "admin", me, onChange, onSignedOut }) {
   const [retrying, setRetrying] = useState(false);
+  const [guide, setGuide] = useState(false);
   const retry = useCallback(async () => {
     if (!onChange) return;
     setRetrying(true);
@@ -339,6 +306,9 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
   }, [onChange]);
   const canRemove = role === "admin";
   const loading = !loaded && !error;
+  const empty = loaded && !runners.length;
+  // With no runners an admin sees the steps already.
+  const canGuide = loaded && (canRemove || canHaveRunners(me)) && !(empty && canRemove);
   const waiting = queueLine(queue);
   const waits = harnessWaits(queue);
   const ownership = ownerWaits(queue);
@@ -361,11 +331,13 @@ export function RunnersPage({ runners = [], queue, loaded, error, role = "admin"
             ? <p className="page-sub" aria-hidden="true"><span className="skeleton skeleton-sub" /></p>
             : <p className="page-sub settings-sub-spacer" aria-hidden="true">&nbsp;</p>}
       </div>
+      {canGuide && !guide && <Button variant="outline" size="sm" onClick={() => setGuide(true)}><BookOpen className="size-4" aria-hidden="true" />Setup guide</Button>}
     </header>
     {error && <ErrorBanner message={error} onRetry={onChange ? retry : undefined} retrying={retrying} />}
     {loading && <RunnersSkeleton />}
+    {canGuide && guide && <SetupGuide onClose={() => setGuide(false)} onSignedOut={onSignedOut} />}
     {canHaveRunners(me) && <MyRunners me={me} fleet={runners} onFleetChange={onChange} onSignedOut={onSignedOut} />}
-    {loaded && !runners.length && (canRemove || !canHaveRunners(me)) && <RunnersEmpty isAdmin={canRemove} />}
+    {empty && (canRemove || !canHaveRunners(me)) && <RunnersEmpty isAdmin={canRemove} onSignedOut={onSignedOut} />}
     {runners.length > 0 && canHaveRunners(me) && <h2 className="chart-title runners-fleet-title">All runners</h2>}
     {stalled(runners, queue) && <p className="page-warning" role="status">No runner is online, so waiting runs cannot start.</p>}
     {ownership.length > 0 && <p className="page-warning" role="status">{ownership.join(". ")}.</p>}

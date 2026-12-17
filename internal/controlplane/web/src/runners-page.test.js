@@ -4,6 +4,24 @@ import React, { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 
+// sampleReply is what the control plane answers for the sample runner's files.
+function sampleReply(url) {
+  const variable = url.includes("agent=openai") ? "OPENAI_API_KEY" : "CLAUDE_CODE_OAUTH_TOKEN";
+  return {
+    control_plane: "https://machinist.example",
+    job_image: "registry.example/machinist/runner:1.2.3",
+    images_known: true,
+    data_directory: "/var/lib/machinist-runner",
+    variable,
+    files: [
+      { name: ".env.example", content: `MACHINIST_RUNNER_TOKEN=\n${variable}=\n` },
+      { name: "compose.yaml", content: "image: registry.example/machinist/runner-docker:1.2.3\n" },
+      { name: "runner.yaml", content: "control_plane: https://machinist.example\n" },
+      { name: "README.md", content: "# Machinist runner\n" },
+    ],
+  };
+}
+
 test("Runners: removing an offline runner asks first, then drops it from the fleet", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "http://localhost/#/runners" });
   const previous = new Map();
@@ -59,10 +77,10 @@ test("Runners: removing an offline runner asks first, then drops it from the fle
   assert.deepEqual(removed, ["old-laptop"]);
 });
 
-test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml and start command", { timeout: 30000 }, async context => {
+test("Runners empty state shows an admin the Tokens CTA and the steps, and others whom to ask", { timeout: 30000 }, async context => {
   const dom = new JSDOM('<div id="root"></div>', { url: "https://machinist.example/#/runners" });
   const previous = new Map();
-  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "IS_REACT_ACT_ENVIRONMENT"]) {
+  for (const name of ["window", "document", "navigator", "localStorage", "Event", "MouseEvent", "HTMLElement", "getComputedStyle", "fetch", "IS_REACT_ACT_ENVIRONMENT"]) {
     previous.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     if (name in dom.window) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: dom.window[name] });
   }
@@ -71,6 +89,10 @@ test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml a
     configurable: true,
     value: { writeText: async value => { copied.push(value); } },
   });
+  let failing = true;
+  globalThis.fetch = async url => failing
+    ? { ok: false, status: 500, json: async () => ({ error: "sample failed" }) }
+    : { ok: true, status: 200, json: async () => sampleReply(url) };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
@@ -92,20 +114,27 @@ test("Runners empty state shows role-aware Tokens CTA and copyable runner.yaml a
   const panel = document.querySelector("section.panel.runners-empty");
   assert.ok(panel, "expected structured runners-empty panel");
   assert.ok(panel.querySelector('a[href="#/settings/tokens"]'), "admin sees Tokens CTA");
-  assert.match(panel.textContent, /control_plane: https:\/\/machinist\.example/);
-  assert.match(panel.textContent, /machinist runner start/);
+  await eventually(() => assert.match(panel.textContent, /sample failed/));
+  failing = false;
+  await act(async () => [...panel.querySelectorAll("button")].find(button => /Retry|Try again/.test(button.textContent)).click());
+  await eventually(() => assert.match(panel.textContent, /control_plane: https:\/\/machinist\.example/));
+  const download = panel.querySelector("a[download]");
+  assert.equal(download.getAttribute("href"), "/api/v1/runners/sample.zip?agent=claude");
 
-  const copyYamlBtn = panel.querySelector('button[aria-label="Copy runner.yaml"]');
-  const copyStartBtn = panel.querySelector('button[aria-label="Copy start command"]');
-  assert.ok(copyYamlBtn);
-  assert.ok(copyStartBtn);
-  await act(async () => copyYamlBtn.click());
-  await act(async () => copyStartBtn.click());
-  assert.equal(copied.length, 2);
-  assert.match(copied[0], /control_plane: https:\/\/machinist\.example/);
-  assert.equal(copied[1], "machinist runner start");
-  assert.match(copyYamlBtn.textContent, /Copied/);
-  assert.match(copyStartBtn.textContent, /Copied/);
+  await act(async () => panel.querySelector('button[aria-label="Copy runner.yaml"]').click());
+  await act(async () => panel.querySelector('button[aria-label="Copy Start the runner"]').click());
+  assert.equal(copied[0], "control_plane: https://machinist.example\n");
+  assert.match(copied[1], /docker compose up -d/);
+  assert.ok(panel.querySelector('button[aria-label="runner.yaml copied"]'));
+
+  // Another sign-in changes the files and the download alike.
+  const signIn = panel.querySelector("select");
+  await act(async () => {
+    signIn.value = "openai";
+    signIn.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
+  });
+  await eventually(() => assert.match(panel.textContent, /OPENAI_API_KEY=/));
+  assert.equal(panel.querySelector("a[download]").getAttribute("href"), "/api/v1/runners/sample.zip?agent=openai");
 
   // Non-admin roles (member, viewer) must not see dead-end #/settings/tokens link.
   for (const role of ["member", "viewer"]) {
@@ -132,8 +161,9 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
     requests.push({ url, method: options.method || "GET", body });
     if (url === "/api/v1/me/runners" && options.method === "POST") {
       mine = [{ name: body.name, shareable: body.shareable, prefix: "mrt_ab", created_at: "2026-12-07T00:00:00Z" }];
-      return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runner_image: "registry.example/machinist/runner:1.2.3", runners: mine });
+      return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runners: mine });
     }
+    if (url.startsWith("/api/v1/runners/sample")) return reply(200, sampleReply(url));
     if (url === "/api/v1/me/runners") return reply(200, { runners: mine });
     if (url.startsWith("/api/v1/me/runners/") && options.method === "PATCH") {
       mine = mine.map(runner => ({ ...runner, shareable: body.shareable }));
@@ -178,13 +208,17 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
   assert.deepEqual(create.body, { name: "dev-pc", shareable: false });
   const reveal = document.querySelector('section[aria-label="New runner setup"]');
   assert.ok(reveal, "shows the setup once");
-  assert.match(reveal.textContent, /control_plane: https:\/\/machinist\.example/);
-  assert.match(reveal.textContent, /mrt_secret/);
-  // Docker first: the image, and the token in .env alone.
+  // Docker first: the files, and the token for .env alone.
   assert.equal(reveal.querySelector('[role="tab"][aria-selected="true"]').textContent, "In Docker");
-  assert.match(reveal.textContent, /image: registry\.example\/machinist\/runner:1\.2\.3/);
+  await eventually(() => assert.match(reveal.textContent, /image: registry\.example\/machinist\/runner-docker:1\.2\.3/));
   assert.match(reveal.textContent, /MACHINIST_RUNNER_TOKEN=mrt_secret/);
-  assert.equal(reveal.querySelector(".form-error"), null, "an image is named, so nothing to replace");
+  assert.equal(reveal.querySelector(".page-warning"), null, "the images are known, so nothing to replace");
+  assert.match(reveal.textContent, /Not connected yet/);
+  assert.equal(reveal.querySelector("a[download]").getAttribute("href"), "/api/v1/runners/sample.zip?agent=claude&name=dev-pc");
+  // Once it asks for work, the steps say so.
+  const connected = [...fleet, { name: "dev-pc", kind: "docker", last_contact: new Date().toISOString(), jobs: [], owner_user_id: "usr_dev", owner_login: "dev" }];
+  await act(async () => root.render(React.createElement(RunnersPage, { runners: connected, queue: { waiting: 0 }, loaded: true, role: "member", me })));
+  assert.match(reveal.textContent, /Online/);
   await act(async () => [...reveal.querySelectorAll('[role="tab"]')].find(tab => tab.textContent === "On this machine").click());
   assert.match(reveal.textContent, /token_file: \.machinist\/runner\.token/);
   assert.match(reveal.textContent, /machinist runner start/);
@@ -198,6 +232,12 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
 
   await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Done")).click());
   assert.equal(document.querySelector('section[aria-label="New runner setup"]'), null, "the token is gone once dismissed");
+
+  // The steps stay within reach, without the token.
+  await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Setup guide")).click());
+  const guide = document.querySelector('section[aria-label="Runner setup guide"]');
+  await eventually(() => assert.ok(guide.querySelector("a[download]")));
+  assert.doesNotMatch(guide.textContent, /mrt_secret/);
 });
 
 async function eventually(check, attempts = 60) {

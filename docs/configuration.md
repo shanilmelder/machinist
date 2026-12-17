@@ -76,7 +76,7 @@ github:
 | Key | Meaning |
 | --- | --- |
 | `listen` | Address for the UI, API and runners. Defaults to `127.0.0.1:7331` (or `:$PORT` when `PORT` is set on Cloud Run or with `public_url`). On loopback, requests whose Host is not `localhost`, `127.0.0.1` or `[::1]` get 421, blocking DNS rebinding |
-| `runner_image` | Optional. The runner image people pull to run a runner in Docker, such as `registry.example.com/machinist/runner`. **Add runner** puts it in its Docker setup, tagged with the control plane's version unless it names a tag or digest of its own |
+| `runner_image` | Optional. The runner image people pull to run a runner in Docker, such as `registry.example.com/machinist/runner`. The sample runner on the Runners page runs jobs in it, and runs the runner itself in the `runner-docker` image beside it. Both are tagged with the control plane's version unless this names a tag of its own. With a digest, or a name that doesn't end in `runner`, the sample can't tell the second image and leaves both to fill in |
 | `public_url` | Base URL of the web app, such as `https://machinist.example.com`. Used for GitHub OAuth callbacks, invite links, and job links in webhook posts (`<public_url>/#/jobs/<id>`) |
 | `trusted_proxy_hops` | Number of reverse proxies in front of the control plane (`0` to `10`, default `0`). Set `1` on Cloud Run, or `2` behind an HTTPS Load Balancer |
 | `database` | SQLite file path (default `.machinist/tickets.db`) or a PostgreSQL URL (`postgres://` or `postgresql://`). Overridden by the `DATABASE_URL` environment variable. Back this up |

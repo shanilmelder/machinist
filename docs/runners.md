@@ -85,19 +85,27 @@ named on the Runners page and on the job's page, with the harnesses or labels th
 
 With [GitHub sign-in](configuration.md), each person can connect a machine of their own:
 on the Runners page, **My runners → Add runner** makes a runner token that belongs to them,
-shown once along with the setup to start it. Their jobs then run on their own runners, with
-that machine's logins (`login: true`), and nowhere else.
+shown once along with the steps to set it up. Their jobs then run on their own runners and
+nowhere else.
 
 The setup comes two ways:
 
-- **In Docker**: a `compose.yaml`, a `runner.yaml`, a `.env` that holds the token as
-  `MACHINIST_RUNNER_TOKEN`, and the commands to start it and sign in to Claude inside the
-  container. Steps never see the token, and the agents' logins stay in the `home` volume
-  across upgrades. Keep `.env` out of git. Set
-  [`server.runner_image`](configuration.md) so the `compose.yaml` names your runner image;
-  without it, the page asks the person to fill it in.
+- **In Docker**: a [Docker runner](#docker-runner) that runs in a container itself.
+  **Download sample runner** gives a ZIP with a `compose.yaml`, a `runner.yaml`, a
+  `.env.example` and a README, made for this control plane and for how the agents sign in: a
+  Claude subscription, an Anthropic API key or an OpenAI API key. The ZIP never holds the
+  token: copy `.env.example` to `.env`, put the token and the agents' credential in it, and
+  run `docker compose up -d`. Keep `.env` out of Git. Set
+  [`server.runner_image`](configuration.md) so the files name your images; without it, they
+  hold stand-ins to replace.
 - **On this machine**: a `runner.yaml` and commands for the `machinist` binary, using the
-  logins already on the machine.
+  logins already on the machine (`login: true`).
+
+**Setup guide** on the Runners page shows the same steps at any time, without a token, such as
+for a shared runner whose token was made on Tokens. The API serves the files too:
+`GET /api/v1/runners/sample` and `GET /api/v1/runners/sample.zip`, with `?agent=claude`,
+`anthropic` or `openai`, and `&name=` to name the Compose project and data directory after the
+runner, so two runners on one machine stay apart.
 
 A runner takes a job when:
 
