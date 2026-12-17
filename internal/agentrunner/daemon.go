@@ -29,6 +29,9 @@ const (
 	defaultRetryMaxBackoff   = 30 * time.Second
 	defaultRetryTimeout      = 5 * time.Minute
 	defaultEventRetryTimeout = 30 * time.Second
+	// stoppedTimeout bounds telling the control plane the runner stopped, so
+	// an unreachable control plane cannot hold up shutdown.
+	stoppedTimeout = 5 * time.Second
 )
 
 // Daemon polls the control plane and runs what it is given, one run per slot.
@@ -122,7 +125,8 @@ func (d *Daemon) InstalledHarnesses() ([]string, bool) {
 }
 
 // Run serves every slot until ctx ends. A slot polls only when it is free, so
-// the number of slots is the concurrency limit.
+// the number of slots is the concurrency limit. Once every slot has finished,
+// it tells the control plane the runner stopped.
 func (d *Daemon) Run(ctx context.Context) error {
 	if ctx.Err() == nil {
 		if sweeper, ok := d.executor.(orphanSweeper); ok {
@@ -140,7 +144,22 @@ func (d *Daemon) Run(ctx context.Context) error {
 		slots.Go(func() { d.serveDiscovery(ctx, setup) })
 	}
 	slots.Wait()
+	d.sayStopped(ctx)
 	return nil
+}
+
+// sayStopped tells the control plane this runner is shutting down, so it shows
+// as offline at once rather than when its last contact ages. It outlives ctx,
+// which has ended by now, and gives up quietly on a control plane too old to
+// know the request or one that rejects the token, which the slots already
+// explained.
+func (d *Daemon) sayStopped(ctx context.Context) {
+	err := d.client.PostWithTimeout(context.WithoutCancel(ctx), stoppedTimeout, "/api/v1/runners/stopped", struct{}{}, nil)
+	var response *ResponseError
+	if err == nil || errors.As(err, &response) && (response.Status == http.StatusNotFound || response.Status == http.StatusUnauthorized) {
+		return
+	}
+	fmt.Fprintf(d.log, "machinist: could not tell the control plane this runner stopped, so it shows as online for up to 90 seconds: %v\n", err)
 }
 
 // features is what this runner's steps support. A Kubernetes run gets one

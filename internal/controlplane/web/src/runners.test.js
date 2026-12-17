@@ -13,22 +13,25 @@ async function load(context) {
 const ago = seconds => new Date(Date.now() - seconds * 1000).toISOString();
 
 test("Runners shows each runner and when it last made contact", async context => {
-  const { RunnersPage, runnerConfigSnippet, runnerOnline, runnerStartCommand } = await load(context);
+  const { RunnersPage, runnerOnline } = await load(context);
   const now = Date.parse("2026-10-15T20:00:00Z");
   assert.equal(runnerOnline({ last_contact: "2026-10-15T19:59:00Z" }, now), true);
   assert.equal(runnerOnline({ last_contact: "2026-10-15T19:58:00Z" }, now), false);
-  assert.match(runnerConfigSnippet("https://machinist.example"), /^control_plane: https:\/\/machinist\.example\ntoken_file: \.machinist\/runner\.token/);
-  assert.match(runnerConfigSnippet(""), /^control_plane: http:\/\/localhost:7331\n/);
-  assert.equal(runnerStartCommand, "machinist runner start");
   const html = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [{ name: "mac-mini", last_contact: new Date().toISOString() }, { name: "lost", last_contact: "2026-01-01T00:00:00Z" }] }));
   for (const want of [/mac-mini/, /Online/, /Not responding/, /Last contact/, /1 of 2 online, 0 of 1 slot busy/]) assert.match(html, want);
+  // A runner that said it stopped is offline at once, and says so plainly.
+  assert.equal(runnerOnline({ last_contact: "2026-10-15T19:59:50Z", stopped_at: "2026-10-15T19:59:55Z" }, now), false);
+  const stopped = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [{ name: "desktop", last_contact: new Date().toISOString(), stopped_at: new Date().toISOString() }] }));
+  assert.match(stopped, /Stopped/);
+  assert.doesNotMatch(stopped, /Not responding|>Online</);
+  assert.match(stopped, /0 of 1 online/);
   const emptyAdmin = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [], role: "admin" }));
   assert.match(emptyAdmin, /href="#\/settings\/tokens"/);
-  assert.match(emptyAdmin, /machinist runner start/);
+  assert.match(emptyAdmin, /In Docker/);
   const emptyMember = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [], role: "member" }));
   assert.doesNotMatch(emptyMember, /#\/settings\/tokens/);
   assert.match(emptyMember, /Ask an admin/);
-  assert.match(emptyMember, /machinist runner start/);
+  assert.doesNotMatch(emptyMember, /In Docker/, "the steps need a token only an admin can make");
 });
 
 test("Runners shows where each runner runs, its slots and what it is doing", async context => {
@@ -136,17 +139,18 @@ test("Runners shows each runner's label pills and missing label warnings", async
   assert.match(html, /Add the label to a runner in runner\.yaml/);
 });
 
-test("the Docker setup takes the token from .env and names the image", async context => {
+test("the setup commands name the job image and keep the token private", async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   context.after(() => server.close());
-  const { personalRunnerDockerSetup, runnerImagePlaceholder } = await server.ssrLoadModule("/src/my-runners.jsx");
-  const setup = personalRunnerDockerSetup("https://cp.example", "mch_abc", "registry.example/runner:0.1.18");
-  assert.match(setup.compose, /image: registry\.example\/runner:0\.1\.18/);
-  assert.match(setup.compose, /MACHINIST_RUNNER_TOKEN: \$\{MACHINIST_RUNNER_TOKEN\}/);
-  assert.match(setup.compose, /- runner:\/runner/);
+  const { dockerStartCommands, machineRunnerSetup, onlyThisMachine, runnerSampleURL } = await server.ssrLoadModule("/src/runner-setup.jsx");
+  assert.match(dockerStartCommands("registry.example/runner:0.1.18"), /^docker pull registry\.example\/runner:0\.1\.18\ndocker compose up -d\n/);
+  assert.equal(runnerSampleURL("claude"), "/api/v1/runners/sample?agent=claude");
+  assert.equal(runnerSampleURL("openai", { name: "dev-pc", zip: true }), "/api/v1/runners/sample.zip?agent=openai&name=dev-pc");
+  for (const address of ["http://127.0.0.1:7331", "http://localhost:7331", "http://[::1]:7331"]) assert.equal(onlyThisMachine(address), true, address);
+  for (const address of ["https://cp.example", "http://10.0.0.5:7331", ""]) assert.equal(onlyThisMachine(address), false, address);
+  const setup = machineRunnerSetup("https://cp.example", "mch_abc");
   assert.match(setup.config, /^control_plane: https:\/\/cp\.example$/m);
-  assert.doesNotMatch(setup.config, /token_file|mch_abc/, "the token stays out of runner.yaml");
-  assert.doesNotMatch(setup.compose, /mch_abc/, "the token stays out of compose.yaml");
-  assert.equal(setup.env, "MACHINIST_RUNNER_TOKEN=mch_abc");
-  assert.ok(personalRunnerDockerSetup("https://cp.example", "mch_abc", "").compose.includes(`image: ${runnerImagePlaceholder}`));
+  assert.doesNotMatch(setup.config, /mch_abc/, "the token stays out of runner.yaml");
+  assert.match(setup.save, /umask 077.*'mch_abc' > \.machinist\/runner\.token/);
+  assert.match(machineRunnerSetup("https://cp.example").save, /<runner token>/);
 });

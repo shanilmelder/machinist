@@ -30,12 +30,16 @@ type Runner struct {
 	// OwnerUserID and OwnerLogin name the person the runner belongs to; both
 	// are empty for a shared runner. Shareable is set when a person's runner
 	// also takes other people's jobs. See MayClaim.
-	OwnerUserID string      `json:"owner_user_id,omitempty"`
-	OwnerLogin  string      `json:"owner_login,omitempty"`
-	Shareable   bool        `json:"shareable,omitempty"`
-	Slots       int         `json:"slots"`
-	LastContact time.Time   `json:"last_contact"`
-	Jobs        []RunnerJob `json:"jobs"`
+	OwnerUserID string    `json:"owner_user_id,omitempty"`
+	OwnerLogin  string    `json:"owner_login,omitempty"`
+	Shareable   bool      `json:"shareable,omitempty"`
+	Slots       int       `json:"slots"`
+	LastContact time.Time `json:"last_contact"`
+	// StoppedAt is when the runner said it was shutting down, so it is
+	// offline without waiting for its last contact to age. It is cleared the
+	// next time the runner makes contact.
+	StoppedAt *time.Time  `json:"stopped_at,omitempty"`
+	Jobs      []RunnerJob `json:"jobs"`
 }
 
 // RunnerJob is one run a runner is doing, with the step it is on and the
@@ -99,7 +103,7 @@ func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, 
 		return err
 	}
 	_, err = s.q().ExecContext(ctx, `INSERT INTO runners(name,kind,harnesses,labels,images,slots,last_contact,probed) VALUES(?,?,?,?,?,?,?,?)
-  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,images=excluded.images,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed`,
+  ON CONFLICT(name) DO UPDATE SET kind=excluded.kind,harnesses=excluded.harnesses,labels=excluded.labels,images=excluded.images,slots=excluded.slots,last_contact=excluded.last_contact,probed=excluded.probed,stopped_at=NULL`,
 		name, kind, strings.Join(harnesses, ","), strings.Join(normalizedLabels, ","), strings.Join(images, ","), slots, stamp(s.now()), boolToInt(probed))
 	return err
 }
@@ -107,8 +111,22 @@ func (s *Store) RecordRunner(ctx context.Context, name, kind string, harnesses, 
 // TouchRunner notes that a runner made contact. A runner with every slot busy
 // stops asking for work, so its heartbeats are what keep it online.
 func (s *Store) TouchRunner(ctx context.Context, name string) error {
-	_, err := s.q().ExecContext(ctx, `UPDATE runners SET last_contact=? WHERE name=?`, stamp(s.now()), name)
+	_, err := s.q().ExecContext(ctx, `UPDATE runners SET last_contact=?,stopped_at=NULL WHERE name=?`, stamp(s.now()), name)
 	return err
+}
+
+// StopRunner notes that a runner said it is shutting down, so it shows as
+// stopped at once rather than when its last contact ages. It reports
+// ErrNotFound for a runner that never asked for work.
+func (s *Store) StopRunner(ctx context.Context, name string) error {
+	result, err := s.q().ExecContext(ctx, `UPDATE runners SET stopped_at=? WHERE name=?`, stamp(s.now()), name)
+	if err != nil {
+		return err
+	}
+	if changed, err := result.RowsAffected(); err == nil && changed == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 var (
@@ -118,18 +136,19 @@ var (
 	ErrRunnerOnline = errors.New("the runner is online")
 )
 
-// RemoveRunner forgets a runner that has not made contact since onlineSince
-// and holds no running job, such as a machine that was taken out of service.
+// RemoveRunner forgets a runner that has not made contact since onlineSince,
+// or said it stopped, and holds no running job, such as a machine that was
+// taken out of service.
 // A runner that asks for work again comes back.
 func (s *Store) RemoveRunner(ctx context.Context, name string, onlineSince time.Time) error {
 	return s.inTx(ctx, func(tx querier) error {
-		var contact sql.NullString
-		if err := tx.QueryRowContext(ctx, `SELECT last_contact FROM runners WHERE name=?`+s.forUpdate(), name).Scan(&contact); errors.Is(err, sql.ErrNoRows) {
+		var contact, stopped sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT last_contact,stopped_at FROM runners WHERE name=?`+s.forUpdate(), name).Scan(&contact, &stopped); errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
 			return err
 		}
-		if at := parseTime(contact); at != nil && !at.Before(onlineSince) {
+		if at := parseTime(contact); at != nil && !at.Before(onlineSince) && parseTime(stopped) == nil {
 			return ErrRunnerOnline
 		}
 		var running int
@@ -227,7 +246,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 }
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.images,''),COALESCE(r.env,''),r.slots,r.last_contact,r.probed,
+	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.images,''),COALESCE(r.env,''),r.slots,r.last_contact,r.stopped_at,r.probed,
   COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(u.github_login,'')
   FROM runners r
   LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
@@ -241,9 +260,9 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 	for rows.Next() {
 		runner := Runner{Harnesses: []string{}, Labels: []string{}, Images: []string{}, Env: []string{}, Jobs: []RunnerJob{}}
 		var harnesses, labels, images, env string
-		var contact sql.NullString
+		var contact, stopped sql.NullString
 		var probed, shareable int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &stopped, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0
@@ -263,6 +282,7 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		if at := parseTime(contact); at != nil {
 			runner.LastContact = *at
 		}
+		runner.StoppedAt = parseTime(stopped)
 		runners = append(runners, runner)
 	}
 	return runners, rows.Err()

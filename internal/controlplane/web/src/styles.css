@@ -473,6 +473,22 @@ a.source:hover span { text-decoration: underline; }
 .runner-row > :last-child { justify-self: end; }
 .my-runners { display: grid; gap: 12px; margin-bottom: 28px; }
 .my-runners .page-note { margin: 4px 0 0; }
+/* The steps to set up a runner. */
+.runner-guide { margin-bottom: 28px; }
+.runner-setup, .runner-setup-panel, .runner-setup-loading { display: grid; min-width: 0; gap: 14px; }
+.runner-setup .dashboard-tabs { margin-top: 0; }
+.runner-setup-panel > .ticket-meta, .runner-step > .ticket-meta { max-width: 68ch; line-height: 1.6; }
+.runner-setup code { border-radius: 5px; background: var(--muted); padding: 1px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-wrap: anywhere; }
+.runner-steps { display: grid; margin: 0; padding: 0; counter-reset: runner-step; list-style: none; }
+.runner-step { position: relative; display: grid; min-width: 0; max-width: 720px; gap: 10px; counter-increment: runner-step; padding: 0 0 22px 38px; }
+.runner-step::before { position: absolute; top: 0; left: 0; display: grid; width: 24px; height: 24px; place-items: center; border-radius: 999px; background: var(--muted); box-shadow: inset 0 0 0 1px var(--border); color: var(--foreground); font-size: 12.5px; font-weight: 600; content: counter(runner-step); }
+.runner-step:not(:last-child)::after { position: absolute; top: 30px; bottom: 6px; left: 12px; width: 1px; background: var(--border); content: ""; }
+.runner-step:last-child { padding-bottom: 0; }
+.runner-step-title { margin: 0; font-size: 14.5px; font-weight: 600; line-height: 24px; }
+.runner-sign-in { max-width: 320px; }
+.runner-files summary { width: fit-content; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
+.runner-files summary:hover { color: var(--foreground); }
+.runner-files .empty-panel-snippets { max-width: none; margin-top: 10px; }
 .my-runner-share { margin-top: 0; }
 .runners-fleet-title { margin: 0 0 10px; }
 .runner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: -8px; padding: 0 16px 10px; }

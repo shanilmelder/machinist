@@ -630,6 +630,14 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_tickets_team_seq ON tickets(team_id, seq DESC)`,
 		},
 	},
+	{
+		// When a runner said it was shutting down, so it shows as stopped
+		// at once.
+		version: 28,
+		statements: []string{
+			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS stopped_at TEXT`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

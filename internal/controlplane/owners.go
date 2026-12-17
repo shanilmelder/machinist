@@ -60,9 +60,11 @@ func signedInUser(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 // MyRunner is one of the signed-in person's runners.
 type MyRunner struct {
 	tickets.PersonalRunner
-	// Online is true when the runner asked for work recently.
+	// Online is true when the runner asked for work recently and has not
+	// said it stopped since.
 	Online      bool       `json:"online"`
 	LastContact *time.Time `json:"last_contact,omitempty"`
+	StoppedAt   *time.Time `json:"stopped_at,omitempty"`
 }
 
 // myRunners lists the signed-in person's runners, with whether each is online.
@@ -75,16 +77,18 @@ func (s *Server) myRunners(ctx context.Context, userID string) ([]MyRunner, erro
 	if err != nil {
 		return nil, err
 	}
-	contact := make(map[string]time.Time, len(fleet))
+	known := make(map[string]tickets.Runner, len(fleet))
 	for _, runner := range fleet {
-		contact[runner.Name] = runner.LastContact
+		known[runner.Name] = runner
 	}
 	views := make([]MyRunner, 0, len(owned))
 	for _, runner := range owned {
 		view := MyRunner{PersonalRunner: runner}
-		if at, ok := contact[runner.Name]; ok && !at.IsZero() {
+		if found, ok := known[runner.Name]; ok && !found.LastContact.IsZero() {
+			at := found.LastContact
 			view.LastContact = &at
-			view.Online = s.now().Sub(at) < runnerWindow
+			view.StoppedAt = found.StoppedAt
+			view.Online = s.runnerOnline(found)
 		}
 		views = append(views, view)
 	}
@@ -113,11 +117,8 @@ type CreatedRunner struct {
 	Token string `json:"token"`
 	Name  string `json:"name"`
 	// ControlPlane is the address the runner dials, for its runner.yaml.
-	ControlPlane string `json:"control_plane"`
-	// RunnerImage is the image to run the runner in Docker, from
-	// server.runner_image; empty when it is not set.
-	RunnerImage string     `json:"runner_image,omitempty"`
-	Runners     []MyRunner `json:"runners"`
+	ControlPlane string     `json:"control_plane"`
+	Runners      []MyRunner `json:"runners"`
 }
 
 func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenName string) {
@@ -159,28 +160,8 @@ func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		Token:        token,
 		Name:         name,
 		ControlPlane: s.controlPlaneURL(r),
-		RunnerImage:  runnerImage(s.state().config.Server.RunnerImage, s.version),
 		Runners:      runners,
 	})
-}
-
-// releaseVersion is a published version, such as 0.1.18 or v1.2.3, which the
-// runner image is tagged with. A development build has no such tag.
-var releaseVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+$`)
-
-// runnerImage is image tagged with the control plane's version, so a new
-// runner matches it, unless image names its own tag or digest.
-func runnerImage(image, version string) string {
-	if image == "" || strings.Contains(image, "@") {
-		return image
-	}
-	if strings.Contains(image[strings.LastIndex(image, "/")+1:], ":") {
-		return image
-	}
-	if releaseVersion.MatchString(version) {
-		return image + ":" + version
-	}
-	return image
 }
 
 // controlPlaneURL is the address a runner should dial: the public URL when

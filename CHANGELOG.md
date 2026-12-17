@@ -258,6 +258,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A runner that shuts down cleanly, such as on `docker compose stop` or Ctrl-C, tells the control
+  plane, and shows as **Stopped** at once instead of online for up to 90 seconds. A stopped
+  runner can be removed straight away. A runner that dies without saying so still shows as not
+  responding after 90 seconds (PostgreSQL migration v28)
 - A Claude Code step no longer looks hung, and is no longer stopped by its `idle_timeout`, while
   the model spends a long turn thinking or writing a large file. Once a minute its log says what
   it is doing and how far it has got: `Still preparing: Write plan.md (48,210 characters, 6m0s so

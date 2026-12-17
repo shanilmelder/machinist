@@ -1,0 +1,34 @@
+control_plane: {{.ControlPlane}}
+# The runner's token is MACHINIST_RUNNER_TOKEN in .env, not in this file.
+
+# The same path as the volume in compose.yaml.
+data_directory: {{.DataDirectory}}
+
+# How many jobs run at once. Each may use the memory and cpus below.
+slots: 2
+
+# Tags a pipeline can ask for with runs_on.
+# labels: [gpu]
+
+docker:
+  # Runs jobs whose project names no image. It has Git and the agents, and no
+  # language toolchain: set an image on the project for that.
+  image: {{.JobImage}}
+  memory: "4g"
+  cpus: 2
+  # Variables passed from .env to each job. Each must also be listed under
+  # environment in compose.yaml, and the runner won't start while one is empty.
+  env: [{{.Agent.Variable}}]
+  # The agents this runner takes jobs for.
+  harnesses: [{{.Agent.Harness}}]
+  # Images that projects, pipelines, steps and services may ask for. A job that
+  # needs any other image waits for another runner.
+{{- if .AllowedImages}}
+  allowed_images:
+    - {{.AllowedImages}}
+    # - postgres:*
+{{- else}}
+  # allowed_images:
+  #   - registry.example.com/machinist/*
+  #   - postgres:*
+{{- end}}
