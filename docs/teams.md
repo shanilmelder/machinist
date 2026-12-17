@@ -86,7 +86,11 @@ team has.
 **Approving.** The plan's gate says which tasks are each team's, and it opens once a person of
 each of those teams has approved, or one admin has. A person in several of the teams approves for
 all of them at once. Until every team has approved, the job keeps waiting, and its gate panel
-shows who has approved for which team. Someone in none of the teams gets `403`. A denial by
+shows who has approved for which team. Someone in none of the teams gets `403`. A token approves
+as the person it belongs to, for that person's teams; a token with the `all` scope approves as an
+admin. A token that belongs to no one, such as one made with the CLI, approves only gates that
+name no team. To let CI approve plans, create its token as a CI user and add that user to each
+team whose plans it may approve. A denial by
 anyone who can see the job, or by an admin, cancels it, as before. In a plan filed in batches,
 each batch's gate needs the teams of that batch's tasks.
 
