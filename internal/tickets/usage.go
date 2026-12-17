@@ -22,16 +22,17 @@ type Usage struct {
 
 // Usage counts the runs that ended on each of the last days days. A day with no runs is
 // still listed. A run that timed out or lost its runner counts as failed.
-func (s *Store) Usage(ctx context.Context, days int) (Usage, error) {
+func (s *Store) Usage(ctx context.Context, days int, teams TeamScope) (Usage, error) {
 	today := s.now().UTC().Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, 1-days)
-	rows, err := s.q().QueryContext(ctx, `SELECT substr(ended_at,1,10),
-  SUM(CASE WHEN status='succeeded' THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status IN ('failed','timed_out','interrupted') THEN 1 ELSE 0 END),
-  SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END),
-  CAST(COALESCE(SUM(tokens),0) AS BIGINT),
-  COALESCE(SUM(cost),0)
-  FROM runs WHERE ended_at>=? GROUP BY 1`, stamp(first))
+	where, args := jobScope{teams: teams}.clause("t.", []any{stamp(first)})
+	rows, err := s.q().QueryContext(ctx, `SELECT substr(r.ended_at,1,10),
+  SUM(CASE WHEN r.status='succeeded' THEN 1 ELSE 0 END),
+  SUM(CASE WHEN r.status IN ('failed','timed_out','interrupted') THEN 1 ELSE 0 END),
+  SUM(CASE WHEN r.status='cancelled' THEN 1 ELSE 0 END),
+  CAST(COALESCE(SUM(r.tokens),0) AS BIGINT),
+  COALESCE(SUM(r.cost),0)
+  FROM runs r JOIN tickets t ON t.id=r.ticket_id WHERE r.ended_at>=?`+where+` GROUP BY 1`, args...)
 	if err != nil {
 		return Usage{}, err
 	}

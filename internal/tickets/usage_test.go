@@ -42,7 +42,7 @@ func TestUsageCountsRunsByTheDayTheyEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	usage, err := store.Usage(t.Context(), 14)
+	usage, err := store.Usage(t.Context(), 14, TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestUsageCountsRunsByTheDayTheyEnded(t *testing.T) {
 	}
 
 	at = time.Date(2026, 5, 22, 0, 0, 0, 0, time.UTC)
-	usage, err = store.Usage(t.Context(), 14)
+	usage, err = store.Usage(t.Context(), 14, TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

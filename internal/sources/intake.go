@@ -27,6 +27,10 @@ type AssignRequest struct {
 	// OwnerUserID is the person the job belongs to, whose runner runs it. The
 	// caller sets it from who is signed in, not the body.
 	OwnerUserID string `json:"-"`
+	// Team names the team the job is for, by ID, name or label, when teams
+	// are on. TeamID is the team the caller checked it to be.
+	Team   string `json:"team,omitempty"`
+	TeamID string `json:"-"`
 	// Project is the project the job belongs to. Without it, the project is
 	// the one that works on Repo.
 	Project     string `json:"project,omitempty"`
@@ -224,7 +228,7 @@ func (i *Intake) Assign(ctx context.Context, request AssignRequest, by string) (
 			}
 		}
 	}
-	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, ProjectID: project.ID, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, OwnerUserID: request.OwnerUserID, SourceKey: key}
+	ticket := tickets.NewTicket{Source: "api", Origin: tickets.OriginAPI, ProjectID: project.ID, Repo: repository, BaseBranch: request.BaseBranch, Title: request.Title, Body: request.Body, Agent: selected, Vars: resolvedVars, CreatedBy: by, OwnerUserID: request.OwnerUserID, TeamID: request.TeamID, SourceKey: key}
 	if request.IssueNumber > 0 {
 		if existing, found, err := i.existing(ctx, key, repository, request.IssueNumber); err != nil || found {
 			return existing, false, err

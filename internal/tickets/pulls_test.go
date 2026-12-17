@@ -400,7 +400,7 @@ func TestStewardRequeuePersistsCountAcrossRestartsAndSkipsHumanTouches(t *testin
 	if _, _, err := store.SetShipping(ctx, listed, Shipped{Merged: true, At: now, Message: "Merged"}); err != nil {
 		t.Fatal(err)
 	}
-	stats, err := store.Stats(ctx, 7, "")
+	stats, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -652,7 +652,7 @@ func TestSetPRStateReconcilesFailedAndCancelledJobs(t *testing.T) {
 		if updated.State != StateDone || updated.PRState != PRMerged || updated.PRStateAt == nil || !updated.PRStateAt.Equal(merged) || updated.MergedAt == nil || !updated.MergedAt.Equal(merged) || updated.Shipping != "" {
 			t.Fatalf("updated = %+v", updated)
 		}
-		stats, err := store.Stats(ctx, 7, "")
+		stats, err := store.Stats(ctx, 7, "", TeamScope{})
 		if err != nil {
 			t.Fatal(err)
 		}

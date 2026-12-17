@@ -56,6 +56,10 @@ type RunRequest struct {
 	// OwnerUserID is the person the job belongs to, whose runner runs it. The
 	// caller sets it from who is signed in, not the body.
 	OwnerUserID string `json:"-"`
+	// Team names the team the job is for, by ID, name or label, when teams
+	// are on. TeamID is the team the caller checked it to be.
+	Team   string `json:"team,omitempty"`
+	TeamID string `json:"-"`
 }
 
 // Run returns the job for a request. A repeated key returns the first job, so
@@ -104,6 +108,7 @@ func (i *Intake) Run(ctx context.Context, request RunRequest, by string) (ticket
 		runsOn:     runsOn,
 		by:         by,
 		owner:      request.OwnerUserID,
+		team:       request.TeamID,
 	})
 }
 
@@ -134,14 +139,15 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 	if by == "" {
 		by = tickets.OriginTrigger
 	}
-	// A child job belongs to whoever its parent job belongs to.
-	owner := ""
+	// A child job belongs to whoever, and whichever team, its parent job
+	// belongs to.
+	owner, team := "", ""
 	if request.ParentTicketID != "" {
 		parent, err := i.Store.Ticket(ctx, request.ParentTicketID)
 		if err != nil && !errors.Is(err, tickets.ErrNotFound) {
 			return tickets.Ticket{}, false, err
 		}
-		owner = parent.OwnerUserID
+		owner, team = parent.OwnerUserID, parent.TeamID
 	}
 	return i.start(ctx, start{
 		source:         tickets.OriginTrigger,
@@ -156,6 +162,7 @@ func (i *Intake) Trigger(ctx context.Context, request TriggerRequest) (tickets.T
 		mergeSHA:       request.MergeSHA,
 		by:             by,
 		owner:          owner,
+		team:           team,
 	})
 }
 
@@ -166,6 +173,8 @@ type start struct {
 	source, origin, link, key, preset, project, repo, baseBranch, prompt, harness, model, by string
 	// owner is the user whose runner runs the job; empty for no one.
 	owner string
+	// team is the team the job belongs to; empty for none.
+	team string
 	// kind is feature or bug; empty is a feature.
 	kind string
 	// issueRef is the tracker's ID for the issue the job came from, if any.
@@ -246,6 +255,7 @@ func (i *Intake) start(ctx context.Context, job start) (tickets.Ticket, bool, er
 		IssueRef:       job.issueRef,
 		CreatedBy:      job.by,
 		OwnerUserID:    job.owner,
+		TeamID:         job.team,
 		SourceKey:      job.key,
 	})
 }

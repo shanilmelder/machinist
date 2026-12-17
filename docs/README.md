@@ -11,6 +11,7 @@ Start with the [quick start](../README.md#quick-start).
 | [MCP](mcp.md) | Let a bot run and watch jobs over Model Context Protocol |
 | [GitHub Issues](github-issues.md) | Start a job by labeling a GitHub issue |
 | [Linear](linear.md) | Start a job by assigning a Linear issue to Machinist |
+| [Teams](teams.md) | Give each team its own issues and jobs, by label, on GitHub and Azure Boards |
 | [Pipelines and agents](factory.md) | Edit pipelines, agents and scripts in the web app or API; configure gates, triggers, merge gate and PR Steward; add automations |
 | [Pipeline recipes](pipelines.md) | Starter pipelines for cross-model review, approval gates, deploys, inputs and observe mode |
 | [Merge policies](merge-policies.md) | Configure risk-based auto-merge and starter policies |

@@ -1,13 +1,13 @@
 # Signing in, linked accounts and invites
 
 People sign in to Machinist with an email address and password, with GitHub, with Microsoft,
-or with any of these. An admin invites them from **Settings → Team**. Each person can then link
+or with any of these. An admin invites them from **Settings → Members**. Each person can then link
 their other accounts on **My Account**: GitHub and Microsoft to sign in with, and personal
 access tokens for GitHub and Azure DevOps so their own jobs act as them.
 
 ## Invite someone
 
-On **Settings → Team**, enter a GitHub login or an email address and pick a role.
+On **Settings → Members**, enter a GitHub login or an email address and pick a role.
 
 - **By email**: Machinist emails the link when it can send mail. If it has no mail server yet,
   the page asks for one right there (see [Invite emails](#invite-emails)). Either way, the
@@ -34,7 +34,7 @@ auth:
 
 It needs `server.public_url`, like the other ways to sign in. Then:
 
-1. An admin invites someone **by email** on **Settings → Team**.
+1. An admin invites someone **by email** on **Settings → Members**.
 2. They open the link, enter their name, and choose a password of at least 12 characters.
    They sign in with the invite's address from then on.
 3. On **My Account** they link GitHub and Azure DevOps with personal access tokens (see
@@ -163,7 +163,7 @@ and everyone adds theirs again. A copy of the database alone reveals no token.
 
 Machinist sends invite links by email once it has a mail server. Set one up either way:
 
-- **In the web app**: the first time an admin invites someone by email, **Settings → Team**
+- **In the web app**: the first time an admin invites someone by email, **Settings → Members**
   asks for the server, then sends the invite. The password is kept encrypted, so this needs
   `MACHINIST_SECRET_KEY`. To change the server later, use `PUT /api/v1/settings/email`
   (see [Configuration](configuration.md)).

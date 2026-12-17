@@ -11,6 +11,8 @@ import { jobHref } from "./routes.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { HarnessMark } from "./harness-mark.jsx";
 import { pipelineAgents } from "./agents.js";
+import { jobTeamChoice } from "./teams.js";
+import { loadTeamChoice, TeamField, TeamWarning } from "./team-field.jsx";
 
 function NewJobSkeleton() {
   return <div className="modal-body new-job-skeleton" role="status" aria-busy="true">
@@ -65,6 +67,7 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
   const [inputs, setInputs] = useState({});
   const [harness, setHarness] = useState("");
   const [model, setModel] = useState("");
+  const [team, setTeam] = useState("");
   const [prompt, setPrompt] = useState("");
   const [loadError, setLoadError] = useState("");
   const [retrying, setRetrying] = useState(false);
@@ -88,7 +91,7 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
         return { loaded: false, runners: [] };
       });
     try {
-      const [pipelinesRes, runners] = await Promise.all([api("/api/v1/pipelines"), loadRunners]);
+      const [pipelinesRes, runners, teamChoice] = await Promise.all([api("/api/v1/pipelines"), loadRunners, loadTeamChoice()]);
       if (!mounted.current || seq !== loadSeq.current) return;
       const pipelineList = pipelinesRes.pipelines || pipelinesRes.presets || [];
       const firstPipeline = initialPipeline(pipelineList, pipelinesRes.default);
@@ -97,7 +100,9 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
         pipelines: pipelineList,
         runners: runners.runners,
         runnersLoaded: runners.loaded,
+        teamChoice,
       });
+      setTeam(teamChoice.initial);
       setPipeline(firstPipeline);
       setInputs(initialInputValues(firstPipelineObj));
       setLoadError("");
@@ -137,7 +142,8 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
     if (next !== harness) setModel("");
   }
 
-  const ready = canStart({ pipeline, repo, prompt, inputs, pipelineInputs: declaredInputs }) && !pending;
+  const teamChoice = options?.teamChoice || jobTeamChoice(null);
+  const ready = canStart({ pipeline, repo, prompt, inputs, pipelineInputs: declaredInputs }) && !teamChoice.none && !pending;
   async function submit(event) {
     event.preventDefault();
     if (!ready) return;
@@ -148,11 +154,12 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
     if (harness.trim()) fields.harness = harness.trim();
     if (model.trim()) fields.model = model.trim();
     if (kind === "bug") fields.kind = kind;
+    if (team) fields.team = team;
     lastKey.current = keyFor(lastKey.current, fields);
     try {
       const job = await api("/machinist/run", {
         method: "POST",
-        body: runRequest({ key: lastKey.current.key, project: project.id, pipeline, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model, kind }),
+        body: runRequest({ key: lastKey.current.key, project: project.id, pipeline, baseBranch, prompt, inputs, pipelineInputs: declaredInputs, harness, model, kind, team }),
       });
       if (mounted.current) window.location.hash = jobHref(job.id);
     } catch (failure) {
@@ -184,11 +191,13 @@ export function NewJobDialog({ project, onClose, onSignedOut }) {
           <a href="#/runners">View Runners</a>
         </p>
       )}
+      <TeamWarning choice={teamChoice} />
       <div>
         <label className="field-label" htmlFor="new-job-prompt">Prompt</label>
         <textarea ref={promptRef} id="new-job-prompt" className="field-control new-job-prompt" rows={8} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={submitOnShortcut} placeholder="What should the agent do? Paste a spec or describe the change." disabled={pending} />
         <p className="field-hint">{title ? <>Title: <strong>{title}</strong></> : "The first line becomes the job's title."}</p>
       </div>
+      <TeamField id="new-job-team" choice={teamChoice} value={team} onChange={setTeam} disabled={pending} />
       <div>
         <label className="field-label" htmlFor="new-job-pipeline">Pipeline</label>
         <Select id="new-job-pipeline" value={pipeline} onChange={changePipeline} disabled={pending} aria-describedby="new-job-pipeline-about">

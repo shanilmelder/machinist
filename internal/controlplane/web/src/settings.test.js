@@ -3,7 +3,7 @@ import test from "node:test";
 import { agentFrontMatter, budgetText, agentOverridden, checkLink, dayLabel, durationShort, githubLine, githubWarnings, groupAgents, pollLabel, roleLabel, scopeLabel, settingsPages, sortedEntries, tokenKind, tokenKinds, tokenLine, tokenPrefixLabel, validateTokenName } from "./settings.js";
 
 test("the side nav lists one page per topic, overview first", () => {
-  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "repositories", "github", "linear", "tokens", "team", "pipelines", "account"]);
+  assert.deepEqual(settingsPages.map(([page]) => page), ["overview", "repositories", "github", "linear", "tokens", "team", "teams", "pipelines", "account"]);
 });
 
 test("a setup check links to the page that holds more about it", () => {

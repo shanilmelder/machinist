@@ -550,6 +550,14 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	} else if !errors.Is(err, tickets.ErrNotFound) {
 		return handledLater, err
 	}
+	team, teamReason, err := p.teamOf(ctx, assignment)
+	if err != nil {
+		return handledLater, err
+	}
+	if teamReason != "" {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, teamReason)
+		return handledSkipped, p.teamRefused(ctx, assignment, teamReason)
+	}
 	preset, fromLabel, pipelineReason := p.Rules.Pipeline(assignment)
 	if pipelineReason != "" {
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, pipelineReason)
@@ -580,6 +588,7 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		preResolved:  true,
 		resolvedVars: resolvedVars,
 		owner:        p.owner(ctx, assignment),
+		team:         team,
 	}
 	ticket, created, err := p.Intake.start(ctx, job)
 	if errors.Is(err, ErrInvalidRequest) {
@@ -878,24 +887,40 @@ func (p *Poller) cancelMoved(ctx context.Context, watched map[string]tickets.Tra
 // Machinist account to match, so a Linear job, like a job whose labeler has
 // no account, belongs to no one.
 func (p *Poller) owner(ctx context.Context, assignment Assignment) string {
-	if strings.TrimSpace(assignment.Actor) == "" {
-		return ""
-	}
-	if IsAzureBoards(p.Tracker.Name()) {
-		// Only an Azure DevOps identity is proven, by the token it came from:
-		// Microsoft does not vouch for a sign-in email, so it names no owner.
-		id, err := p.Store.UserByLinkedEmail(ctx, assignment.Actor, tickets.ProviderAzureDevOps)
-		if err != nil {
-			return ""
-		}
-		return id
-	}
-	if p.Tracker.Name() != "github" {
-		return ""
-	}
-	user, err := p.Store.FindUserByIDOrLogin(ctx, assignment.Actor)
-	if err != nil || user.DisabledAt != nil || !strings.EqualFold(user.GitHubLogin, strings.TrimPrefix(strings.TrimSpace(assignment.Actor), "@")) {
+	user, found := p.user(ctx, assignment.Actor)
+	if !found {
 		return ""
 	}
 	return user.ID
+}
+
+// user is the Machinist member a tracker names actor: on GitHub, the member
+// with that GitHub login; on Azure Boards, the member who linked that Azure
+// DevOps account. found is false for anyone else, a disabled member, and on
+// a tracker such as Linear whose people have no Machinist account.
+func (p *Poller) user(ctx context.Context, actor string) (tickets.User, bool) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		return tickets.User{}, false
+	}
+	key := actor
+	if IsAzureBoards(p.Tracker.Name()) {
+		// Only an Azure DevOps identity is proven, by the token it came from:
+		// Microsoft does not vouch for a sign-in email, so it names no owner.
+		id, err := p.Store.UserByLinkedEmail(ctx, actor, tickets.ProviderAzureDevOps)
+		if err != nil {
+			return tickets.User{}, false
+		}
+		key = id
+	} else if p.Tracker.Name() != "github" {
+		return tickets.User{}, false
+	}
+	user, err := p.Store.FindUserByIDOrLogin(ctx, key)
+	if err != nil || user.DisabledAt != nil {
+		return tickets.User{}, false
+	}
+	if !IsAzureBoards(p.Tracker.Name()) && !strings.EqualFold(user.GitHubLogin, strings.TrimPrefix(actor, "@")) {
+		return tickets.User{}, false
+	}
+	return user, true
 }

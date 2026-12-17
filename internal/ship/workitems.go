@@ -44,6 +44,9 @@ type FileWorkItemsOptions struct {
 	// Label is the tag that hands a work item to Machinist, which stays off
 	// the work items.
 	Label string
+	// TeamLabel, when set, is the tag of the job's team, which every work
+	// item filed gets, so the work items are the team's too.
+	TeamLabel string
 	// Type is the work item type to file. Empty picks the project process's
 	// type for product work.
 	Type string
@@ -85,6 +88,7 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
+	options.Template = withTeamLabel(options.Template, options.TeamLabel)
 	if options.Template != nil && len(options.Template.Assignees) > 0 {
 		fmt.Fprintf(options.Log, "Leaving %s's assignees off: assign the work items in Azure Boards\n", options.Template.Path)
 	}

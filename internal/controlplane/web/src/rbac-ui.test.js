@@ -108,7 +108,7 @@ test("Admin Settings -> Team lists members, guards sole admin, and creates one-t
     },
   });
 
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Team"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Members"));
   await eventually(() => assert.ok(document.querySelector('tr[data-member="boss"]')));
   // Sole admin role dropdown and Disable button are disabled.
   assert.equal(document.querySelector('select[aria-label="Role for boss"]').disabled, true);

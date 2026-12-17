@@ -319,6 +319,22 @@ CREATE TABLE IF NOT EXISTS planned_issues (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (repo, number));
 CREATE INDEX IF NOT EXISTS planned_issues_state ON planned_issues(state);
+CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS teams_name ON teams(LOWER(name));
+CREATE UNIQUE INDEX IF NOT EXISTS teams_label ON teams(LOWER(label));
+CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  added_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, user_id));
+CREATE INDEX IF NOT EXISTS team_members_user ON team_members(user_id);
 CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
   server TEXT PRIMARY KEY,
   client_key TEXT NOT NULL,
@@ -413,6 +429,9 @@ type Ticket struct {
 	// BranchName is the branch every run of the job works on, named when the
 	// job was made. Branch() reads it.
 	BranchName string `json:"branch"`
+	// TeamID is the team the job belongs to, or empty for none. It is set
+	// when teams are on, and only the team's members and admins see the job.
+	TeamID string `json:"team_id,omitempty"`
 }
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
@@ -534,7 +553,9 @@ type NewTicket struct {
 	CreatedBy string
 	// OwnerUserID is the user whose runner runs the job; empty for none.
 	OwnerUserID string
-	SourceKey   string
+	// TeamID is the team the job belongs to; empty for none.
+	TeamID    string
+	SourceKey string
 }
 
 // Input is new text for an existing ticket. SourceKey makes it idempotent.
@@ -921,6 +942,10 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	if err = addColumns(db, "tickets", "team_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = addColumns(db, "run_stages", "outputs TEXT NOT NULL DEFAULT ''", "detail TEXT NOT NULL DEFAULT ''", "stage_group TEXT NOT NULL DEFAULT ''", "iteration INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, err
@@ -940,6 +965,7 @@ func openSQLite(path string) (*Store, error) {
 		`CREATE INDEX IF NOT EXISTS idx_tickets_source_seq ON tickets(source, seq DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_parent ON tickets(parent_ticket_id) WHERE parent_ticket_id <> ''`,
 		`CREATE INDEX IF NOT EXISTS idx_tickets_project_seq ON tickets(project_id, seq DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_tickets_team_seq ON tickets(team_id, seq DESC)`,
 		`UPDATE runs SET status='cancelled' WHERE status='queued' AND ticket_id IN (
 			SELECT t.id FROM tickets t
 			WHERE t.source LIKE 'schedule:%' AND t.state='working'
@@ -1058,7 +1084,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -1068,7 +1094,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1419,11 +1445,11 @@ func (s *Store) CreateTicket(ctx context.Context, request NewTicket) (Ticket, bo
 		if origin == "" {
 			origin = originOf(request.Source, request.SourceKey)
 		}
-		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
+		insertQuery := `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,team_id,created_at,updated_at,seq) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,(SELECT COALESCE(MAX(seq),0)+1 FROM tickets))`
 		if s.dialect == dialectPostgres {
-			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+			insertQuery = `INSERT INTO tickets(id,source,origin,source_url,repo,base_branch,issue_number,title,state,agent,harness,model,runs_on,vars,parent_ticket_id,merge_sha,project_id,kind,branch,created_by,owner_user_id,team_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 		}
-		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.ProjectID, kind, branch, request.CreatedBy, request.OwnerUserID, stamp(now), stamp(now)); err != nil {
+		if _, err = tx.ExecContext(ctx, insertQuery, id, request.Source, origin, SourceURL(request.SourceURL), request.Repo, request.BaseBranch, nullableInt(request.IssueNumber), request.Title, StateWorking, request.Agent, request.Harness, request.Model, strings.Join(runsOn, ","), encodedVars, request.ParentTicketID, request.MergeSHA, request.ProjectID, kind, branch, request.CreatedBy, request.OwnerUserID, request.TeamID, stamp(now), stamp(now)); err != nil {
 			return err
 		}
 		if err = insertEntry(ctx, tx, id, EntryRequest, request.CreatedBy, request.Body, request.SourceKey, now); err != nil {
@@ -1553,6 +1579,8 @@ type TicketFilter struct {
 	Source string
 	// ExcludeSources leaves out the jobs from these sources, such as schedule.
 	ExcludeSources []string
+	// Teams limits the jobs to those of the teams the caller may see.
+	Teams TeamScope
 	// Sort orders results: "" or "created" puts newest created first;
 	// "updated" puts most recently updated first.
 	Sort string
@@ -1629,10 +1657,30 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		clauses = append(clauses, clause)
 		args = append(args, excluded...)
 	}
+	if clause, teams := teamScopeClause(filter.Teams); clause != "" {
+		clauses = append(clauses, clause)
+		args = append(args, teams...)
+	}
 	if len(clauses) == 0 {
 		return "1=1", args
 	}
 	return strings.Join(clauses, " AND "), args
+}
+
+// teamScopeClause is the condition that keeps only the jobs of the teams a
+// scope shows, with its arguments, or nothing when it shows every job.
+func teamScopeClause(scope TeamScope) (string, []any) {
+	if !scope.Restricted {
+		return "", nil
+	}
+	if len(scope.TeamIDs) == 0 {
+		return "1=0", nil
+	}
+	args := make([]any, len(scope.TeamIDs))
+	for i, id := range scope.TeamIDs {
+		args[i] = id
+	}
+	return "team_id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")", args
 }
 
 // excludeSourcesClause is the condition that leaves out jobs from sources,
@@ -1670,6 +1718,11 @@ func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketC
 	if clause, excluded := excludeSourcesClause(filter.ExcludeSources); clause != "" {
 		where += " AND " + clause
 		args = append(args, excluded...)
+	}
+	teamClause, teamArgs := teamScopeClause(filter.Teams)
+	if teamClause != "" {
+		where += " AND " + teamClause
+		args = append(args, teamArgs...)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT state,`+runningTicketExpr+`,COUNT(*) FROM tickets WHERE `+where+` GROUP BY 1,2`, args...)
 	if err != nil {
@@ -1711,7 +1764,13 @@ func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketC
 		return counts, nil, err
 	}
 
-	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE origin<>'' AND (?='' OR repo=?) AND (?='' OR project_id=?) ORDER BY origin`, repo, repo, project, project)
+	sourceWhere := `origin<>'' AND (?='' OR repo=?) AND (?='' OR project_id=?)`
+	sourceArgs := []any{repo, repo, project, project}
+	if teamClause != "" {
+		sourceWhere += " AND " + teamClause
+		sourceArgs = append(sourceArgs, teamArgs...)
+	}
+	sourceRows, err := q.QueryContext(ctx, `SELECT DISTINCT origin FROM tickets WHERE `+sourceWhere+` ORDER BY origin`, sourceArgs...)
 	if err != nil {
 		return counts, nil, err
 	}

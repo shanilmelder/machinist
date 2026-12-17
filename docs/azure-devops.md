@@ -217,7 +217,8 @@ edit work items in the projects it reads. Each repository must be connected.
 - **Routing**: the deepest listed area path that holds the work item wins, then its project.
   Write GitHub repositories as `owner/name` and Azure DevOps ones in full.
 - **Who**: Machinist reads the work item's history for who last added the tag. A tag added by
-  anyone else, or taken off since, starts nothing.
+  anyone else, or taken off since, starts nothing. With [teams](teams.md) on, the work item
+  must also carry one team's tag, and whoever added the trigger tag must be in that team.
 - **What the agent reads**: the title, the description, and the repro steps and acceptance
   criteria when there are any. A Bug runs as a bug fix, and a `pipeline:<name>` tag picks the
   pipeline.

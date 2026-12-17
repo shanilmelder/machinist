@@ -79,7 +79,8 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 			"Issue). It links the work items it waits on as predecessors, and the work item the job came from as its " +
 			"parent; a template's labels become tags, and its assignees are left off. With --batch, only the batch " +
 			"machinist plan-batch chose is filed, after the tasks earlier batches filed, which filed-issues.json lists; " +
-			"the step's remaining output is how many tasks are left, for the loop's until.",
+			"the step's remaining output is how many tasks are left, for the loop's until. When the job belongs to a team, " +
+			"every issue or work item also gets the team's label, $MACHINIST_TEAM_LABEL, so it is the team's too.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
@@ -87,14 +88,15 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 				return err
 			}
 			fileOptions := ship.FileIssuesOptions{
-				Control: control,
-				Repo:    os.Getenv("MACHINIST_REPO"),
-				JobID:   os.Getenv("MACHINIST_JOB_ID"),
-				Output:  os.Getenv("MACHINIST_OUTPUT"),
-				Label:   label,
-				Batch:   batch,
-				GH:      runGH,
-				Log:     options.stdout,
+				Control:   control,
+				Repo:      os.Getenv("MACHINIST_REPO"),
+				JobID:     os.Getenv("MACHINIST_JOB_ID"),
+				Output:    os.Getenv("MACHINIST_OUTPUT"),
+				Label:     label,
+				TeamLabel: os.Getenv("MACHINIST_TEAM_LABEL"),
+				Batch:     batch,
+				GH:        runGH,
+				Log:       options.stdout,
 			}
 			if template != "" {
 				loaded, err := ship.LoadIssueTemplate(".", control, template)
@@ -109,16 +111,17 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 					return err
 				}
 				return ship.FileWorkItems(command.Context(), ship.FileWorkItemsOptions{
-					Control:  control,
-					Repo:     repo,
-					Client:   client,
-					JobID:    fileOptions.JobID,
-					Output:   fileOptions.Output,
-					Template: fileOptions.Template,
-					Label:    label,
-					Type:     workItemType,
-					Batch:    batch,
-					Log:      options.stdout,
+					Control:   control,
+					Repo:      repo,
+					Client:    client,
+					JobID:     fileOptions.JobID,
+					Output:    fileOptions.Output,
+					Template:  fileOptions.Template,
+					Label:     label,
+					TeamLabel: fileOptions.TeamLabel,
+					Type:      workItemType,
+					Batch:     batch,
+					Log:       options.stdout,
 				})
 			}
 			return ship.FileIssues(command.Context(), fileOptions)

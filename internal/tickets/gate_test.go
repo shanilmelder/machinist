@@ -501,7 +501,7 @@ func TestWaitingTicketCountsBoardAndStatsSuccessRate(t *testing.T) {
 	_ = createTicket(t, store, "api:stats-active")
 
 	// Stats: JobCounts.Waiting == 1 (not in Done), and RunWaiting does NOT count as failed in SuccessRate.
-	stats, err := store.Stats(ctx, 7, "")
+	stats, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,10 @@ type RunOverrides struct {
 	OverrideBaseBranch bool
 	// OwnerUserID is who started the run by hand; the job is theirs. Empty
 	// leaves it to the automation's owner.
-	OwnerUserID     string
+	OwnerUserID string
+	// TeamID is the team of whoever started the run by hand. A scheduled
+	// run belongs to no team.
+	TeamID          string
 	Preset          string
 	Harness         string
 	OverrideHarness bool
@@ -309,6 +312,7 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		// Run by hand, the job is whoever ran it's; on schedule, the
 		// automation owner's.
 		OwnerUserID: cmp.Or(overrides.OwnerUserID, automation.OwnerUserID),
+		TeamID:      overrides.TeamID,
 		SourceKey:   "schedule:" + automation.Name + ":" + occurrence,
 	})
 }

@@ -120,7 +120,7 @@ func TestAControlPlaneAutoMergeRecordsHumanReviews(t *testing.T) {
 	}
 	pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
 	checkPRs(t, e)
-	stats, err := e.Store.Stats(t.Context(), 7, "")
+	stats, err := e.Store.Stats(t.Context(), 7, "", tickets.TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -581,7 +581,7 @@ func TestPRStewardRequeuesFailedCheckAndMergesWithoutCountingHumanReruns(t *test
 	if final.State != tickets.StateDone || final.PRState != tickets.PRMerged || len(pull.merged) != 1 || pull.merged[0] != "sha2" {
 		t.Fatalf("final = %+v, merged = %v", final, pull.merged)
 	}
-	stats, err := e.Store.Stats(t.Context(), 7, "")
+	stats, err := e.Store.Stats(t.Context(), 7, "", tickets.TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

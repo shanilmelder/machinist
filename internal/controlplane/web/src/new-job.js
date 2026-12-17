@@ -85,7 +85,7 @@ export function initialInputValues(pipeline, saved = null) {
 
 // runRequest is the body of POST /machinist/run for what the form holds. A job
 // started in a project names the project; the server knows its repository.
-export function runRequest({ key, project = "", pipeline, preset, repo = "", baseBranch = "", base_branch = "", prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "", kind = "" }) {
+export function runRequest({ key, project = "", pipeline, preset, repo = "", baseBranch = "", base_branch = "", prompt, inputs, pipelineInputs: declared, presetInputs: legacyDeclared, harness = "", model = "", kind = "", team = "" }) {
   const selectedPipeline = pipeline ?? preset;
   const declaredInputs = declared ?? legacyDeclared;
   const vars = repo ? { repo } : {};
@@ -108,6 +108,7 @@ export function runRequest({ key, project = "", pipeline, preset, repo = "", bas
   if (trimmedHarness) body.harness = trimmedHarness;
   if (trimmedModel) body.model = trimmedModel;
   if (kind === "bug") body.kind = "bug";
+  if (team) body.team = team;
   return body;
 }
 

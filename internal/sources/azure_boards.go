@@ -287,21 +287,57 @@ func (b *AzureBoards) tagger(ctx context.Context, id int) (string, time.Time, er
 	}
 	var actor string
 	var givenAt time.Time
+	for _, event := range tagEvents(updates) {
+		if !strings.EqualFold(event.Label, b.tag()) {
+			continue
+		}
+		actor, givenAt = "", event.At
+		if event.Added {
+			actor = event.Actor
+		}
+	}
+	return actor, givenAt, nil
+}
+
+// tagEvents are the tags a work item's updates put on and took off it,
+// oldest first, each by who made the update.
+func tagEvents(updates []azdo.WorkItemUpdate) []LabelEvent {
+	var events []LabelEvent
 	for _, update := range updates {
 		change, ok := update.Fields["System.Tags"]
 		if !ok {
 			continue
 		}
-		before := azdo.HasTag(azdo.SplitTags(fieldText(change.OldValue)), b.tag())
-		after := azdo.HasTag(azdo.SplitTags(fieldText(change.NewValue)), b.tag())
-		switch {
-		case after && !before:
-			actor, givenAt = update.RevisedByName(), update.ChangedAt()
-		case before && !after:
-			actor, givenAt = "", update.ChangedAt()
+		before := azdo.SplitTags(fieldText(change.OldValue))
+		after := azdo.SplitTags(fieldText(change.NewValue))
+		for _, tag := range after {
+			if !azdo.HasTag(before, tag) {
+				events = append(events, LabelEvent{Label: tag, Added: true, Actor: update.RevisedByName(), At: update.ChangedAt()})
+			}
+		}
+		for _, tag := range before {
+			if !azdo.HasTag(after, tag) {
+				events = append(events, LabelEvent{Label: tag, Actor: update.RevisedByName(), At: update.ChangedAt()})
+			}
 		}
 	}
-	return actor, givenAt, nil
+	return events
+}
+
+// LabelHistory reads every tag put on or taken off a work item, and by whom.
+func (b *AzureBoards) LabelHistory(ctx context.Context, issue string) ([]LabelEvent, error) {
+	_, id, err := parseBoardsIssue(issue)
+	if err != nil {
+		return nil, err
+	}
+	updates, err := b.Client.Updates(ctx, b.Organization, id)
+	if errors.Is(err, azdo.ErrLongHistory) {
+		return nil, ErrLongLabelHistory
+	}
+	if err != nil {
+		return nil, err
+	}
+	return tagEvents(updates), nil
 }
 
 func fieldText(value any) string {

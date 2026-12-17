@@ -231,17 +231,33 @@ func countJob(counts *JobCounts, state string) {
 	}
 }
 
-func repoClause(column, repo string, args []any) (string, []any) {
-	if repo == "" {
-		return "", args
+// jobScope is which jobs a figure counts: those of one repository, or every
+// repository when repo is empty, and of the teams the caller may see.
+type jobScope struct {
+	repo  string
+	teams TeamScope
+}
+
+// clause is the condition that keeps a query to the scope's jobs, for a
+// tickets table named with prefix (such as "t."), added to args.
+func (scope jobScope) clause(prefix string, args []any) (string, []any) {
+	where := ""
+	if scope.repo != "" {
+		where += " AND " + prefix + "repo=?"
+		args = append(args, scope.repo)
 	}
-	return " AND " + column + "=?", append(args, repo)
+	if clause, teams := teamScopeClause(scope.teams); clause != "" {
+		where += " AND " + strings.Replace(clause, "team_id", prefix+"team_id", 1)
+		args = append(args, teams...)
+	}
+	return where, args
 }
 
 // Stats summarises the jobs created and runs ended in the last days days,
 // today included. A non-empty repo restricts every figure (except Repositories)
 // to that repository.
-func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error) {
+func (s *Store) Stats(ctx context.Context, days int, repo string, teams TeamScope) (Stats, error) {
+	scope := jobScope{repo: repo, teams: teams}
 	now := s.now().UTC()
 	today := now.Truncate(24 * time.Hour)
 	first := today.AddDate(0, 0, 1-days)
@@ -259,7 +275,8 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		stats.Daily = append(stats.Daily, StatsDay{Day: day.Format(time.DateOnly), Steps: map[string]int{}})
 	}
 
-	repoRows, err := s.q().QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE repo<>'' ORDER BY repo`)
+	reposWhere, reposArgs := jobScope{teams: teams}.clause("", nil)
+	repoRows, err := s.q().QueryContext(ctx, `SELECT DISTINCT repo FROM tickets WHERE repo<>''`+reposWhere+` ORDER BY repo`, reposArgs...)
 	if err != nil {
 		return Stats{}, err
 	}
@@ -283,7 +300,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		return groups[name]
 	}
 
-	jobsWhere, jobsArgs := repoClause("repo", repo, []any{stamp(first)})
+	jobsWhere, jobsArgs := scope.clause("", []any{stamp(first)})
 	jobs, err := s.q().QueryContext(ctx, `SELECT substr(created_at,1,10),state,agent,repo,origin FROM tickets WHERE created_at>=?`+jobsWhere, jobsArgs...)
 	if err != nil {
 		return Stats{}, err
@@ -306,7 +323,7 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		return Stats{}, err
 	}
 
-	runsWhere, runsArgs := repoClause("t.repo", repo, []any{stamp(first)})
+	runsWhere, runsArgs := scope.clause("t.", []any{stamp(first)})
 	runs, err := s.q().QueryContext(ctx, `SELECT r.status,r.queued_at,r.started_at,r.ended_at,
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
@@ -409,10 +426,10 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 		stats.SuccessRate = &rate
 	}
 	stats.RunMillis, stats.WaitMillis = spread(lengths), spread(waits)
-	if err := s.pullRequestStats(ctx, &stats, first, repo, index, presets, repos, sources); err != nil {
+	if err := s.pullRequestStats(ctx, &stats, first, scope, index, presets, repos, sources); err != nil {
 		return Stats{}, err
 	}
-	if err := s.mergeGateStats(ctx, &stats, first, repo); err != nil {
+	if err := s.mergeGateStats(ctx, &stats, first, scope); err != nil {
 		return Stats{}, err
 	}
 	if stats.PRs.Merged > 0 && stats.HasCost {
@@ -422,16 +439,16 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 	stats.Presets = groups(presets, presetLengths)
 	stats.Repos = groups(repos, repoLengths)
 	stats.Sources = groups(sources, sourceLengths)
-	if err := s.monthSpendStats(ctx, &stats, now, repo); err != nil {
+	if err := s.monthSpendStats(ctx, &stats, now, scope); err != nil {
 		return Stats{}, err
 	}
-	if err := s.stewardStats(ctx, &stats, first, repo); err != nil {
+	if err := s.stewardStats(ctx, &stats, first, scope); err != nil {
 		return Stats{}, err
 	}
-	if err := s.stepStats(ctx, &stats, first, repo, index); err != nil {
+	if err := s.stepStats(ctx, &stats, first, scope, index); err != nil {
 		return Stats{}, err
 	}
-	if err := s.modelStats(ctx, &stats, first, repo); err != nil {
+	if err := s.modelStats(ctx, &stats, first, scope); err != nil {
 		return Stats{}, err
 	}
 	return stats, nil
@@ -439,13 +456,13 @@ func (s *Store) Stats(ctx context.Context, days int, repo string) (Stats, error)
 
 // stewardStats counts PR Steward automatic retries across tickets created or
 // updated in the range and merged pull requests rescued by PR Steward in the range.
-func (s *Store) stewardStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
+func (s *Store) stewardStats(ctx context.Context, stats *Stats, first time.Time, scope jobScope) error {
 	since := stamp(first)
-	retriesWhere, retriesArgs := repoClause("repo", repo, []any{since, since})
+	retriesWhere, retriesArgs := scope.clause("", []any{since, since})
 	if err := s.q().QueryRowContext(ctx, `SELECT COALESCE(SUM(COALESCE(steward_retries,0)),0) FROM tickets WHERE (updated_at>=? OR created_at>=?)`+retriesWhere, retriesArgs...).Scan(&stats.Steward.Retries); err != nil {
 		return err
 	}
-	rescuedWhere, rescuedArgs := repoClause("repo", repo, []any{since})
+	rescuedWhere, rescuedArgs := scope.clause("", []any{since})
 	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE merged_at>=? AND COALESCE(steward_retries,0)>0`+rescuedWhere, rescuedArgs...).Scan(&stats.Steward.Rescued); err != nil {
 		return err
 	}
@@ -454,10 +471,10 @@ func (s *Store) stewardStats(ctx context.Context, stats *Stats, first time.Time,
 
 // monthSpendStats computes calendar UTC month-to-date spend, tokens,
 // unknown-cost runs, and merged PRs.
-func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time, repo string) error {
+func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time, scope jobScope) error {
 	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 	mtd := MonthSpend{Month: monthStart.Format("2006-01")}
-	runsWhere, runsArgs := repoClause("t.repo", repo, []any{stamp(monthStart)})
+	runsWhere, runsArgs := scope.clause("t.", []any{stamp(monthStart)})
 	rows, err := s.q().QueryContext(ctx, `SELECT
   COALESCE(r.tokens,(SELECT CAST(SUM(s.tokens) AS BIGINT) FROM run_stages s WHERE s.run=r.id),0),
   COALESCE(r.cost,(SELECT SUM(s.cost) FROM run_stages s WHERE s.run=r.id)),
@@ -488,7 +505,7 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 		return err
 	}
 
-	mergedWhere, mergedArgs := repoClause("repo", repo, []any{stamp(monthStart)})
+	mergedWhere, mergedArgs := scope.clause("", []any{stamp(monthStart)})
 	if err := s.q().QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE merged_at>=?`+mergedWhere, mergedArgs...).Scan(&mtd.MergedPRs); err != nil {
 		return err
 	}
@@ -504,9 +521,9 @@ func (s *Store) monthSpendStats(ctx context.Context, stats *Stats, now time.Time
 // Every number comes from times Machinist stored: when the job was created,
 // when GitHub says its pull request opened and merged, when the first person
 // reviewed it, and when someone replied or ran it again.
-func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.Time, repo string, index map[string]int, presets, repos, sources map[string]*StatsGroup) error {
+func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.Time, scope jobScope, index map[string]int, presets, repos, sources map[string]*StatsGroup) error {
 	since := stamp(first)
-	openedWhere, openedArgs := repoClause("repo", repo, []any{since})
+	openedWhere, openedArgs := scope.clause("", []any{since})
 	opened, err := s.q().QueryContext(ctx, `SELECT substr(pr_opened_at,1,10),merged_at IS NOT NULL FROM tickets WHERE pr_opened_at>=?`+openedWhere, openedArgs...)
 	if err != nil {
 		return err
@@ -542,7 +559,7 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 		return groups[name]
 	}
 
-	mergedWhere, mergedArgs := repoClause("repo", repo, []any{since})
+	mergedWhere, mergedArgs := scope.clause("", []any{since})
 	merged, err := s.q().QueryContext(ctx, `SELECT created_at,pr_opened_at,first_review_at,merged_at,COALESCE(human_reviews,0),agent,repo,origin FROM tickets WHERE merged_at>=?`+mergedWhere, mergedArgs...)
 	if err != nil {
 		return err
@@ -586,7 +603,7 @@ func (s *Store) pullRequestStats(ctx context.Context, stats *Stats, first time.T
 	stats.Cycle.ToMerge, stats.Cycle.ToPR = spread(toMerge), spread(toPR)
 	stats.Cycle.ToReview, stats.Cycle.ReviewToMerge = spread(toReview), spread(reviewToMerge)
 
-	touchesWhere, touchesArgs := repoClause("t.repo", repo, []any{since})
+	touchesWhere, touchesArgs := scope.clause("t.", []any{since})
 	touches, err := s.q().QueryContext(ctx, `SELECT substr(t.merged_at,1,10),h.kind,COUNT(*) FROM human_touches h JOIN tickets t ON t.id=h.ticket_id
   WHERE t.merged_at>=? AND h.at<=t.merged_at`+touchesWhere+` GROUP BY 1,2`, touchesArgs...)
 	if err != nil {
@@ -626,8 +643,8 @@ const tripwireReasonPrefix = "Tripwire:"
 
 // mergeGateStats summarises merge-gate verdicts recorded on tickets created in
 // the selected range.
-func (s *Store) mergeGateStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
-	where, args := repoClause("repo", repo, []any{stamp(first)})
+func (s *Store) mergeGateStats(ctx context.Context, stats *Stats, first time.Time, scope jobScope) error {
+	where, args := scope.clause("", []any{stamp(first)})
 	rows, err := s.q().QueryContext(ctx, `SELECT COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(pr_state,''),merged_at IS NOT NULL,COALESCE(human_reviews,0),first_review_at IS NOT NULL
   FROM tickets WHERE created_at>=? AND COALESCE(merge_gate_decision,'')<>''`+where, args...)
 	if err != nil {
@@ -677,8 +694,8 @@ func (s *Store) mergeGateStats(ctx context.Context, stats *Stats, first time.Tim
 // stepStats counts the agent steps that ran, by the day their run ended. A
 // step that ran no agent, such as a shell checkout or a revise that had
 // nothing to do, records no agents and is left out.
-func (s *Store) stepStats(ctx context.Context, stats *Stats, first time.Time, repo string, index map[string]int) error {
-	where, args := repoClause("t.repo", repo, []any{stamp(first), protocol.StageSkipped})
+func (s *Store) stepStats(ctx context.Context, stats *Stats, first time.Time, scope jobScope, index map[string]int) error {
+	where, args := scope.clause("t.", []any{stamp(first), protocol.StageSkipped})
 	rows, err := s.q().QueryContext(ctx, `SELECT substr(r.ended_at,1,10),s.name,COUNT(*) FROM run_stages s
   JOIN runs r ON r.id=s.run JOIN tickets t ON t.id=r.ticket_id
   WHERE r.ended_at>=? AND s.state<>? AND s.agents<>''`+where+` GROUP BY 1,2`, args...)
@@ -747,8 +764,8 @@ type modelAccum struct {
 // (step, harness, model). When a single stage ran multiple distinct
 // (harness, model) pairs, its tokens and cost are split evenly across them so
 // totals across models are never double-counted.
-func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, repo string) error {
-	where, args := repoClause("t.repo", repo, []any{stamp(first), protocol.StageSkipped})
+func (s *Store) modelStats(ctx context.Context, stats *Stats, first time.Time, scope jobScope) error {
+	where, args := scope.clause("t.", []any{stamp(first), protocol.StageSkipped})
 	rows, err := s.q().QueryContext(ctx, `SELECT r.id,t.id,s.name,s.state,s.tokens,s.cost,s.cost_unknown,s.duration_millis,s.agents,
   t.pr_opened_at IS NOT NULL OR t.merged_at IS NOT NULL,
   t.merged_at IS NOT NULL,
