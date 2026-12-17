@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -24,7 +25,10 @@ func (Claude) Command(request Request) ([]string, string) {
 	if request.AllowedTools != nil {
 		permissions = []string{"--permission-mode", "dontAsk", "--allowedTools", strings.Join(request.AllowedTools, ",")}
 	}
-	args := append([]string{"claude", "--print", "--verbose", "--output-format", "stream-json"}, permissions...)
+	// Partial messages let Format say the model is still at work during a
+	// long turn, such as writing a large file in one tool call, which would
+	// otherwise print nothing until it ends and look like a hung step.
+	args := append([]string{"claude", "--print", "--verbose", "--output-format", "stream-json", "--include-partial-messages"}, permissions...)
 	args = append(args, "--setting-sources", "project", "--strict-mcp-config", "--append-system-prompt", request.System)
 	if request.Model != "" {
 		args = append(args, "--model", request.Model)
@@ -42,7 +46,7 @@ func (Claude) Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) { ret
 
 // claudeEvents are the event types Claude Code's stream-json writes. A JSON
 // line of any other type is not Claude Code's, so it passes through.
-var claudeEvents = map[string]bool{"system": true, "assistant": true, "user": true, "result": true, "rate_limit_event": true}
+var claudeEvents = map[string]bool{"system": true, "assistant": true, "user": true, "result": true, "rate_limit_event": true, "stream_event": true}
 
 type event struct {
 	Type    string `json:"type"`
@@ -67,6 +71,22 @@ type event struct {
 		Type        string  `json:"rateLimitType"`
 		Utilization float64 `json:"utilization"`
 	} `json:"rate_limit_info"`
+	Stream streamEvent `json:"event"`
+}
+
+// streamEvent is one piece of a message as the model writes it, which Claude
+// Code passes on with --include-partial-messages.
+type streamEvent struct {
+	Type         string `json:"type"`
+	ContentBlock struct {
+		Type string `json:"type"`
+		Name string `json:"name"`
+	} `json:"content_block"`
+	Delta struct {
+		Text        string `json:"text"`
+		Thinking    string `json:"thinking"`
+		PartialJSON string `json:"partial_json"`
+	} `json:"delta"`
 }
 
 type block struct {
@@ -81,12 +101,20 @@ type block struct {
 // Format copies Claude Code's stream-json output from r to w as readable
 // lines. cwd shortens file paths in actions.
 func Format(r io.Reader, w io.Writer, cwd string) (*Usage, error) {
+	return formatClaude(r, w, cwd, time.Now)
+}
+
+func formatClaude(r io.Reader, w io.Writer, cwd string, now func() time.Time) (*Usage, error) {
 	var usage *Usage
 	var model string
+	turn := turnProgress{now: now, cwd: cwd}
 	err := eachLine(r, w, cwd, func(line string) ([]string, bool) {
 		var parsed event
 		if json.Unmarshal([]byte(line), &parsed) != nil || !claudeEvents[parsed.Type] {
 			return nil, false
+		}
+		if parsed.Type == "stream_event" {
+			return turn.update(parsed.Stream), true
 		}
 		if parsed.Type == "system" && parsed.Subtype == "init" && parsed.Model != "" {
 			model = parsed.Model
@@ -140,6 +168,95 @@ func describe(e event, cwd string) []string {
 		return []string{summary}
 	}
 	return nil
+}
+
+// progressEvery is how often a turn still being written is reported: well
+// inside a step's idle timeout, which is 15 minutes unless the step sets one.
+const progressEvery = time.Minute
+
+// toolInputPeek is how much of a tool call's input is kept to name what the
+// call is about: its file path or command come first.
+const toolInputPeek = 4 << 10
+
+var inputField = regexp.MustCompile(`"(file_path|notebook_path|command|pattern|url|query|description)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+
+// turnProgress follows the message the model is writing and, once a minute,
+// says what it is writing and how far it has got. Without it a long turn
+// prints nothing until it ends.
+type turnProgress struct {
+	now     func() time.Time
+	cwd     string
+	started time.Time
+	noticed time.Time
+	written int
+	block   string
+	tool    string
+	input   []byte
+}
+
+func (t *turnProgress) update(e streamEvent) []string {
+	switch e.Type {
+	case "message_start":
+		t.started, t.noticed, t.written = t.now(), t.now(), 0
+		t.block = ""
+	case "content_block_start":
+		t.block, t.tool, t.input = e.ContentBlock.Type, e.ContentBlock.Name, t.input[:0]
+	case "content_block_delta":
+		if t.started.IsZero() {
+			t.started, t.noticed = t.now(), t.now()
+		}
+		t.written += len(e.Delta.Text) + len(e.Delta.Thinking) + len(e.Delta.PartialJSON)
+		if t.block == "tool_use" && len(t.input) < toolInputPeek {
+			t.input = append(t.input, e.Delta.PartialJSON...)
+		}
+		if now := t.now(); now.Sub(t.noticed) >= progressEvery {
+			t.noticed = now
+			return []string{t.describe(now)}
+		}
+	}
+	return nil
+}
+
+func (t *turnProgress) describe(now time.Time) string {
+	var doing string
+	switch t.block {
+	case "thinking", "redacted_thinking":
+		doing = "thinking"
+	case "tool_use":
+		doing = "preparing: " + action(block{Name: t.tool, Input: t.peekInput()}, t.cwd)
+	default:
+		doing = "writing"
+	}
+	so := (now.Sub(t.started)).Round(time.Second).String() + " so far"
+	if t.written > 0 {
+		so = fmt.Sprintf("%s characters, %s", thousands(t.written), so)
+	}
+	return fmt.Sprintf("Still %s (%s)", doing, so)
+}
+
+// peekInput reads the fields that name a tool call from the start of its
+// input, which is not yet whole JSON.
+func (t *turnProgress) peekInput() map[string]any {
+	input := map[string]any{}
+	for _, match := range inputField.FindAllSubmatch(t.input, -1) {
+		var value string
+		if json.Unmarshal([]byte(`"`+string(match[2])+`"`), &value) == nil {
+			input[string(match[1])] = value
+		}
+	}
+	return input
+}
+
+func thousands(n int) string {
+	digits := fmt.Sprint(n)
+	var out strings.Builder
+	for i, digit := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			out.WriteByte(',')
+		}
+		out.WriteRune(digit)
+	}
+	return out.String()
 }
 
 // rateLimit says when Claude Code is near or over its rate limit. Within the
