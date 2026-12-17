@@ -243,6 +243,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A Claude Code step no longer looks hung, and is no longer stopped by its `idle_timeout`, while
+  the model spends a long turn thinking or writing a large file. Once a minute its log says what
+  it is doing and how far it has got: `Still preparing: Write plan.md (48,210 characters, 6m0s so
+  far)`. See [Pipelines](docs/factory.md#pipelines)
 - A later batch of a plan filed in batches tells the planner the plan may have at most 300 tasks
   and where a rewritten outline must end. Planners rewriting the outline of a plan near the
   limit used to add a few tasks, and every retry failed with "the plan has 303 tasks". A batch

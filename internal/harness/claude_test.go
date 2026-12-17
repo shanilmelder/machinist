@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const stream = `{"type":"system","subtype":"init","model":"claude-sonnet","cwd":"/work"}
@@ -203,5 +204,65 @@ func TestAgyFormatTurnsFileLinksIntoPathsInACutOffAnswer(t *testing.T) {
 	}
 	if want := "Changing [retry.go](internal/retry.go)\n"; out.String() != want {
 		t.Fatalf("got %q, want %q", out.String(), want)
+	}
+}
+
+// tickingReader gives one line a read, and moves the clock on at each "tick".
+// Format reads again only once it has handled the line before, so each tick
+// lands between the lines around it.
+type tickingReader struct {
+	lines []string
+	clock *time.Time
+}
+
+func (r *tickingReader) Read(p []byte) (int, error) {
+	for len(r.lines) > 0 {
+		line := r.lines[0]
+		r.lines = r.lines[1:]
+		tick, ok := strings.CutPrefix(line, "tick ")
+		if !ok {
+			return copy(p, line+"\n"), nil
+		}
+		step, err := time.ParseDuration(tick)
+		if err != nil {
+			return 0, err
+		}
+		*r.clock = r.clock.Add(step)
+	}
+	return 0, io.EOF
+}
+
+func TestFormatSaysALongTurnIsStillBeingWritten(t *testing.T) {
+	clock := time.Date(2026, 12, 15, 18, 55, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
+	lines := []string{
+		`{"type":"stream_event","event":{"type":"message_start"}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Plan the backlog."}}}`,
+		"tick 70s",
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"More."}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","name":"Write","input":{}}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"file_pa"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"th\": \"/work/plan.md\", \"content\": \"# Plan"}}}`,
+		"tick 30s",
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":" one"}}}`,
+		"tick 40s",
+		`{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":" two"}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_stop","index":1}}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Write","input":{"file_path":"/work/plan.md"}}]}}`,
+	}
+	reader := &tickingReader{lines: lines, clock: &clock}
+	var out bytes.Buffer
+	if _, err := formatClaude(reader, &out, "/work", now); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join([]string{
+		"Still thinking (22 characters, 1m10s so far)",
+		"Still preparing: Write plan.md (79 characters, 2m20s so far)",
+		"▸ Write plan.md",
+		"",
+	}, "\n")
+	if out.String() != want {
+		t.Fatalf("got:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
