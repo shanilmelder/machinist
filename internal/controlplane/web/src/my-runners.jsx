@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, LoaderCircle, Plus, Trash2, X } from "lucide-react";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
-import { runnerOnline } from "./runners.jsx";
+import { RunnerStatusPill, runnerStatus } from "./runners.jsx";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { copyText } from "@/lib/clipboard";
@@ -158,14 +158,14 @@ function NewRunnerReveal({ created, onDone }) {
   </section>;
 }
 
-function MyRunnerRow({ runner, online, busy, activeAction, confirming, onToggleShareable, onAskRemove, onCancel, onRemove }) {
+function MyRunnerRow({ runner, status, busy, activeAction, confirming, onToggleShareable, onAskRemove, onCancel, onRemove }) {
   const removing = activeAction === "remove";
   const sharing = activeAction === "share";
   const contact = runner.last_contact || runner.last_used_at;
   return <li className="settings-row">
     <div className="settings-row-main">
       <strong>{runner.name}</strong>
-      <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : contact ? "Not responding" : "Not connected yet"}</span>
+      <RunnerStatusPill status={status} />
       {runner.shareable && <span className="pill pill-info" title={shareableHint}>Shareable</span>}
     </div>
     <div className="token-actions">
@@ -254,9 +254,12 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
     }
   }
 
-  const online = runner => {
+  const status = runner => {
     const known = fleet.find(entry => entry.name === runner.name);
-    return Boolean(known && runnerOnline(known));
+    if (known) return runnerStatus(known);
+    return runner.last_used_at
+      ? { label: "Not responding", tone: "pill pill-warning", live: false }
+      : { label: "Not connected yet", tone: "pill pill-warning", live: false };
   };
   const creatingBusy = busyAction?.kind === "create";
   return <section className="my-runners" aria-labelledby="my-runners-title">
@@ -294,7 +297,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
     {runners?.length > 0 && <ul className="list" aria-label="My runners">{runners.map(runner => <MyRunnerRow
       key={runner.name}
       runner={runner}
-      online={online(runner)}
+      status={status(runner)}
       busy={busy}
       activeAction={busyAction?.name === runner.name ? busyAction.kind : ""}
       confirming={confirming === runner.name}

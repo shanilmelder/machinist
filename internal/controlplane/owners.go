@@ -60,9 +60,11 @@ func signedInUser(w http.ResponseWriter, r *http.Request) (Principal, bool) {
 // MyRunner is one of the signed-in person's runners.
 type MyRunner struct {
 	tickets.PersonalRunner
-	// Online is true when the runner asked for work recently.
+	// Online is true when the runner asked for work recently and has not
+	// said it stopped since.
 	Online      bool       `json:"online"`
 	LastContact *time.Time `json:"last_contact,omitempty"`
+	StoppedAt   *time.Time `json:"stopped_at,omitempty"`
 }
 
 // myRunners lists the signed-in person's runners, with whether each is online.
@@ -75,16 +77,18 @@ func (s *Server) myRunners(ctx context.Context, userID string) ([]MyRunner, erro
 	if err != nil {
 		return nil, err
 	}
-	contact := make(map[string]time.Time, len(fleet))
+	known := make(map[string]tickets.Runner, len(fleet))
 	for _, runner := range fleet {
-		contact[runner.Name] = runner.LastContact
+		known[runner.Name] = runner
 	}
 	views := make([]MyRunner, 0, len(owned))
 	for _, runner := range owned {
 		view := MyRunner{PersonalRunner: runner}
-		if at, ok := contact[runner.Name]; ok && !at.IsZero() {
+		if found, ok := known[runner.Name]; ok && !found.LastContact.IsZero() {
+			at := found.LastContact
 			view.LastContact = &at
-			view.Online = s.now().Sub(at) < runnerWindow
+			view.StoppedAt = found.StoppedAt
+			view.Online = s.runnerOnline(found)
 		}
 		views = append(views, view)
 	}

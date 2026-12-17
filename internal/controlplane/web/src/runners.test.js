@@ -22,6 +22,12 @@ test("Runners shows each runner and when it last made contact", async context =>
   assert.equal(runnerStartCommand, "machinist runner start");
   const html = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [{ name: "mac-mini", last_contact: new Date().toISOString() }, { name: "lost", last_contact: "2026-01-01T00:00:00Z" }] }));
   for (const want of [/mac-mini/, /Online/, /Not responding/, /Last contact/, /1 of 2 online, 0 of 1 slot busy/]) assert.match(html, want);
+  // A runner that said it stopped is offline at once, and says so plainly.
+  assert.equal(runnerOnline({ last_contact: "2026-10-15T19:59:50Z", stopped_at: "2026-10-15T19:59:55Z" }, now), false);
+  const stopped = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [{ name: "desktop", last_contact: new Date().toISOString(), stopped_at: new Date().toISOString() }] }));
+  assert.match(stopped, /Stopped/);
+  assert.doesNotMatch(stopped, /Not responding|>Online</);
+  assert.match(stopped, /0 of 1 online/);
   const emptyAdmin = renderToStaticMarkup(React.createElement(RunnersPage, { loaded: true, runners: [], role: "admin" }));
   assert.match(emptyAdmin, /href="#\/settings\/tokens"/);
   assert.match(emptyAdmin, /machinist runner start/);

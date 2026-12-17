@@ -33,7 +33,8 @@ var repositoryName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-
 const docs = "https://github.com/owainlewis/machinist/blob/main/docs/"
 
 // runnerWindow is how recently a runner must have made contact to count as
-// online. Runners poll every few seconds and send a heartbeat every 30.
+// online. Runners poll every few seconds and send a heartbeat every 30. A
+// runner that shuts down cleanly says so, and is offline at once.
 const runnerWindow = 90 * time.Second
 
 // SetupCheck is one line of the setup checklist.
@@ -112,7 +113,7 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	}
 	online := []string{}
 	for _, runner := range runners {
-		if s.now().Sub(runner.LastContact) < runnerWindow {
+		if s.runnerOnline(runner) {
 			online = append(online, runner.Name)
 		}
 	}
@@ -121,7 +122,7 @@ func (s *Server) setup(ctx context.Context, refresh bool) (Setup, error) {
 	case len(online) > 0:
 		runnerCheck.Detail = fmt.Sprintf("%s online.", strings.Join(online, ", "))
 	case len(runners) > 0:
-		runnerCheck.Detail = "No runner has made contact in the last 90 seconds."
+		runnerCheck.Detail = "No runner is online: each has stopped or made no contact in the last 90 seconds."
 		runnerCheck.Fix = "Start one with machinist runner start, and check it with machinist runner check --repo <owner/name>."
 	default:
 		runnerCheck.Detail = "No runner has connected yet."

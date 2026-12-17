@@ -25,6 +25,7 @@ type fakeControlPlane struct {
 	mu          sync.Mutex
 	queue       []string
 	polls       atomic.Int64
+	stopped     atomic.Int64
 	poll        protocol.PollRequest
 	token       string
 	heartbeat   func() (int, protocol.HeartbeatResponse)
@@ -58,6 +59,9 @@ func (f *fakeControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id := f.queue[0]
 		f.queue = f.queue[1:]
 		_ = json.NewEncoder(w).Encode(runner.RunRequest{RunID: id, Preset: "default", GitHubToken: f.githubToken})
+	case strings.HasSuffix(r.URL.Path, "/runners/stopped"):
+		f.stopped.Add(1)
+		w.WriteHeader(http.StatusNoContent)
 	case strings.HasSuffix(r.URL.Path, "/github-token"):
 		_ = json.NewEncoder(w).Encode(protocol.GitHubToken{Token: "fresh-for-" + strings.Split(r.URL.Path, "/")[4]})
 	case strings.HasSuffix(r.URL.Path, "/heartbeat"):
@@ -939,4 +943,51 @@ func TestRetryBoundsAndNonRetryableErrors(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestDaemonTellsTheControlPlaneItStopped(t *testing.T) {
+	plane := newFakeControlPlane()
+	_, cancel := startDaemon(t, plane, 2, executorFunc(func(context.Context, runner.RunRequest) runner.RunResult {
+		return runner.RunResult{}
+	}))
+	deadline := time.Now().Add(10 * time.Second)
+	for plane.polls.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := plane.stopped.Load(); got != 0 {
+		t.Fatalf("said stopped %d times while running", got)
+	}
+	cancel()
+	for plane.stopped.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := plane.stopped.Load(); got != 1 {
+		t.Fatalf("said stopped %d times on shutdown, want once", got)
+	}
+}
+
+func TestDaemonStopsQuietlyOnAControlPlaneWithoutStopped(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/runners/poll") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(server.Close)
+	log := &lockedBuffer{}
+	daemon := &Daemon{
+		config:       config.Runner{DataDirectory: t.TempDir(), Slots: 1},
+		client:       NewClient(server.URL, "runner-token"),
+		log:          log,
+		pollInterval: 5 * time.Millisecond,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := daemon.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if log.String() != "" {
+		t.Fatalf("logged on an old control plane:\n%s", log.String())
+	}
 }

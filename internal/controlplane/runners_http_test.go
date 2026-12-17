@@ -426,3 +426,55 @@ func TestPollRecordsLabelsAndSurfacesMissingRunsOnLabels(t *testing.T) {
 		t.Fatalf("claim = %d: %s", resp.StatusCode, body)
 	}
 }
+
+// A runner that says it is shutting down is offline at once, and its next
+// poll brings it back.
+func TestStoppedRunnerIsOfflineUntilItPollsAgain(t *testing.T) {
+	f := newFixture(t)
+	poll := func() {
+		t.Helper()
+		if response, body := f.call(t, http.MethodPost, "/api/v1/runners/poll", f.token, protocol.PollRequest{Harnesses: []string{protocol.StepsHarness}}); response.StatusCode != http.StatusNoContent {
+			t.Fatalf("poll = %d: %s", response.StatusCode, body)
+		}
+	}
+	stop := func() {
+		t.Helper()
+		if response, body := f.call(t, http.MethodPost, "/api/v1/runners/stopped", f.token, struct{}{}); response.StatusCode != http.StatusNoContent {
+			t.Fatalf("stopped = %d: %s", response.StatusCode, body)
+		}
+	}
+	online := func() []string {
+		t.Helper()
+		runners, _, err := f.store.Fleet(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, runner := range f.server.onlineRunners(runners) {
+			names = append(names, runner.Name)
+		}
+		return names
+	}
+
+	// A runner that never polled has nothing to mark.
+	stop()
+	poll()
+	if got := online(); !slices.Equal(got, []string{"runner-1"}) {
+		t.Fatalf("online after a poll = %v", got)
+	}
+	stop()
+	if got := online(); len(got) != 0 {
+		t.Fatalf("online after stopping = %v", got)
+	}
+	response, body := f.call(t, http.MethodGet, "/api/v1/runners", f.token, nil)
+	if response.StatusCode != http.StatusOK || !strings.Contains(string(body), `"stopped_at":`) {
+		t.Fatalf("runners list = %d: %s", response.StatusCode, body)
+	}
+	if response, body := f.call(t, http.MethodPost, "/api/v1/runners/stopped", "", struct{}{}); response.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("stopped without a token = %d: %s", response.StatusCode, body)
+	}
+	poll()
+	if got := online(); !slices.Equal(got, []string{"runner-1"}) {
+		t.Fatalf("online after polling again = %v", got)
+	}
+}

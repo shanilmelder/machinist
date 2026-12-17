@@ -53,6 +53,21 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request, tokenName string) 
 	writeJSON(w, http.StatusOK, run)
 }
 
+// runnerStopped marks the runner stopped when it says it is shutting down, so
+// it is offline at once rather than when its last contact ages. Its next poll
+// or heartbeat starts it again.
+func (s *Server) runnerStopped(w http.ResponseWriter, r *http.Request, tokenName string) {
+	err := s.store.StopRunner(r.Context(), tokenName)
+	if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+		writeRunError(w, err)
+		return
+	}
+	if err == nil {
+		fmt.Fprintf(s.log, "machinist: runner %q stopped\n", tokenName)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 	runners, queue, err := s.store.Fleet(r.Context())
 	if err != nil {
@@ -188,11 +203,17 @@ func allowingImages(runners []tickets.Runner, images []string) (kept []tickets.R
 	return nil, missing
 }
 
-// onlineRunners keeps the runners that made contact recently.
+// runnerOnline reports whether a runner made contact recently and has not
+// said it stopped since.
+func (s *Server) runnerOnline(runner tickets.Runner) bool {
+	return runner.StoppedAt == nil && s.now().Sub(runner.LastContact) < runnerWindow
+}
+
+// onlineRunners keeps the runners that are online.
 func (s *Server) onlineRunners(runners []tickets.Runner) []tickets.Runner {
 	var online []tickets.Runner
 	for _, runner := range runners {
-		if s.now().Sub(runner.LastContact) < runnerWindow {
+		if s.runnerOnline(runner) {
 			online = append(online, runner)
 		}
 	}

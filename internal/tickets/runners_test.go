@@ -243,3 +243,67 @@ func TestQueuedSpecsCountsWaitingRunsByPreset(t *testing.T) {
 		t.Fatalf("specs = %+v", specs)
 	}
 }
+
+func TestStopRunnerMarksItStoppedUntilItMakesContact(t *testing.T) {
+	store := openStore(t)
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	store.SetClock(func() time.Time { return now })
+	for _, name := range []string{"desktop", "laptop"} {
+		if err := store.RecordRunner(t.Context(), name, "docker", []string{"claude"}, nil, 1, true, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(5 * time.Second)
+	if err := store.StopRunner(t.Context(), "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.StopRunner(t.Context(), "nobody"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stopping an unknown runner: err = %v", err)
+	}
+	stoppedAt := func(name string) *time.Time {
+		t.Helper()
+		runners, _ := fleet(t, store)
+		for _, runner := range runners {
+			if runner.Name == name {
+				return runner.StoppedAt
+			}
+		}
+		t.Fatalf("no runner %q", name)
+		return nil
+	}
+	if at := stoppedAt("desktop"); at == nil || !at.Equal(now) {
+		t.Fatalf("desktop stopped_at = %v, want %v", at, now)
+	}
+	if at := stoppedAt("laptop"); at != nil {
+		t.Fatalf("laptop stopped_at = %v, want none", at)
+	}
+
+	// A stopped runner can be removed at once, though its last contact is recent.
+	onlineSince := now.Add(-time.Minute)
+	if err := store.RemoveRunner(t.Context(), "laptop", onlineSince); !errors.Is(err, ErrRunnerOnline) {
+		t.Fatalf("removing a running runner: err = %v", err)
+	}
+	if err := store.TouchRunner(t.Context(), "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if at := stoppedAt("desktop"); at != nil {
+		t.Fatalf("a heartbeat left desktop stopped at %v", at)
+	}
+	if err := store.StopRunner(t.Context(), "desktop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RemoveRunner(t.Context(), "desktop", onlineSince); err != nil {
+		t.Fatalf("removing a stopped runner: %v", err)
+	}
+
+	// Asking for work again starts it.
+	if err := store.StopRunner(t.Context(), "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordRunner(t.Context(), "laptop", "docker", []string{"claude"}, nil, 1, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if at := stoppedAt("laptop"); at != nil {
+		t.Fatalf("a poll left laptop stopped at %v", at)
+	}
+}

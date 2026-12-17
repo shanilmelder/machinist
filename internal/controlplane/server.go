@@ -698,6 +698,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /machinist/jobs/{id}/approve", s.requireScope(tickets.ScopeRun, s.teamJob(s.approveJob)))
 	mux.HandleFunc("POST /machinist/jobs/{id}/deny", s.requireScope(tickets.ScopeRun, s.teamJob(s.denyJob)))
 	mux.HandleFunc("POST /api/v1/runners/poll", s.requireRunner(s.poll))
+	mux.HandleFunc("POST /api/v1/runners/stopped", s.requireRunner(s.runnerStopped))
 	mux.HandleFunc("POST /api/v1/runners/mcp-discovery", s.requireRunner(s.pollMCPDiscovery))
 	mux.HandleFunc("POST /api/v1/runners/mcp-discovery/result", s.requireRunner(s.finishMCPDiscovery))
 	mux.HandleFunc("GET /api/v1/runners", s.requireScope(tickets.ScopeRead, s.listRunners))

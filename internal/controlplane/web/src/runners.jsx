@@ -12,7 +12,8 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { copyText } from "@/lib/clipboard";
 
-// A runner sends a heartbeat every 30 seconds while it is running work.
+// A runner sends a heartbeat every 30 seconds while it is running work. One
+// that shuts down cleanly says so, and is offline at once.
 const onlineWindowMillis = 90_000;
 const kinds = { local: "Local", kubernetes: "Kubernetes", docker: "Docker" };
 
@@ -55,7 +56,19 @@ export function runnerImages(runner) {
 }
 
 export function runnerOnline(runner, now = Date.now()) {
-  return now - Date.parse(runner.last_contact) < onlineWindowMillis;
+  return !runner.stopped_at && now - Date.parse(runner.last_contact) < onlineWindowMillis;
+}
+
+// runnerStatus is the pill a runner shows: online, stopped when it said it was
+// shutting down, or not responding when it went quiet without saying so.
+export function runnerStatus(runner, now = Date.now()) {
+  if (runnerOnline(runner, now)) return { label: "Online", tone: "pill pill-success", live: true };
+  if (runner.stopped_at) return { label: "Stopped", tone: "pill", live: false };
+  return { label: "Not responding", tone: "pill pill-warning", live: false };
+}
+
+export function RunnerStatusPill({ status }) {
+  return <span className={status.tone}><span className="live-dot" data-live={status.live || undefined} aria-hidden="true" />{status.label}</span>;
 }
 
 export function elapsed(since, now = Date.now()) {
@@ -191,7 +204,6 @@ function RemoveRunner({ runner, onRemoved, onSignedOut }) {
 }
 
 function Runner({ runner, canRemove, onChange, onSignedOut }) {
-  const online = runnerOnline(runner);
   const jobs = runner.jobs || [];
   const slots = runner.slots || 1;
   const kindLabel = runnerKindLabel(runner.kind);
@@ -202,7 +214,7 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
       <span className="runner-name"><strong>{runner.name}</strong>{kindLabel && <span className="ticket-meta">{kindLabel}</span>}{runnerHarnesses(runner).length > 0 && <span className="runner-harnesses">{runnerHarnesses(runner).map(name => <span key={name} className="runner-harness"><HarnessMark harness={name} /><span>{harnessLabel(name)}</span></span>)}</span>}{labels.length > 0 && <span className="runner-labels" aria-label="Runner labels">{labels.map(label => <span key={label} className="runner-label">{label}</span>)}</span>}{images.length > 0 && <span className="runner-labels" aria-label="Images projects may use">{images.map(image => <span key={image} className="runner-image" title="A project may run its jobs in this image"><Container className="size-3" aria-hidden="true" />{image}</span>)}</span>}<RunnerOwner runner={runner} /></span>
       <span className="runner-slots"><SlotMeter busy={jobs.length} slots={slots} /><span className="ticket-meta">{jobs.length} of {slots} {slotWord(slots)} busy</span></span>
       <time className="ticket-meta" dateTime={runner.last_contact}>Last contact {relativeTime(runner.last_contact)}</time>
-      <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : "Not responding"}</span>
+      <RunnerStatusPill status={runnerStatus(runner)} />
     </div>
     {canRemove && removable(runner) && <RemoveRunner runner={runner} onRemoved={onChange} onSignedOut={onSignedOut} />}
     {jobs.length > 0 && <ul className="runner-jobs">{jobs.map((job, index) => <li key={job.run_id || `hidden-${index}`}>

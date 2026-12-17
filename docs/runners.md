@@ -442,13 +442,16 @@ the control plane image. Before first use, apply the overlay and create these Se
 
 The Runners page lists every runner that has asked for work, with where it runs, the
 agent harnesses it has, how many of its slots are busy and the runs it holds. It also says how many
-runs are waiting for a free slot and how long the oldest has waited. A runner that has
-made no contact for 90 seconds shows as not responding. Revoking a runner's token removes
-it from the list.
+runs are waiting for a free slot and how long the oldest has waited. A runner that shuts down
+cleanly, on Ctrl-C or `docker compose stop`, tells the control plane and shows as stopped at
+once. One that has made no contact for 90 seconds without saying so, such as a machine that
+crashed or lost its network, shows as not responding. Revoking a runner's token removes it
+from the list.
 
 A runner taken out of service, such as an old laptop, stays listed as not responding. Remove
 it from the Runners page, or with `DELETE /api/v1/runners/{name}`, once it holds no running
-job. Removing a runner that is online or still holds a run answers `409 Conflict`. A removed
+job. Removing a runner that is online or still holds a run answers `409 Conflict`; a stopped
+runner can be removed at once. A removed
 runner that asks for work again comes back.
 
 ## When a runner is lost

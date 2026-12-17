@@ -946,6 +946,11 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// When a runner said it was shutting down.
+	if err = addColumns(db, "runners", "stopped_at TEXT"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if err = addColumns(db, "run_stages", "outputs TEXT NOT NULL DEFAULT ''", "detail TEXT NOT NULL DEFAULT ''", "stage_group TEXT NOT NULL DEFAULT ''", "iteration INTEGER NOT NULL DEFAULT 0"); err != nil {
 		db.Close()
 		return nil, err
