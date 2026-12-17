@@ -209,6 +209,54 @@ machinist runner start --config runner.yaml
 To restrict outbound traffic, attach the container to an internal Docker bridge with `network:`
 and point `proxy_url:` at an HTTP CONNECT egress proxy.
 
+### Running the runner in a container
+
+A Docker runner can itself run in a container, beside the jobs it starts, so the host needs
+only Docker (Docker Desktop on Windows included). Use the `runner-docker` image: the runner
+plus the Docker CLI it starts jobs with. The runner and language images have no Docker CLI,
+since jobs get no Docker socket.
+
+```yaml
+# compose.yaml
+services:
+  runner:
+    image: registry.example.com/machinist/runner-docker:${MACHINIST_RUNNER_VERSION}
+    command: ["runner", "start"]
+    init: true
+    user: "0:0"                     # to use the Docker socket; jobs still run as 1000:1000
+    environment:
+      MACHINIST_RUNNER_TOKEN: ${MACHINIST_RUNNER_TOKEN}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}
+    volumes:
+      - ./runner.yaml:/config/runner.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /var/lib/machinist-runner:/var/lib/machinist-runner
+    restart: unless-stopped
+```
+
+```yaml
+# runner.yaml
+control_plane: https://machinist.example.com
+data_directory: /var/lib/machinist-runner
+docker:
+  image: registry.example.com/machinist/runner:0.1.40   # for jobs whose project names no image
+  env: [CLAUDE_CODE_OAUTH_TOKEN]
+  harnesses: [claude]
+  allowed_images: [registry.example.com/machinist/*]
+```
+
+- **The data directory has the same path inside and out.** The runner starts each job's
+  container through the host's daemon and mounts the run's directories by path, so the path
+  the runner writes to must be the path the daemon sees. Bind `data_directory` at the same
+  path on both sides, as above, not a named volume.
+- **The runner needs the socket.** Run it as root, as above, or as a user in the group that
+  owns the socket. Jobs run as `1000:1000` either way, with no socket.
+- **Credentials come from the environment.** `MACHINIST_RUNNER_TOKEN` takes the place of
+  `token_file`. A Docker runner cannot use `login: true`, so give Claude a token from
+  `claude setup-token` as `CLAUDE_CODE_OAUTH_TOKEN`, and list it in `docker.env`.
+- **Keep the versions in step.** Give `runner-docker` and `docker.image` the same version, and
+  use the same version in the images projects name.
+
 ## Project images
 
 The runner image has Git, the GitHub CLI and the agent CLIs (`claude`, `codex`), and no

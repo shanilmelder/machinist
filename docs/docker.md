@@ -23,8 +23,9 @@ read or change the database or the other tokens in it, and cannot edit the confi
 again.
 
 This differs from the [Docker runner](runners.md#docker-runner), which starts a fresh
-container for every run from a host that has the `machinist` binary. Here the runner itself is a
-container, so every run shares that one container.
+container for every run. Here every run shares the runner's one container. A Docker runner can
+also run in a container, from the `runner-docker` image: see
+[Running the runner in a container](runners.md#running-the-runner-in-a-container).
 
 ## Set it up
 
