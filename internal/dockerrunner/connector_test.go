@@ -484,6 +484,25 @@ func TestExecuteRejectsLongGitHubAppRunAndInvalidRunID(t *testing.T) {
 	}
 }
 
+// An Azure DevOps run's token is a personal access token, which does not
+// expire within the hour, so a Docker run on Azure DevOps may run longer.
+func TestALongAzureDevOpsRunIsNotHeldToTheGitHubTokenLifetime(t *testing.T) {
+	c := Connector{
+		Config: fixtureConfig(),
+		getenv: func(string) string { return "" },
+		startContainer: func(_ []string, _ ...string) (containerProcess, error) {
+			return nil, errors.New("container not started in this test")
+		},
+	}
+	long := fixtureRequest()
+	long.Repository = "dev.azure.com/org/project/repo"
+	long.GitHubToken = "azure-pat"
+	long.TimeoutMillis = (2 * time.Hour).Milliseconds()
+	if res := c.Execute(t.Context(), long, t.TempDir()); strings.Contains(res.Error, "GitHub App token") {
+		t.Fatalf("long Azure DevOps run refused: %s", res.Error)
+	}
+}
+
 func TestSandboxRunsStepsAndWritesResult(t *testing.T) {
 	t.Setenv("GH_TOKEN", "fixture-token")
 	t.Setenv("ANTHROPIC_API_KEY", "fixture-anth")

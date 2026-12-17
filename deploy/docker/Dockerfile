@@ -8,6 +8,8 @@
 #   runner-python  the runner plus Python 3 and build tools
 #   runner-go      the runner plus Go and build tools
 #   runner-dotnet  the runner plus the .NET 11 SDK
+#   runner-docker  the runner plus the Docker CLI, for a Docker runner that
+#                  itself runs in a container
 #
 #   docker build -f deploy/docker/Dockerfile --target control-plane .
 #   docker build -f deploy/docker/Dockerfile --target runner .
@@ -188,3 +190,15 @@ ENV DOTNET_ROOT=/usr/share/dotnet \
     DOTNET_GENERATE_ASPNET_CERTIFICATE=false
 RUN dotnet --info >/dev/null && dotnet --version
 USER 1000:1000
+
+# A Docker runner (docker: in runner.yaml) starts each job in a container of
+# its own by running the docker CLI against the host's daemon. This is the
+# runner for that, run in a container with the host's Docker socket mounted:
+# the runner plus the CLI, and no toolchain, since jobs run in their own images.
+# The CLI stays out of the runner and language images, which are job images:
+# a job gets no socket, so a docker command there could only fail.
+FROM docker:29.10.2-cli AS docker-cli
+
+FROM runner AS runner-docker
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+RUN docker --version

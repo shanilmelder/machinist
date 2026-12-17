@@ -58,6 +58,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   changes. See [Teams](docs/teams.md)
 - Settings → Team is now **Settings → Members**, so it is not mistaken for Teams. Its route is
   unchanged
+- A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
+  a container with the host's Docker socket. No Dockerfile of your own is needed any more. See
+  [Running the runner in a container](docs/runners.md#running-the-runner-in-a-container)
 - A queued or running job can be paused: **Pause** on its page, `POST /machinist/jobs/{id}/pause`,
   `POST /api/v1/tickets/{id}/pause` or MCP `pause_job`. A running job finishes its step, saves
   its work and stops before the next one, freeing its runner. **Resume** (or `/resume`,
@@ -255,6 +258,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A Claude Code step no longer looks hung, and is no longer stopped by its `idle_timeout`, while
+  the model spends a long turn thinking or writing a large file. Once a minute its log says what
+  it is doing and how far it has got: `Still preparing: Write plan.md (48,210 characters, 6m0s so
+  far)`. See [Pipelines](docs/factory.md#pipelines)
 - A later batch of a plan filed in batches tells the planner the plan may have at most 300 tasks
   and where a rewritten outline must end. Planners rewriting the outline of a plan near the
   limit used to add a few tasks, and every retry failed with "the plan has 303 tasks". A batch

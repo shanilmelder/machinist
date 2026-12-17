@@ -199,8 +199,9 @@ Each step is a new process. Steps hand work on through files in the workspace.
 
 A step that prints nothing for its `idle_timeout`, 15 minutes unless the step sets one, is
 stopped and the job fails saying so. So a hung agent frees its runner slot instead of
-holding it until the run's deadline. An agent prints a line for each message and action,
-so only a single tool call that long stays quiet; give such a step a longer `idle_timeout`.
+holding it until the run's deadline. An agent prints a line for each message and action, and
+Claude Code also says once a minute what it is still writing, such as a large file. So only a
+single tool call that runs that long stays quiet; give such a step a longer `idle_timeout`.
 A step that hits either timeout gets SIGTERM and five seconds to exit cleanly before it is
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.

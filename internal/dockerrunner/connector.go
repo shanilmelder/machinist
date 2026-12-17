@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
+	"github.com/owainlewis/machinist/internal/forge"
 	"github.com/owainlewis/machinist/internal/githubapp"
 	"github.com/owainlewis/machinist/internal/harness"
 	"github.com/owainlewis/machinist/internal/protocol"
@@ -514,10 +515,11 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		timeout = time.Hour
 	}
 	// A container asks this runner for a fresh token before each step, which
-	// gets one from the control plane. Without a way to get one, the token
-	// the run starts with must last the whole run.
+	// gets one from the control plane. Without a way to get one, the GitHub App
+	// token the run starts with must last the whole run. An Azure DevOps run's
+	// token is a personal access token, which lasts.
 	refresh := refreshes(request)
-	if request.GitHubToken != "" && request.RefreshToken == nil && timeout > githubapp.TokenLifetime {
+	if request.GitHubToken != "" && request.RefreshToken == nil && forge.ProviderOf(request.Repository) == forge.GitHub && timeout > githubapp.TokenLifetime {
 		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Docker run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
 	token, err := runner.RunToken(request, c.getEnv("GH_TOKEN"))
