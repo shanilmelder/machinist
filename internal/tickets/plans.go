@@ -3,6 +3,8 @@ package tickets
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +32,12 @@ type PlannedIssue struct {
 	State      string
 	// TicketID is the issue's job, once it has started.
 	TicketID string
+	// TeamID is the team the issue's task is for, which its job is, or
+	// empty: then the plan's team's.
+	TeamID string
+	// OwnerUserID owns the issue's job: the person of its team who
+	// approved the plan, or empty: then the plan's owner.
+	OwnerUserID string
 }
 
 // recordFiledIssues keeps the issues a run's step filed, when a person
@@ -51,9 +59,14 @@ func recordFiledIssues(ctx context.Context, tx querier, ticket Ticket, stages []
 			// starts nothing.
 			continue
 		}
+		labels := protocol.ParseFiledIssueTeams(stage.Outputs)
 		for _, issue := range issues {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO planned_issues(repo,number,plan_ticket,blocked_by,state,ticket_id,created_at,updated_at) VALUES(?,?,?,?,?,'',?,?) ON CONFLICT DO NOTHING`,
-				ticket.Repo, issue.Number, ticket.ID, joinNumbers(issue.BlockedBy), PlannedWaiting, now, now); err != nil {
+			teamID, owner, err := plannedTeam(ctx, tx, ticket, labels[issue.Number])
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO planned_issues(repo,number,plan_ticket,blocked_by,state,ticket_id,team_id,owner_user_id,created_at,updated_at) VALUES(?,?,?,?,?,'',?,?,?,?) ON CONFLICT DO NOTHING`,
+				ticket.Repo, issue.Number, ticket.ID, joinNumbers(issue.BlockedBy), PlannedWaiting, teamID, owner, now, now); err != nil {
 				return err
 			}
 		}
@@ -61,11 +74,29 @@ func recordFiledIssues(ctx context.Context, tx querier, ticket Ticket, stages []
 	return nil
 }
 
+// plannedTeam is the team an issue the plan filed with label is for, and who
+// owns its job: the plan's team and owner when label is no team's, or names
+// a team whose approval of the plan was not asked.
+func plannedTeam(ctx context.Context, q querier, plan Ticket, label string) (string, string, error) {
+	if label == "" {
+		return "", "", nil
+	}
+	ids, err := teamIDsOfLabels(ctx, q, []string{label})
+	if err != nil || len(ids) == 0 {
+		return "", "", err
+	}
+	if ids[0] != plan.TeamID && !slices.Contains(plan.PlanTeamIDs, ids[0]) {
+		return "", "", nil
+	}
+	owner, err := plannedOwner(ctx, q, plan, ids[0])
+	return ids[0], owner, err
+}
+
 // OpenPlannedIssues lists the issues plans filed that have not closed: those
 // waiting and those started, oldest plan first, in the order each plan filed
 // them.
 func (s *Store) OpenPlannedIssues(ctx context.Context) ([]PlannedIssue, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT repo,number,plan_ticket,blocked_by,state,ticket_id FROM planned_issues WHERE state IN (?,?) ORDER BY created_at, plan_ticket, number`,
+	rows, err := s.q().QueryContext(ctx, `SELECT repo,number,plan_ticket,blocked_by,state,ticket_id,team_id,owner_user_id FROM planned_issues WHERE state IN (?,?) ORDER BY created_at, plan_ticket, number`,
 		PlannedWaiting, PlannedStarted)
 	if err != nil {
 		return nil, err
@@ -75,7 +106,7 @@ func (s *Store) OpenPlannedIssues(ctx context.Context) ([]PlannedIssue, error) {
 	for rows.Next() {
 		var issue PlannedIssue
 		var blockedBy string
-		if err := rows.Scan(&issue.Repo, &issue.Number, &issue.PlanTicket, &blockedBy, &issue.State, &issue.TicketID); err != nil {
+		if err := rows.Scan(&issue.Repo, &issue.Number, &issue.PlanTicket, &blockedBy, &issue.State, &issue.TicketID, &issue.TeamID, &issue.OwnerUserID); err != nil {
 			return nil, err
 		}
 		issue.BlockedBy = splitNumbers(blockedBy)
@@ -93,6 +124,17 @@ func (s *Store) PlannedIssueState(ctx context.Context, repo string, number int) 
 		return "", false, nil
 	}
 	return state, err == nil, err
+}
+
+// PlannedIssueTeam reads the team the task of an issue a plan filed is
+// for, or empty when it is the plan's team's or no plan filed it.
+func (s *Store) PlannedIssueTeam(ctx context.Context, repo string, number int) (string, error) {
+	var team string
+	err := s.q().QueryRowContext(ctx, `SELECT team_id FROM planned_issues WHERE LOWER(repo)=LOWER(?) AND number=?`, repo, number).Scan(&team)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return team, err
 }
 
 // PlannedIssuePlan is the job whose plan filed an issue. found is false for

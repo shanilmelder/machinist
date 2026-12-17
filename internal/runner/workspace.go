@@ -168,6 +168,9 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 	if request.TeamLabel != "" {
 		environment = append(environment, "MACHINIST_TEAM_LABEL="+request.TeamLabel)
 	}
+	if len(request.TeamLabels) > 0 {
+		environment = append(environment, "MACHINIST_TEAM_LABELS="+protocol.FormatPlanTeams(request.TeamLabels))
+	}
 	if options.CacheDirectory != "" {
 		if err := os.MkdirAll(options.CacheDirectory, 0o700); err != nil {
 			return nil, err

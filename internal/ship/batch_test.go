@@ -38,7 +38,7 @@ func TestAPlanIsFiledABatchAtATime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(testPlan), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SummarizePlan(control, true, io.Discard); err != nil {
+	if err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	summary := readControlFile(t, control, PlanSummaryFile)
@@ -74,7 +74,7 @@ func TestAPlanIsFiledABatchAtATime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(control, BatchPlanFile), []byte(batchPlan), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := SummarizePlan(control, true, io.Discard); err != nil {
+	if err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if summary := readControlFile(t, control, PlanSummaryFile); !strings.Contains(summary, "# This batch: tasks 3 to 3 of 4") || !strings.Contains(summary, "Tasks 1 to 2 are filed already.") ||
@@ -119,7 +119,7 @@ func TestALaterBatchWithoutItsTasksInFullFails(t *testing.T) {
 	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 2, Rounds: 10, Iteration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SummarizePlan(control, true, io.Discard); err != nil {
+	if err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard); err != nil {
 		t.Fatalf("the first batch, which has no %s: %v", BatchPlanFile, err)
 	}
 	github := newFakeIssues()
@@ -130,7 +130,7 @@ func TestALaterBatchWithoutItsTasksInFullFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readControlFile(t, control, PlanFile)
-	err := SummarizePlan(control, true, io.Discard)
+	err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "there is no batch-plan.md with tasks 3 to 3 in full") || !strings.Contains(err.Error(), "retry the round") {
 		t.Fatalf("error = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestABatchedPlanMayHaveMoreThanAHundredTasks(t *testing.T) {
 	if err := PlanBatch(PlanBatchOptions{Control: control, Size: 20, Rounds: 10, Iteration: 2}); err != nil {
 		t.Fatal(err)
 	}
-	if err := SummarizePlan(control, true, io.Discard); err != nil {
+	if err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if summary := readControlFile(t, control, PlanSummaryFile); !strings.Contains(summary, "# This batch: tasks 1 to 20 of 150") {
@@ -218,7 +218,7 @@ func TestABatchThatDoesNotFollowTheIssueTemplateFails(t *testing.T) {
 			if err := PlanBatch(PlanBatchOptions{Control: control, Size: 1, Rounds: 10, Iteration: 1}); err != nil {
 				t.Fatal(err)
 			}
-			err := SummarizePlan(control, true, io.Discard)
+			err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard)
 			switch {
 			case test.wantErr == "" && err != nil:
 				t.Fatal(err)
@@ -235,7 +235,7 @@ func TestAPlanThatDoesNotFollowTheIssueTemplateFails(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(control, IssueTemplateFile), []byte("## Story\n\n## Acceptance criteria\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := SummarizePlan(control, false, io.Discard)
+	err := SummarizePlan(control, false, PlanTeams{}, "", io.Discard)
 	if err == nil || !strings.HasPrefix(err.Error(), "3 tasks do not follow issue-template.md: task 1 leaves out \"Story\", \"Acceptance criteria\"; task 2") {
 		t.Fatalf("error = %v", err)
 	}
@@ -281,7 +281,7 @@ func TestABatchThatGrowsThePlanPastTheLimitFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := readControlFile(t, control, PlanFile)
-	err := SummarizePlan(control, true, io.Discard)
+	err := SummarizePlan(control, true, PlanTeams{}, "", io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "the plan has 303 tasks, more than the 300 a plan filed in batches may have") || !strings.Contains(err.Error(), "retry the round") {
 		t.Fatalf("error = %v", err)
 	}

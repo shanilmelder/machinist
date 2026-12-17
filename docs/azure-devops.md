@@ -276,6 +276,10 @@ in the repository's project, with the job's own token:
 - **Templates**: a template's `title` prefix applies, and its `labels` become tags, without
   the `machinist` tag, so a task that waits is not started early. Its `assignees` are left off:
   assign work items in Azure Boards.
+- **Teams**: with [teams](teams.md#plans) on, each work item is also tagged with its task's
+  team: the one its `Team:` line names, or the plan's team. It starts for that team. A task's
+  `Tags:` line adds tags to its work item only, such as a module tag; the `machinist` tag is
+  left off.
 - **Again**: a task whose title an open work item of that type already has keeps it, so filing
   again files nothing twice.
 

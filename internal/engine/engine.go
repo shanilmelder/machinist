@@ -598,6 +598,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	if err != nil {
 		return nil, err
 	}
+	teamLabels, err := e.teamLabels(ctx)
+	if err != nil {
+		return nil, err
+	}
 	e.pinRunConfig(claim.Run.ID, cfg)
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
@@ -624,6 +628,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		Keep:           slices.Clone(preset.Keep),
 		Image:          preset.JobImage(projectImages[claim.Ticket.ProjectID]),
 		TeamLabel:      teamLabel,
+		TeamLabels:     teamLabels,
 	}, nil
 }
 
@@ -640,6 +645,22 @@ func (e *Engine) teamLabel(ctx context.Context, teamID string) (string, error) {
 		return "", nil
 	}
 	return team.Label, err
+}
+
+// teamLabels are every team's label while teams are on, or none.
+func (e *Engine) teamLabels(ctx context.Context) ([]string, error) {
+	if on, err := e.Store.TeamsEnabled(ctx); err != nil || !on {
+		return nil, err
+	}
+	teams, err := e.Store.Teams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	labels := make([]string, len(teams))
+	for i, team := range teams {
+		labels[i] = team.Label
+	}
+	return labels, nil
 }
 
 // AllowsAll reports whether a runner's allowed image patterns cover each of

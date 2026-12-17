@@ -55,10 +55,34 @@ func (s *Server) visibleTicket(r *http.Request, id string) (tickets.Ticket, erro
 	if err != nil {
 		return tickets.Ticket{}, err
 	}
-	if !scope.Allows(ticket.TeamID) {
+	if !scope.AllowsJob(ticket) {
 		return tickets.Ticket{}, fmt.Errorf("job %s: %w", id, tickets.ErrNotFound)
 	}
 	return ticket, nil
+}
+
+// gateApprover is the caller as the approver of a gate: an admin, or while
+// teams are off anyone who may see the job, approves for every team; anyone
+// else for the teams they are in.
+func (s *Server) gateApprover(r *http.Request, by string) (tickets.GateApprover, error) {
+	approver := tickets.GateApprover{Name: by, UserID: s.requestOwner(r)}
+	on, err := s.store.TeamsEnabled(r.Context())
+	if err != nil {
+		return approver, err
+	}
+	p, ok := principalFromRequest(r)
+	if !on || (ok && p.Role == tickets.UserRoleAdmin) {
+		approver.Admin = true
+		return approver, nil
+	}
+	mine, err := s.store.UserTeams(r.Context(), approver.UserID)
+	if err != nil {
+		return approver, err
+	}
+	for _, team := range mine {
+		approver.TeamIDs = append(approver.TeamIDs, team.ID)
+	}
+	return approver, nil
 }
 
 // visibleRun loads a run of a job the caller may see.

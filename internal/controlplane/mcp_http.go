@@ -1060,7 +1060,7 @@ func (s *Server) mcpApproveJob(r *http.Request, auth tickets.TokenAuth, raw []by
 	}
 	reason := normalizeGateReason(args.Reason)
 	ctx := r.Context()
-	ticket, err := s.approveGate(ctx, id, auth.Name, reason)
+	ticket, err := s.approveGate(r, id, auth.Name, reason)
 	if errors.Is(err, tickets.ErrNotFound) {
 		return nil, fmt.Errorf("job %q not found", id)
 	}

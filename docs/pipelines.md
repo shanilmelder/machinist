@@ -71,7 +71,9 @@ itself changes no code:
       **Retry round N**, which plans the batch again: retrying from `plan-summary` itself would
       find no `batch-plan.md`, since the pipeline does not keep it.
    4. `approve-plan` pauses the job. Read the batch in the job's **Gate** panel and approve it,
-      or deny it and start again with a clearer goal.
+      or deny it and start again with a clearer goal. With [teams](teams.md#plans) on, a task
+      may name another team on a `Team:` line, and the gate waits for a person of each team the
+      batch's tasks are for, or an admin.
    5. `file-issues` runs `machinist file-issues --batch`, which files the batch's tasks as
       issues in the job's repository, in order, with the step's own GitHub token. Each issue says
       which issues block it, earlier batches' included, and is linked to them as GitHub's
@@ -94,7 +96,8 @@ on when the list is longer than one output holds), and on each poll the GitHub
 Issues source starts every issue whose blockers have all closed: the unblocked ones at once,
 then each blocked one as the pull requests it waits on merge. Issues with no blockers between
 them run side by side. Each runs the pipeline its `pipeline:<name>` label names, or
-`github_issues.pipeline`, belongs to the person whose plan filed it, and counts against
+`github_issues.pipeline`, belongs to the person whose plan filed it (with teams on, to the
+person who approved for its task's team), and counts against
 `max_jobs_per_hour`. Starting it adds the trigger label, as for any job, so the issue shows
 Machinist has it.
 

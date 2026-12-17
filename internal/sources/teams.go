@@ -56,15 +56,19 @@ func (p *Poller) teamOf(ctx context.Context, assignment Assignment) (string, str
 		if err != nil {
 			return "", "", err
 		}
-		if reason := plannedTeamReason(teams, plan, assignment.Labels); reason != "" {
+		teamID, err := p.plannedTeamID(ctx, assignment, plan)
+		if err != nil {
+			return "", "", err
+		}
+		if reason := plannedTeamReason(teams, teamID, plan, assignment.Labels); reason != "" {
 			return "", reason, nil
 		}
-		if team, found := findTeamByID(teams, plan.TeamID); found {
+		if team, found := findTeamByID(teams, teamID); found {
 			if actor, known := p.user(ctx, assignment.Actor); !known || !inTeam(actor, team) {
-				return "", fmt.Sprintf("%s, who handed it to Machinist, is not in team %s, whose plan filed it", assignment.Actor, team.Name), nil
+				return "", fmt.Sprintf("%s, who handed it to Machinist, is not in team %s, whose task it is", assignment.Actor, team.Name), nil
 			}
 		}
-		return plan.TeamID, "", nil
+		return teamID, "", nil
 	}
 	team, found, err := tickets.TeamOfLabels(teams, assignment.Labels)
 	if err != nil {
@@ -140,11 +144,26 @@ func (p *Poller) planOf(ctx context.Context, assignment Assignment) (tickets.Tic
 	return plan, err == nil, err
 }
 
-// plannedTeamReason is why an issue a plan filed may not start for the
-// plan's team: it carries another team's label, or several. Machinist put
-// the plan's label on it, so only a change to another team's keeps it.
-func plannedTeamReason(teams []tickets.Team, plan tickets.Ticket, labels []string) string {
-	if plan.TeamID == "" {
+// plannedTeamID is the team of an issue a plan filed: the one its task is
+// for, or else the plan's.
+func (p *Poller) plannedTeamID(ctx context.Context, assignment Assignment, plan tickets.Ticket) (string, error) {
+	number, err := strconv.Atoi(assignment.Ref)
+	if err != nil {
+		return plan.TeamID, nil
+	}
+	team, err := p.Store.PlannedIssueTeam(ctx, assignment.Repo, number)
+	if err != nil || team == "" {
+		return plan.TeamID, err
+	}
+	return team, nil
+}
+
+// plannedTeamReason is why an issue a plan filed may not start for teamID,
+// the team its task is for: it carries another team's label, or several.
+// Machinist put that team's label on it, so only a change to another team's
+// keeps it.
+func plannedTeamReason(teams []tickets.Team, teamID string, plan tickets.Ticket, labels []string) string {
+	if teamID == "" {
 		// A plan from before teams, or an admin's for no team: its issues
 		// belong to no team either.
 		return ""
@@ -153,8 +172,8 @@ func plannedTeamReason(teams []tickets.Team, plan tickets.Ticket, labels []strin
 	if err != nil {
 		return err.Error()
 	}
-	if found && team.ID != plan.TeamID {
-		return fmt.Sprintf("it carries team %s's label, %s, but its plan, job %s, is another team's", team.Name, team.Label, plan.ID)
+	if found && team.ID != teamID {
+		return fmt.Sprintf("it carries team %s's label, %s, but its task in the plan of job %s is another team's", team.Name, team.Label, plan.ID)
 	}
 	return ""
 }

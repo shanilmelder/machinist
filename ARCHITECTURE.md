@@ -108,6 +108,17 @@ repo, restores the checkpoint against the pinned `BaseSHA`, and continues. Denyi
 or passing `gate_timeout_at` (swept in `Engine.Tick` under `leader_leases`) transitions `waiting`
 to `cancelled`.
 
+**Team gates (plans across teams):** With teams on, `machinist plan-summary` reads each task's
+`Team:` line against `$MACHINIST_TEAM_LABELS` and outputs `plan_teams`. When a run stops at a gate,
+the store keeps the team IDs that output names (`tickets.gate_teams`), taking it only from a step
+that ran no agent, and adds them to `tickets.plan_teams`, which widens who sees the job. Approving
+records one `gate_approvals` row per team the approver is in (or one `*` row for an admin, or for
+a gate that needs no team), keyed by the gate's `waiting_since`, in the same transaction that
+locks the ticket; the gate opens only when every team in `gate_teams` has a row. `file-issues`
+outputs `filed_issue_teams` (issue number to team label), and `recordFiledIssues` stores each
+planned issue's `team_id` and `owner_user_id` (the person who approved for that team in the last
+round, or else the plan's owner), which the poller uses to start it.
+
 **Linked job triggers (`trigger:` steps and `on_merge:`):** A `trigger:` step runs inside the
 runner without calling back to the control plane (preserving sandbox isolation on Docker and
 Kubernetes runners). The runner attaches triggered pipelines to its run completion report (whether

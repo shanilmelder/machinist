@@ -298,6 +298,11 @@ a.source:hover span { text-decoration: underline; }
 .gate-panel-timeout { color: var(--warning); font-weight: 500; }
 .gate-panel-message { margin: 0; color: var(--foreground); font-weight: 500; }
 .gate-details { max-height: 360px; overflow: auto; margin: 0; border: 1px solid var(--border-subtle); border-radius: 8px; background: var(--background); padding: 12px 14px; color: var(--foreground); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.gate-teams { display: grid; gap: 6px; }
+.gate-teams-note { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.gate-teams-list { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.gate-team { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); }
+.gate-team-name { color: var(--foreground); font-weight: 500; }
 .gate-panel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .gate-reason-input { width: auto; flex: 1 1 240px; min-height: 30px; padding-block: 4px; font-size: 13px; }
 .gate-panel-buttons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }

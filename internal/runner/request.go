@@ -270,7 +270,11 @@ type RunRequest struct {
 	// TeamLabel is the label of the team the job belongs to, when teams are
 	// on: machinist file-issues puts it on every issue it files, so the
 	// issues are the team's too.
-	TeamLabel  string               `json:"team_label,omitempty"`
+	TeamLabel string `json:"team_label,omitempty"`
+	// TeamLabels are every team's label, while teams are on: a plan's task
+	// may name one in its "Team:" line, and machinist file-issues files it
+	// for that team.
+	TeamLabels []string             `json:"team_labels,omitempty"`
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 
