@@ -9,7 +9,7 @@ import (
 // addUser puts a person in the store, as an invite or sign-in would.
 func addUser(t *testing.T, store *Store, id, login, role string) {
 	t.Helper()
-	if _, err := store.db.Exec(`INSERT INTO users(id,role,github_login,name,created_at,updated_at) VALUES(?,?,?,?,?,?)`, id, role, login, login, stamp(store.now()), stamp(store.now())); err != nil {
+	if _, err := store.q().ExecContext(t.Context(), `INSERT INTO users(id,role,github_login,name,created_at,updated_at) VALUES(?,?,?,?,?,?)`, id, role, login, login, stamp(store.now()), stamp(store.now())); err != nil {
 		t.Fatal(err)
 	}
 }
