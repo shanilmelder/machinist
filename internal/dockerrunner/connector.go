@@ -298,13 +298,14 @@ func ContainerName(runID string) string {
 // and proxy URLs with embedded credentials) are passed via process environment
 // with bare "-e NAME" flags so they never appear in argv.
 func (c Connector) BuildRunArgs(containerName string, dirs RunDirs, token, user string) ([]string, []string) {
-	return c.buildRunArgs(containerName, dirs, token, "", user)
+	return c.buildRunArgs(containerName, dirs, token, "", user, "")
 }
 
 // buildRunArgs is BuildRunArgs for a run that may carry MCP access tokens,
 // as the JSON protocol.MCPTokensEnv holds. They go in the process environment
-// like GH_TOKEN, never in argv or on disk.
-func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTokens, user string) ([]string, []string) {
+// like GH_TOKEN, never in argv or on disk. refresh names the kinds of token
+// the runner hands the job fresh ones of, as RefreshVariable holds them.
+func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTokens, user, refresh string) ([]string, []string) {
 	cfg := c.Config.WithDefaults()
 	args := []string{"run", "--rm", "--name", containerName}
 	args = append(args, c.labels(strings.TrimPrefix(containerName, containerNamePrefix), "")...)
@@ -314,7 +315,11 @@ func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTo
 	}
 	args = append(args, jobMounts(dirs)...)
 	args = append(args, "-v", dirs.Exchange+":"+ExchangeDirectory+":rw")
+	args = append(args, "--tmpfs", tokenMount(user))
 	args = append(args, jobEnvironment()...)
+	if refresh != "" {
+		args = append(args, "-e", RefreshVariable+"="+refresh)
+	}
 
 	runnerArgs, overrides, names := c.runnerEnvironment(cfg)
 	args = append(args, runnerArgs...)
@@ -333,6 +338,16 @@ func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTo
 
 	args = append(args, "--entrypoint", "machinist", cfg.Image, "sandbox", "docker")
 	return args, mergeEnv(c.baseEnv(), overrides)
+}
+
+// tokenMount is the in-memory TokenDirectory that fresh tokens go in, which
+// only the job's user may read.
+func tokenMount(user string) string {
+	options := TokenDirectory + ":rw,noexec,nosuid,nodev,size=1m,mode=0700"
+	if uid, gid, ok := strings.Cut(user, ":"); ok {
+		options += ",uid=" + uid + ",gid=" + gid
+	}
+	return options
 }
 
 // labels mark a container as this runner's, for the run, so a sweep finds
@@ -499,10 +514,12 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if timeout <= 0 {
 		timeout = time.Hour
 	}
-	// A container cannot ask the control plane for a new GitHub App token
-	// between steps, so the token it starts with must last the whole run. An
-	// Azure DevOps run's token is a personal access token, which lasts.
-	if request.GitHubToken != "" && forge.ProviderOf(request.Repository) == forge.GitHub && timeout > githubapp.TokenLifetime {
+	// A container asks this runner for a fresh token before each step, which
+	// gets one from the control plane. Without a way to get one, the GitHub App
+	// token the run starts with must last the whole run. An Azure DevOps run's
+	// token is a personal access token, which lasts.
+	refresh := refreshes(request)
+	if request.GitHubToken != "" && request.RefreshToken == nil && forge.ProviderOf(request.Repository) == forge.GitHub && timeout > githubapp.TokenLifetime {
 		return failure(fmt.Errorf("the run timeout of %s is longer than the one GitHub App token a Docker run keeps, which lasts %s; set the preset's timeout or run_timeout to %s or less", timeout, githubapp.TokenLifetime, githubapp.TokenLifetime))
 	}
 	token, err := runner.RunToken(request, c.getEnv("GH_TOKEN"))
@@ -569,16 +586,17 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if request.Image != "" {
 		runConnector.Config.Image = request.Image
 	}
-	args, cmdEnv := runConnector.buildRunArgs(containerName, dirs, token, mcpTokens, user)
+	args, cmdEnv := runConnector.buildRunArgs(containerName, dirs, token, mcpTokens, user, refresh)
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")
 	stopTail := c.startEventTailer(exchangeRoot, relEvents, dstEvents)
 
 	// A step in an image of its own, and a step's services, run in
-	// containers beside the job's, which the job asks this runner for.
+	// containers beside the job's, which the job asks this runner for, as it
+	// does for fresh tokens.
 	stopHost := func() {}
-	if needed(request) {
+	if needed(request) || refresh != "" {
 		host, err := runConnector.newContainerHost(request, dirs, user, containerName, token, mcpTokens, exchangeRoot)
 		if err != nil {
 			stopTail()
@@ -608,6 +626,8 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	go func() {
 		waitDone <- proc.Wait()
 	}()
+	stopPause := passPause(request.PauseRequested, dirs.Exchange)
+	defer stopPause()
 
 	var waitErr error
 	select {
@@ -1017,4 +1037,37 @@ func (b *cappedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// passPause makes the pause file in the run's exchange directory once
+// paused says someone paused the job, so the run inside the container stops
+// before its next step. The returned func stops the watch.
+func passPause(paused func() bool, exchange string) func() {
+	if paused == nil {
+		return func() {}
+	}
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(pollInterval * 10)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				if !paused() {
+					continue
+				}
+				if err := os.WriteFile(filepath.Join(exchange, runner.PauseFile), nil, 0o644); err == nil {
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+	}
 }

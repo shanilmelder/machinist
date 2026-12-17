@@ -1,8 +1,9 @@
 name: Publish images
 
 # Builds the compose images from deploy/docker/Dockerfile, the control plane,
-# the runner and the runner's language images (runner-node, runner-python,
-# runner-go, runner-dotnet), and pushes them to Nexus, where the machinist Portainer stack
+# the runner, the runner's language images (runner-node, runner-python,
+# runner-go, runner-dotnet) and runner-docker (the runner with the Docker CLI,
+# for a Docker runner), and pushes them to Nexus, where the machinist Portainer stack
 # pulls them from. All get the same version. Every push to main
 # publishes the next patch version; run it by hand to publish an exact one.
 #
@@ -36,9 +37,11 @@ env:
   REGISTRY: nexus.shanilmelder.com
   CONTROL_PLANE_IMAGE: nexus.shanilmelder.com/machinist/control-plane
   RUNNER_IMAGE: nexus.shanilmelder.com/machinist/runner
-  # The runner plus one toolchain each, published beside it as
-  # nexus.shanilmelder.com/machinist/<target>.
-  LANGUAGE_TARGETS: runner-node runner-python runner-go runner-dotnet
+  # The images built FROM the runner, published beside it as
+  # nexus.shanilmelder.com/machinist/<target>: the language images, the
+  # runner plus one toolchain each, and runner-docker, the runner plus the
+  # Docker CLI.
+  RUNNER_VARIANTS: runner-node runner-python runner-go runner-dotnet runner-docker
   # Nexus serves the repository's Docker API under a path, which curl can use.
   # The image reference uses the host root, which is what Docker can address.
   # Every image shares a version, so the control plane's tags decide the next.
@@ -156,7 +159,7 @@ jobs:
           if [ "$FORCE" != "true" ]; then
             reason=""
             images=("$RUNNER_IMAGE")
-            read -ra targets <<< "$LANGUAGE_TARGETS"
+            read -ra targets <<< "$RUNNER_VARIANTS"
             for target in "${targets[@]}"; do
               images+=("$REGISTRY/machinist/$target")
             done
@@ -229,17 +232,17 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
 
-      # Each language image is the runner plus one toolchain. The buildx
+      # Each variant is the runner plus a toolchain or the Docker CLI. The buildx
       # builder still holds the runner's layers from the step before, so only
-      # the toolchain layers are built here. (A run step cannot reach the
+      # their own layers are built here. (A run step cannot reach the
       # Actions cache, which only actions are given a token for.)
-      - name: Build the language images
+      - name: Build the runner variants
         if: steps.runner.outputs.build == 'true'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          for target in $LANGUAGE_TARGETS; do
+          for target in $RUNNER_VARIANTS; do
             docker buildx build \
               --file deploy/docker/Dockerfile \
               --target "$target" \
@@ -276,12 +279,12 @@ jobs:
           push "$RUNNER_TEMP/control-plane" "$CONTROL_PLANE_IMAGE"
           if [ "$BUILD_RUNNER" = true ]; then
             push "$RUNNER_TEMP/runner" "$RUNNER_IMAGE"
-            for target in $LANGUAGE_TARGETS; do
+            for target in $RUNNER_VARIANTS; do
               push "$RUNNER_TEMP/$target" "$REGISTRY/machinist/$target"
             done
           else
             retag "$RUNNER_IMAGE"
-            for target in $LANGUAGE_TARGETS; do
+            for target in $RUNNER_VARIANTS; do
               retag "$REGISTRY/machinist/$target"
             done
           fi
@@ -308,11 +311,11 @@ jobs:
             echo "- \`${{ env.CONTROL_PLANE_IMAGE }}:$version\` (and \`:latest\`)"
             if [ "${{ steps.runner.outputs.build }}" = true ]; then
               echo "- \`${{ env.RUNNER_IMAGE }}:$version\` (and \`:latest\`)"
-              for target in $LANGUAGE_TARGETS; do
+              for target in $RUNNER_VARIANTS; do
                 echo "- \`$REGISTRY/machinist/$target:$version\` (and \`:latest\`)"
               done
             else
-              echo "- \`${{ env.RUNNER_IMAGE }}:$version\` and the language images: tagged, not rebuilt"
+              echo "- \`${{ env.RUNNER_IMAGE }}:$version\` and its variants: tagged, not rebuilt"
             fi
             echo "- runner images: ${{ steps.runner.outputs.reason }}"
             echo "- commit \`${{ github.sha }}\`, tagged \`image-$version\`"

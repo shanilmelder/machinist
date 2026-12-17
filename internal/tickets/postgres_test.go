@@ -1031,10 +1031,7 @@ func TestPostgresMigrationV24KeepsAzureDevOpsTokensByOrganization(t *testing.T) 
 }
 
 func TestPostgresMigrationV25KeepsProjectAndRunnerImages(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 25 {
-		t.Fatalf("latest postgres migration = v%d, want v25", last.version)
-	}
+	last := migrationTo(t, 25)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE projects ADD COLUMN IF NOT EXISTS image TEXT NOT NULL DEFAULT ''`,
@@ -1042,6 +1039,22 @@ func TestPostgresMigrationV25KeepsProjectAndRunnerImages(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v25 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV26AddsRunPauseRequest(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 26 {
+		t.Fatalf("latest postgres migration = v%d, want v26", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS pause_requested_at TEXT`,
+		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS paused_step TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v26 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

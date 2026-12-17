@@ -71,10 +71,13 @@ const (
 	// FeatureMCPOAuth is a runner that takes a run's OAuth access tokens for
 	// MCP servers and gives each to the agents that use its server.
 	FeatureMCPOAuth = "mcp-oauth"
+	// FeatureLoopGates is a runner that pauses at a gate among a loop's
+	// steps, and resumes the loop at the step after it, the same time round.
+	FeatureLoopGates = "loop-gates"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates}
 
 // ContainerFeatures are the features only a runner that starts a container
 // for each job has.
@@ -129,8 +132,13 @@ type MCPTool struct {
 	Destructive bool `json:"destructive,omitempty"`
 }
 
+// HeartbeatResponse says what the runner should do with the run it holds.
 type HeartbeatResponse struct {
+	// Cancel says to stop the run now.
 	Cancel bool `json:"cancel"`
+	// Pause says someone paused the job: the run stops before its next
+	// step and saves a checkpoint to resume from.
+	Pause bool `json:"pause,omitempty"`
 }
 
 // Completion ends a run. Error says why a run has no report. Patch is the
@@ -154,6 +162,9 @@ type Completion struct {
 	GateStep string `json:"gate_step,omitempty"`
 	// GateDetails holds the optional details file body read at a gate step.
 	GateDetails string `json:"gate_details,omitempty"`
+	// PausedStep names the step the run stopped before, when State is
+	// paused. The job resumes there.
+	PausedStep string `json:"paused_step,omitempty"`
 	// Checkpoint carries workspace commits, uncommitted changes and control
 	// files saved when a step after checkout fails or pauses at a gate, so the
 	// job can resume from a later step.

@@ -35,6 +35,9 @@ const (
 	StateCancelled State = "cancelled"
 	StateTimedOut  State = "timed_out"
 	StateWaiting   State = "waiting"
+	// StatePaused is a run that stopped between two steps because someone
+	// paused its job.
+	StatePaused State = "paused"
 )
 
 // Command is one process to start: a step's shell command, or a test's program.

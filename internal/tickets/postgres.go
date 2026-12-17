@@ -596,6 +596,15 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS images TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// When someone paused a job while its run was running: the run
+		// stops before its next step, which it records.
+		version: 26,
+		statements: []string{
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS pause_requested_at TEXT`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS paused_step TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -140,6 +140,9 @@ func (s Step) RequiredFeatures() []string {
 	}
 	if s.Loop != nil {
 		features = append(features, protocol.FeatureLoops)
+		if slices.ContainsFunc(s.Loop.Steps, func(step Step) bool { return step.Gate != nil }) {
+			features = append(features, protocol.FeatureLoopGates)
+		}
 	}
 	if s.Prompt != "" {
 		features = append(features, protocol.FeatureStepPrompt)
@@ -181,6 +184,17 @@ func Flatten(steps []Step) []Step {
 		all = append(all, step.Body()...)
 	}
 	return all
+}
+
+// TopStep finds the step at the top of steps that is name or holds it, as a
+// group's branch or a loop's step, and returns its index, or -1.
+func TopStep(steps []Step, name string) int {
+	for index, step := range steps {
+		if step.Name == name || slices.ContainsFunc(step.Body(), func(inner Step) bool { return inner.Name == name }) {
+			return index
+		}
+	}
+	return -1
 }
 
 // FindStep finds a step or a group's branch by name.
@@ -226,17 +240,21 @@ type RunRequest struct {
 	// versions still understand each other.
 	GitHubToken string `json:"github_token,omitempty"`
 	// RefreshToken, when set, asks the control plane for a new GitHubToken.
-	// A local runner sets it, and each step starts with a fresh token, so no
-	// step outlives the hour a token lasts. It is never sent.
+	// A local or Docker runner sets it, and each step starts with a fresh
+	// token, so no step outlives the hour a token lasts. It is never sent.
 	RefreshToken func(ctx context.Context) (string, error) `json:"-"`
 	// MCPTokens are OAuth access tokens for the MCP servers the run's agents
 	// sign in to, by server. Steps get them as protocol.MCPTokensEnv. Like
 	// GitHubToken, they are never written to disk.
 	MCPTokens map[string]string `json:"mcp_tokens,omitempty"`
 	// RefreshMCPTokens, when set, asks the control plane for new MCPTokens. A
-	// local runner sets it, so each step starts with fresh ones. It is never
-	// sent.
+	// local or Docker runner sets it, so each step starts with fresh ones. It
+	// is never sent.
 	RefreshMCPTokens func(ctx context.Context) (map[string]string, error) `json:"-"`
+	// PauseRequested, when set, says whether someone has paused the job.
+	// The run asks it before each step after checkout, and when it says yes
+	// stops there with a checkpoint. It is never sent.
+	PauseRequested func() bool `json:"-"`
 	// ResumeFromStep, when set, runs checkout (if present), restores
 	// Checkpoint, skips earlier steps, and executes from this step onward.
 	ResumeFromStep string `json:"resume_from_step,omitempty"`
@@ -270,6 +288,9 @@ type RunResult struct {
 	GateStep string `json:"gate_step,omitempty"`
 	// GateDetails holds the optional details file body read at a gate step.
 	GateDetails string `json:"gate_details,omitempty"`
+	// PausedStep names the step the run stopped before, when State is
+	// StatePaused.
+	PausedStep string `json:"paused_step,omitempty"`
 	// Checkpoint holds workspace commits, uncommitted changes and control files
 	// captured when a step after checkout fails or pauses at a gate.
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`

@@ -39,7 +39,7 @@ const expiredRunBlobSubquery = `SELECT r.id FROM runs r
   WHERE r.status NOT IN (?,?)
     AND r.ended_at IS NOT NULL
     AND r.ended_at < ?
-    AND t.state NOT IN (?,?,?)
+    AND t.state NOT IN (?,?,?,?)
     AND t.gate_waiting_since IS NULL
     AND t.gate_step = ''
     AND NOT EXISTS (
@@ -51,7 +51,7 @@ const expiredCheckpointSubquery = `SELECT r.id FROM runs r
   WHERE r.status NOT IN (?,?)
     AND r.ended_at IS NOT NULL
     AND r.ended_at < ?
-    AND t.state NOT IN (?,?,?)
+    AND t.state NOT IN (?,?,?,?)
     AND t.gate_waiting_since IS NULL
     AND t.gate_step = ''
     AND t.resume_checkpoint_run <> r.id
@@ -62,7 +62,7 @@ const expiredCheckpointSubquery = `SELECT r.id FROM runs r
 // PruneRunBlobs deletes aged payload blobs (run_activity_events, run_patches,
 // run_progress, and run_checkpoints) belonging to finished runs of inactive
 // tickets while preserving tickets, runs, run_stages, and all rows belonging
-// to active (working, waiting, pr_ready) tickets or tickets with an active
+// to active (working, waiting, paused, pr_ready) tickets or tickets with an active
 // gate checkpoint.
 func (s *Store) PruneRunBlobs(ctx context.Context, policy RetentionPolicy) (PruneResult, error) {
 	if policy.BlobTTL <= 0 {
@@ -79,13 +79,13 @@ func (s *Store) PruneRunBlobs(ctx context.Context, policy RetentionPolicy) (Prun
 	blobArgs := []any{
 		RunQueued, RunRunning,
 		blobCutoff,
-		StateWorking, StateWaiting, StatePRReady,
+		StateWorking, StateWaiting, StatePaused, StatePRReady,
 		RunQueued, RunRunning,
 	}
 	checkpointArgs := []any{
 		RunQueued, RunRunning,
 		checkpointCutoff,
-		StateWorking, StateWaiting, StatePRReady,
+		StateWorking, StateWaiting, StatePaused, StatePRReady,
 		RunQueued, RunRunning,
 	}
 

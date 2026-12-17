@@ -101,7 +101,7 @@ export function pollEvents(run) {
 // Each step names its agents: the ones the run recorded for it, even none, and
 // otherwise the ones the preset says it runs.
 export function pipeline(presetSteps = [], ran = [], runStatus = "") {
-  const going = !runStatus || runStatus === "running" || runStatus === "queued" || runStatus === "waiting";
+  const going = !runStatus || ["running", "queued", "waiting", "paused"].includes(runStatus);
   const preset = presetSteps.map(step => typeof step === "string" ? { name: step, agents: [], group: "", kind: "" } : { name: step.name, agents: step.agents || [], group: step.group || "", kind: step.kind || "" });
   const planned = new Map(preset.map(step => [step.name, step.agents]));
   const groups = new Map(preset.map(step => [step.name, step.group]));
@@ -116,15 +116,16 @@ export function pipeline(presetSteps = [], ran = [], runStatus = "") {
 
 // stepTime is how long a step took, or, while it runs, how long it has run.
 export function stepTime(step, now = Date.now()) {
-  if (["waiting", "approved", "denied"].includes(step.state)) return "";
+  if (["waiting", "paused", "approved", "denied"].includes(step.state)) return "";
   if ((step.state === "timed_out" || step.state === "cancelled") && (step.kind === "gate" || !step.duration_millis)) return "";
   if (step.state === "running" && step.started_at) return formatDuration(now - Date.parse(step.started_at));
   return step.duration_millis != null ? formatDuration(step.duration_millis) : "";
 }
 
-// groupExecutions collapses gate-paused runs (status === "waiting") together
-// with their approved continuation runs (resume_from_step set) into one
-// logical execution, including across multi-gate pipelines. Genuine retries
+// groupExecutions collapses gate-paused runs (status === "waiting") and runs
+// someone paused (status === "paused") together with the runs that resumed
+// them (resume_from_step set) into one logical execution, including across
+// multi-gate pipelines. Genuine retries
 // (after failed, succeeded, or cancelled runs, or full reruns without
 // resume_from_step) remain separate attempts.
 export function groupExecutions(runs = []) {
@@ -132,7 +133,7 @@ export function groupExecutions(runs = []) {
   for (const run of runs) {
     const current = groups[groups.length - 1];
     const previous = current?.runs[current.runs.length - 1];
-    if (previous && previous.status === "waiting" && run.resume_from_step) {
+    if (previous && (previous.status === "waiting" || previous.status === "paused") && run.resume_from_step) {
       current.runs.push(run);
     } else {
       groups.push({ number: groups.length + 1, runs: [run] });
@@ -260,17 +261,37 @@ export function gateDecisionNote(step) {
 export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "" } = {}) {
   if (!runs.length) return { list: [], restores: [], activeRestore: null, status: "" };
 
+  // Steps are keyed by stepKey, so a loop's step shows once for each time
+  // round, even when a gate in the loop splits its rounds over runs.
   const order = [];
   const byName = new Map();
   const restoresByGate = new Map();
   const orphanRestores = [];
   let lastGateName = "";
+  // stoppedByPause says the run before stopped because someone paused it,
+  // before lastGateName, rather than at a gate of that name.
+  let stoppedByPause = false;
   let lastResolvedGateState = "";
 
-  const put = step => {
-    if (!byName.has(step.name)) order.push(step.name);
-    byName.set(step.name, step);
+  // A step first seen in a later run goes after the step before it in that
+  // run: a loop's next time round comes before the steps after the loop.
+  let cursor = -1;
+  const reach = step => {
+    const at = order.indexOf(stepKey(step));
+    if (at >= 0) cursor = at;
   };
+  const put = step => {
+    const key = stepKey(step);
+    if (!byName.has(key)) {
+      cursor = cursor < 0 ? order.length : cursor + 1;
+      order.splice(cursor, 0, key);
+    } else {
+      reach(step);
+    }
+    byName.set(key, step);
+  };
+  // A gate waits; a loop waiting at one of its gates is not one itself.
+  const isWaitingGate = step => step.state === "waiting" && step.kind !== "loop";
 
   for (let index = 0; index < runs.length; index += 1) {
     const run = runs[index];
@@ -280,6 +301,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
     const nextBoundaryAt = !isLast ? (runs[index + 1].started_at || "") : nextExecutionStartedAt;
     const runEvents = eventsByRun[run.id] || [];
     const runSteps = steps(runEvents, run.stages || [], run.status);
+    cursor = -1;
 
     if (isContinuation) {
       const checkoutStep = runSteps.find(step => step.name === "checkout");
@@ -308,13 +330,18 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
       }
 
       for (const step of runSteps) {
-        if (step.name === "checkout" && byName.has("checkout")) continue;
-        if (step.state === "skipped" && step.outcome === "resumed") continue;
-        if (step.state === "skipped") {
-          const existing = byName.get(step.name);
-          if (existing && (existing.state === "succeeded" || existing.state === "approved")) continue;
+        if ((step.name === "checkout" && byName.has("checkout")) || (step.state === "skipped" && step.outcome === "resumed")) {
+          reach(step);
+          continue;
         }
-        if (step.state === "waiting") {
+        if (step.state === "skipped") {
+          const existing = byName.get(stepKey(step));
+          if (existing && (existing.state === "succeeded" || existing.state === "approved")) {
+            reach(step);
+            continue;
+          }
+        }
+        if (isWaitingGate(step)) {
           const decision = resolveGateDecision(step.name, {
             continued: !isLast,
             isLatest,
@@ -324,7 +351,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
             runEndedAt: run.ended_at,
             nextBoundaryAt,
           });
-          lastGateName = step.name;
+          lastGateName = stepKey(step);
           lastResolvedGateState = decision.state;
           put({ ...step, kind: "gate", state: decision.state, decided_by: decision.decided_by, reason: decision.reason });
         } else {
@@ -334,7 +361,10 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
 
       if (isLast && (run.status === "queued" || run.status === "running") && !(run.stages && run.stages.length)) {
         const gateIndex = lastGateName ? order.indexOf(lastGateName) : -1;
-        for (let pos = gateIndex + 1; pos < order.length; pos += 1) {
+        // A gate is done once approved; the step a run paused before has
+        // yet to run.
+        const from = gateIndex >= 0 && stoppedByPause ? gateIndex : gateIndex + 1;
+        for (let pos = from; pos < order.length; pos += 1) {
           const existing = byName.get(order[pos]);
           if (existing && existing.state === "skipped") {
             byName.set(order[pos], { ...existing, state: "pending" });
@@ -343,7 +373,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
       }
     } else {
       for (const step of runSteps) {
-        if (step.state === "waiting") {
+        if (isWaitingGate(step)) {
           const decision = resolveGateDecision(step.name, {
             continued: !isLast,
             isLatest,
@@ -353,7 +383,7 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
             runEndedAt: run.ended_at,
             nextBoundaryAt,
           });
-          lastGateName = step.name;
+          lastGateName = stepKey(step);
           lastResolvedGateState = decision.state;
           put({ ...step, kind: "gate", state: decision.state, decided_by: decision.decided_by, reason: decision.reason });
         } else {
@@ -361,6 +391,10 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
         }
       }
     }
+    // The run that resumes a paused one restores its workspace at the step
+    // it paused before.
+    stoppedByPause = run.status === "paused" && Boolean(run.paused_step);
+    if (stoppedByPause) lastGateName = run.paused_step;
   }
 
   const lastRun = runs[runs.length - 1];
@@ -371,6 +405,19 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
       const existing = byName.get(order[pos]);
       if (existing && existing.state === "skipped" && !existing.outcome) {
         byName.set(order[pos], { ...existing, state: "pending" });
+      }
+    }
+  }
+
+  // A paused run marks the step it stopped before, and the steps after it
+  // wait for it to resume.
+  if (lastRun.status === "paused" && ticket?.state !== "cancelled") {
+    const pausedIndex = lastRun.paused_step ? order.indexOf(lastRun.paused_step) : -1;
+    for (let pos = Math.max(pausedIndex, 0); pos < order.length; pos += 1) {
+      const existing = byName.get(order[pos]);
+      if (existing && existing.state === "skipped" && !existing.outcome) {
+        const paused = pos === pausedIndex && ticket?.state === "paused";
+        byName.set(order[pos], { ...existing, state: paused ? "paused" : "pending" });
       }
     }
   }
@@ -392,6 +439,9 @@ export function stitchExecution(runs = [], eventsByRun = {}, { ticket = null, en
     : null;
 
   let status = lastRun.status;
+  if (lastRun.status === "paused") {
+    status = ticket?.state === "paused" ? "paused" : ticket?.state === "working" ? "queued" : "cancelled";
+  }
   if (lastRun.status === "waiting") {
     if (lastResolvedGateState === "waiting") status = "waiting";
     else if (resumingAfterGate) status = "queued";

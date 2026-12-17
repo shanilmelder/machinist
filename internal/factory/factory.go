@@ -390,6 +390,9 @@ func (p Preset) WithOverride(harnessName, model string) Preset {
 			}
 		case effective.Loop != nil:
 			for b, inner := range effective.Loop.Steps {
+				if inner.Gate != nil {
+					continue
+				}
 				effective.Loop.Steps[b].Harness, effective.Loop.Steps[b].Model = harness.MergeOverride(inner.Harness, inner.Model, harnessName, model)
 			}
 		case effective.Gate == nil && effective.Trigger == nil:
@@ -1558,15 +1561,17 @@ func parseStep(step stepYAML, index int, extends bool, place stepPlace, agents m
 			what = "a loop's step"
 		}
 		switch {
-		case step.Gate.set || step.Trigger.set:
+		case place == inGroup && (step.Gate.set || step.Trigger.set):
 			return rawStep{}, fmt.Errorf("step %s: %s is an agent or run step, not a gate or trigger", step.Name, what)
+		case place == inLoop && step.Trigger.set:
+			return rawStep{}, fmt.Errorf("step %s: %s is an agent, run or gate step, not a trigger", step.Name, what)
 		case step.Parallel != nil || step.Loop != nil:
 			return rawStep{}, fmt.Errorf("step %s: %s cannot hold a group or a loop", step.Name, what)
 		case place == inGroup && step.Hide != nil:
 			return rawStep{}, fmt.Errorf("step %s: a branch cannot hide paths, since every branch shares the working tree; hide them on the group", step.Name)
 		case step.Before != "" || step.After != "":
 			return rawStep{}, fmt.Errorf("step %s: %s cannot set before or after", step.Name, what)
-		case step.Agent == "" && strings.TrimSpace(step.Run) == "":
+		case step.Agent == "" && strings.TrimSpace(step.Run) == "" && !step.Gate.set:
 			return rawStep{}, fmt.Errorf("step %s: give %s agent or run", step.Name, what)
 		}
 		// A branch or a loop's step is whole even in a pipeline that
@@ -2268,18 +2273,9 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		steps := make([]runner.Step, len(done.steps))
 		for i, step := range done.steps {
 			if step.gate != nil {
-				msg := strings.TrimSpace(step.gate.message)
-				if msg == "" {
-					return nil, fmt.Errorf("%s: step %s: gate message is required", name, step.name)
-				}
-				if strings.ContainsRune(msg, '\x00') || !utf8.ValidString(msg) {
-					return nil, fmt.Errorf("%s: step %s: gate message must be valid UTF-8 without NUL bytes", name, step.name)
-				}
-				if len(msg) > MaxGateMessageBytes {
-					return nil, fmt.Errorf("%s: step %s: gate message must be at most %d bytes", name, step.name, MaxGateMessageBytes)
-				}
-				if step.gate.details != "" && !protocol.ValidControlFileName(step.gate.details) {
-					return nil, fmt.Errorf("%s: step %s: invalid gate details filename %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", name, step.name, step.gate.details)
+				gate, err := gateStep(name, step)
+				if err != nil {
+					return nil, err
 				}
 				if i == 0 {
 					return nil, fmt.Errorf("%s: step %s: gate cannot be the first step", name, step.name)
@@ -2290,15 +2286,7 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 				if checkoutIdx >= 0 && i <= checkoutIdx {
 					return nil, fmt.Errorf("%s: step %s: gate must appear after checkout", name, step.name)
 				}
-				steps[i] = runner.Step{
-					Name: step.name,
-					If:   step.condition,
-					Gate: &runner.Gate{
-						Message:       msg,
-						TimeoutMillis: step.gate.timeoutMillis,
-						Details:       step.gate.details,
-					},
-				}
+				steps[i] = gate
 				continue
 			}
 			if step.trigger != nil {
@@ -2327,7 +2315,23 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 					ContinueOnError: step.continueOnError != nil && *step.continueOnError,
 					Loop:            &runner.Loop{Max: step.loop.max, Until: step.loop.until},
 				}
-				for _, inner := range step.loop.steps {
+				for position, inner := range step.loop.steps {
+					if inner.gate != nil {
+						// A gate's approval resumes the run at the step
+						// after it, so one in a loop needs a step to follow.
+						switch {
+						case position == len(step.loop.steps)-1:
+							return nil, fmt.Errorf("%s: step %s: a gate cannot be the last of loop %s's steps", name, inner.name, step.name)
+						case i == 0 || (checkoutIdx >= 0 && i <= checkoutIdx):
+							return nil, fmt.Errorf("%s: step %s: a loop with a gate must come after checkout", name, step.name)
+						}
+						gate, err := gateStep(name, inner)
+						if err != nil {
+							return nil, err
+						}
+						loop.Loop.Steps = append(loop.Loop.Steps, gate)
+						continue
+					}
 					resolved, err := command(inner)
 					if err != nil {
 						return nil, err
@@ -2389,6 +2393,33 @@ func resolvePresets(raw map[string]rawPreset) (map[string]Preset, error) {
 		return nil, err
 	}
 	return presets, nil
+}
+
+// gateStep is a gate step of the pipeline name, checked: at the top of the
+// pipeline or one of a loop's steps.
+func gateStep(name string, step rawStep) (runner.Step, error) {
+	msg := strings.TrimSpace(step.gate.message)
+	if msg == "" {
+		return runner.Step{}, fmt.Errorf("%s: step %s: gate message is required", name, step.name)
+	}
+	if strings.ContainsRune(msg, '\x00') || !utf8.ValidString(msg) {
+		return runner.Step{}, fmt.Errorf("%s: step %s: gate message must be valid UTF-8 without NUL bytes", name, step.name)
+	}
+	if len(msg) > MaxGateMessageBytes {
+		return runner.Step{}, fmt.Errorf("%s: step %s: gate message must be at most %d bytes", name, step.name, MaxGateMessageBytes)
+	}
+	if step.gate.details != "" && !protocol.ValidControlFileName(step.gate.details) {
+		return runner.Step{}, fmt.Errorf("%s: step %s: invalid gate details filename %q (must match ^[A-Za-z0-9][A-Za-z0-9_.-]*$)", name, step.name, step.gate.details)
+	}
+	return runner.Step{
+		Name: step.name,
+		If:   step.condition,
+		Gate: &runner.Gate{
+			Message:       msg,
+			TimeoutMillis: step.gate.timeoutMillis,
+			Details:       step.gate.details,
+		},
+	}, nil
 }
 
 type triggerEdge struct {

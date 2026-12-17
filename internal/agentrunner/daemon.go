@@ -216,9 +216,13 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 	defer stopRun()
 	leaseContext, stopLease := context.WithCancel(context.WithoutCancel(ctx))
 	heartbeats := make(chan struct{})
+	// The heartbeat tells the run it is paused, and the run stops before
+	// its next step.
+	var paused atomic.Bool
+	request.PauseRequested = paused.Load
 	go func() {
 		defer close(heartbeats)
-		d.keepLease(leaseContext, request.RunID, stopRun)
+		d.keepLease(leaseContext, request.RunID, stopRun, &paused)
 	}()
 	stopEvents := d.streamRunEvents(leaseContext, request.RunID)
 
@@ -249,8 +253,9 @@ func (d *Daemon) handle(ctx context.Context, request runner.RunRequest) {
 }
 
 // keepLease renews the lease. It stops the agent when the control plane says so
-// or no longer knows the run. A control plane it cannot reach changes nothing.
-func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.CancelFunc) {
+// or no longer knows the run, and marks it paused when the control plane says
+// someone paused the job. A control plane it cannot reach changes nothing.
+func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.CancelFunc, paused *atomic.Bool) {
 	ticker := time.NewTicker(d.heartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -269,6 +274,8 @@ func (d *Daemon) keepLease(ctx context.Context, runID string, stopRun context.Ca
 				fmt.Fprintf(d.log, "machinist: heartbeat run %s: %v\n", runID, err)
 			} else if beat.Cancel {
 				stopRun()
+			} else if beat.Pause {
+				paused.Store(true)
 			}
 		}
 	}
@@ -291,6 +298,7 @@ func (d *Daemon) report(ctx context.Context, runID string, result runner.RunResu
 		FailedStep:  result.FailedStep,
 		GateStep:    result.GateStep,
 		GateDetails: result.GateDetails,
+		PausedStep:  result.PausedStep,
 		Checkpoint:  result.Checkpoint,
 		Triggers:    result.Triggers,
 	}

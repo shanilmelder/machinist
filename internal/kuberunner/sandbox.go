@@ -192,6 +192,8 @@ func runRequest(ctx context.Context, request runner.RunRequest, exchange, root, 
 	if err != nil {
 		return failure(err)
 	}
+	// The runner outside makes the pause file when someone pauses the job.
+	request.PauseRequested = runner.PauseFlag(exchange)
 	return runner.RunSteps(ctx, request, workspace, filepath.Join(exchange, "runtime"))
 }
 

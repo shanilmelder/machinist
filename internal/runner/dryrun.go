@@ -286,6 +286,18 @@ func dryLoop(loop Step, scenario Scenario, holds func(string) (bool, error), rec
 				record(step.Name, flow.OutcomeSkipped, nil)
 				continue
 			}
+			if step.Gate != nil {
+				gate := DryStep{Name: step.Name, Group: loop.Name, Iteration: iteration, Kind: "gate", Result: DryRuns, Detail: "Waits for approval, then goes on."}
+				if scenario.of(step.Name, iteration).Outcome == flow.OutcomeFailure {
+					gate.Result, gate.Detail = DryFails, "Denied."
+					collect(gate)
+					entry.Result, entry.Detail = DryFails, fmt.Sprintf("%s is denied the %s time round.", step.Name, ordinal(iteration))
+					return finish(dryDone{failed: true, detail: entry.Detail}, flow.OutcomeFailure, iteration)
+				}
+				collect(gate)
+				record(step.Name, flow.OutcomeSuccess, nil)
+				continue
+			}
 			done := dryCommand(step, step.Name, iteration, loop.Name, scenario, record, collect)
 			if done.failed {
 				entry.Result, entry.Detail = DryFails, fmt.Sprintf("%s fails the %s time round.", step.Name, ordinal(iteration))

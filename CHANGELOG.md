@@ -46,6 +46,28 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
+  a container with the host's Docker socket. No Dockerfile of your own is needed any more. See
+  [Running the runner in a container](docs/runners.md#running-the-runner-in-a-container)
+- A queued or running job can be paused: **Pause** on its page, `POST /machinist/jobs/{id}/pause`,
+  `POST /api/v1/tickets/{id}/pause` or MCP `pause_job`. A running job finishes its step, saves
+  its work and stops before the next one, freeing its runner. **Resume** (or `/resume`,
+  `resume_job`) goes on from that step on any runner, with the time left on its timeout. Pausing
+  a running job needs a runner of this version; older runners finish the job. See
+  [Run API](docs/run-api.md)
+- The `plan-to-issues` recipe approves and files a plan a batch at a time, round a loop: the
+  planner outlines the whole goal and writes the first `batch_size` tasks (default 20) in full,
+  a person approves them and they are filed and start, then the planner writes the next batch.
+  A later batch's tasks can wait on an earlier batch's issues, even closed ones, and a plan
+  filed in batches may have 300 tasks, not 100. New
+  `machinist plan-batch`, and `--batch` on `plan-summary` and `file-issues`. See
+  [Plan, then file issues](docs/pipelines.md#plan-then-file-issues)
+- A job that fails in a loop can be retried the time round it failed in: **Retry round N**
+  from that round's first step, or **Retry from `<step>`, round N** from the step that failed,
+  not from the first time round. See [Loops](docs/factory.md#loops)
+- A loop's steps can include a gate: the job waits for a person each time round, and approval
+  resumes the loop at the step after the gate. It needs a runner of this version. See
+  [Loops](docs/factory.md#loops)
 - A new `runner-dotnet` image, the runner with the .NET 11 SDK, for .NET projects and steps.
   See [Project images](docs/runners.md#project-images)
 - A project can name the container image its jobs run in (`image`), for the languages and
@@ -224,6 +246,21 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A Claude Code step no longer looks hung, and is no longer stopped by its `idle_timeout`, while
+  the model spends a long turn thinking or writing a large file. Once a minute its log says what
+  it is doing and how far it has got: `Still preparing: Write plan.md (48,210 characters, 6m0s so
+  far)`. See [Pipelines](docs/factory.md#pipelines)
+- A later batch of a plan filed in batches tells the planner the plan may have at most 300 tasks
+  and where a rewritten outline must end. Planners rewriting the outline of a plan near the
+  limit used to add a few tasks, and every retry failed with "the plan has 303 tasks". A batch
+  that still goes past the limit, or does not fit into `plan.md` for another reason, now says to
+  retry the round, which plans the batch again
+- `machinist plan-summary --batch` fails when a later batch has no `batch-plan.md`, and says to run
+  the round again from its plan step. A job retried from `plan-summary` after it failed used to
+  find only the pipeline's kept files, approve the batch's one-line outlines and file them as issues
+- `machinist plan-summary` fails, before the gate, when a task it would have you approve leaves out
+  a heading of the issue template the planner was given (`issue-template.md`), and names the tasks
+  and headings. Such tasks used to be approved and filed, with only a line in `file-issues`'s log
 - The pipeline editor no longer fails to show a trigger step that passes input values: its
   remove button's icon was missing
 - Claude Code agents no longer load the runner user's own settings, plugins or MCP servers on a

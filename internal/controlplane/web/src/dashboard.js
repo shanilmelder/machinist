@@ -126,6 +126,7 @@ export function dashboardEmptyState(stats, { repo = "" } = {}) {
 export function jobsDetail(jobs = {}, successRate = null) {
   const parts = [`${formatCount(jobs?.active)} active`];
   if ((jobs?.waiting || 0) > 0) parts.push(`${formatCount(jobs.waiting)} waiting`);
+  if ((jobs?.paused || 0) > 0) parts.push(`${formatCount(jobs.paused)} paused`);
   parts.push(Number.isFinite(successRate) ? `${formatPercent(successRate)} run success` : "No finished runs");
   return parts.join(" · ");
 }

@@ -41,7 +41,8 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
-	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting), errors.Is(err, errGateUnresumable):
+	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
+		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -397,7 +398,7 @@ func buildChildSteps(preset []stepView, child tickets.Ticket, runs []tickets.Run
 	}
 
 	unreached := protocol.StageSkipped
-	if going || child.State == tickets.StateWaiting || resumingAfterGate {
+	if going || child.State == tickets.StateWaiting || child.State == tickets.StatePaused || resumingAfterGate {
 		unreached = "pending"
 	}
 	steps := make([]childStepView, 0, len(preset))
@@ -518,6 +519,29 @@ func presetStepsFrom(loaded *factory.Factory, name, harnessName, model string) [
 	return stepViews(loaded, preset.WithOverride(harnessName, model))
 }
 
+// stepAfterGate is the step a run resumes from once a person approves the
+// gate step gate: the step after it, at the top of the pipeline or among the
+// steps of the loop that holds it.
+func stepAfterGate(preset factory.Preset, gate string) (string, error) {
+	steps := preset.Steps
+	index := presetStepIndex(preset, gate)
+	if index < 0 {
+		if top := runner.TopStep(preset.Steps, gate); top >= 0 && preset.Steps[top].Loop != nil {
+			steps = preset.Steps[top].Loop.Steps
+			index = slices.IndexFunc(steps, func(step runner.Step) bool { return step.Name == gate })
+		}
+	}
+	switch {
+	case index < 0:
+		return "", fmt.Errorf("gate step %q is no longer in pipeline %q", gate, preset.Name)
+	case steps[index].Gate == nil:
+		return "", fmt.Errorf("step %q in pipeline %q is no longer a gate", gate, preset.Name)
+	case index+1 >= len(steps):
+		return "", fmt.Errorf("gate step %q has no following step in pipeline %q", gate, preset.Name)
+	}
+	return steps[index+1].Name, nil
+}
+
 func presetStepIndex(preset factory.Preset, name string) int {
 	for index, step := range preset.Steps {
 		if step.Name == name {
@@ -525,6 +549,39 @@ func presetStepIndex(preset factory.Preset, name string) int {
 		}
 	}
 	return -1
+}
+
+// checkResumeStep reports why a job of pipeline name cannot be retried from
+// step fromStep, given the step its saved checkpoint stopped at, failedStep
+// (empty before the checkpoint is read). A retry starts at a step after
+// checkout and no later than the one that failed. It may start at one of a
+// loop's steps only when the job stopped in that loop: the run goes on the
+// time round the loop stopped in, which the checkpoint saved.
+func checkResumeStep(preset factory.Preset, name, fromStep, failedStep string) error {
+	resumeIdx := runner.TopStep(preset.Steps, fromStep)
+	if resumeIdx < 0 {
+		return fmt.Errorf("step %q is not in pipeline %q", fromStep, name)
+	}
+	top := preset.Steps[resumeIdx]
+	inLoop := top.Name != fromStep
+	if inLoop && top.Loop == nil {
+		return fmt.Errorf("step %q is a branch of group %q; retry from %q instead", fromStep, top.Name, top.Name)
+	}
+	checkoutIdx := presetStepIndex(preset, "checkout")
+	if resumeIdx == 0 || (checkoutIdx >= 0 && resumeIdx <= checkoutIdx) {
+		return fmt.Errorf("cannot resume from step %q; use a full rerun instead", fromStep)
+	}
+	if failedStep == "" {
+		return nil
+	}
+	failedIdx := runner.TopStep(preset.Steps, failedStep)
+	if failedIdx >= 0 && resumeIdx > failedIdx {
+		return fmt.Errorf("cannot resume from step %q after failed step %q", fromStep, failedStep)
+	}
+	if inLoop && failedIdx != resumeIdx {
+		return fmt.Errorf("cannot resume from step %q: the job did not stop in loop %q; retry from %q instead", fromStep, top.Name, top.Name)
+	}
+	return nil
 }
 
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
@@ -553,20 +610,14 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		writeTicketError(w, err)
 		return tickets.Ticket{}, false
 	}
-	if existing.State == tickets.StateWorking || existing.State == tickets.StateWaiting {
+	if existing.State == tickets.StateWorking || existing.State == tickets.StateWaiting || existing.State == tickets.StatePaused {
 		writeTicketError(w, tickets.ErrStillWorking)
 		return tickets.Ticket{}, false
 	}
 	if loaded := s.factoryForTicket(existing); loaded != nil {
 		if preset, ok := loaded.Preset(existing.Agent); ok {
-			resumeIdx := presetStepIndex(preset, fromStep)
-			if resumeIdx < 0 {
-				writeError(w, http.StatusBadRequest, fmt.Errorf("step %q is not in pipeline %q", fromStep, existing.Agent))
-				return tickets.Ticket{}, false
-			}
-			checkoutIdx := presetStepIndex(preset, "checkout")
-			if resumeIdx == 0 || (checkoutIdx >= 0 && resumeIdx <= checkoutIdx) {
-				writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q; use a full rerun instead", fromStep))
+			if err := checkResumeStep(preset, existing.Agent, fromStep, ""); err != nil {
+				writeError(w, http.StatusBadRequest, err)
 				return tickets.Ticket{}, false
 			}
 			_, cp, err := s.store.LatestCheckpoint(r.Context(), id)
@@ -574,11 +625,9 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 				writeTicketError(w, err)
 				return tickets.Ticket{}, false
 			}
-			if cp.FailedStep != "" {
-				if failedIdx := presetStepIndex(preset, cp.FailedStep); failedIdx >= 0 && resumeIdx > failedIdx {
-					writeError(w, http.StatusBadRequest, fmt.Errorf("cannot resume from step %q after failed step %q", fromStep, cp.FailedStep))
-					return tickets.Ticket{}, false
-				}
+			if err := checkResumeStep(preset, existing.Agent, fromStep, cp.FailedStep); err != nil {
+				writeError(w, http.StatusBadRequest, err)
+				return tickets.Ticket{}, false
 			}
 		}
 	}
@@ -679,17 +728,10 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	if !ok {
 		return tickets.Ticket{}, fmt.Errorf("%w: pipeline %q is no longer in the factory; cancel this job instead", errGateUnresumable, existing.Agent)
 	}
-	gateIdx := presetStepIndex(preset, gateStep)
-	if gateIdx < 0 {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q is no longer in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
+	nextStep, err := stepAfterGate(preset, gateStep)
+	if err != nil {
+		return tickets.Ticket{}, fmt.Errorf("%w: %w; cancel this job instead", errGateUnresumable, err)
 	}
-	if preset.Steps[gateIdx].Gate == nil {
-		return tickets.Ticket{}, fmt.Errorf("%w: step %q in pipeline %q is no longer a gate; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
-	}
-	if gateIdx+1 >= len(preset.Steps) {
-		return tickets.Ticket{}, fmt.Errorf("%w: gate step %q has no following step in pipeline %q; cancel this job instead", errGateUnresumable, gateStep, existing.Agent)
-	}
-	nextStep := preset.Steps[gateIdx+1].Name
 	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
 	if err != nil {
 		return tickets.Ticket{}, err

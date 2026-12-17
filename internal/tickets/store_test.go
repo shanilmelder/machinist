@@ -448,7 +448,7 @@ func TestLeasesRenewExpireAndAskRunnersToStop(t *testing.T) {
 	store.now = func() time.Time { return now }
 	ticket := createTicket(t, store, "api:1")
 	claim := claimRun(t, store, ticket)
-	if cancel, err := store.RenewLease(t.Context(), claim.Run.ID, now.Add(10*time.Minute)); err != nil || cancel {
+	if cancel, err := store.RenewLease(t.Context(), claim.Run.ID, now.Add(10*time.Minute)); err != nil || cancel.Cancel {
 		t.Fatalf("cancel = %v, err = %v", cancel, err)
 	}
 	now = now.Add(9 * time.Minute)
@@ -480,7 +480,7 @@ func TestHeartbeatTellsRunnerToStopAfterCancel(t *testing.T) {
 	if _, err := store.Cancel(t.Context(), ticket.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if cancel, err := store.RenewLease(t.Context(), claim.Run.ID, time.Now().Add(time.Minute)); err != nil || !cancel {
+	if cancel, err := store.RenewLease(t.Context(), claim.Run.ID, time.Now().Add(time.Minute)); err != nil || !cancel.Cancel {
 		t.Fatalf("cancel = %v, err = %v", cancel, err)
 	}
 	if _, err := store.Cancel(t.Context(), ticket.ID, "alice"); !errors.Is(err, ErrTicketEnded) {
@@ -1186,7 +1186,7 @@ func TestACancelledRunNeverLandsOnTheRerun(t *testing.T) {
 	if _, err := store.Rerun(t.Context(), ticket.ID, "alice"); !errors.Is(err, ErrStillWorking) {
 		t.Fatalf("rerun while the cancelled run is still going: err = %v", err)
 	}
-	if stop, err := store.RenewLease(t.Context(), old.ID, time.Now().Add(time.Minute)); err != nil || !stop {
+	if stop, err := store.RenewLease(t.Context(), old.ID, time.Now().Add(time.Minute)); err != nil || !stop.Cancel {
 		t.Fatalf("stop = %v, err = %v", stop, err)
 	}
 
@@ -1194,7 +1194,7 @@ func TestACancelledRunNeverLandsOnTheRerun(t *testing.T) {
 	if _, err := store.q().ExecContext(t.Context(), `UPDATE tickets SET state=? WHERE id=?`, StateWorking, ticket.ID); err != nil {
 		t.Fatal(err)
 	}
-	if stop, err := store.RenewLease(t.Context(), old.ID, time.Now().Add(time.Minute)); err != nil || !stop {
+	if stop, err := store.RenewLease(t.Context(), old.ID, time.Now().Add(time.Minute)); err != nil || !stop.Cancel {
 		t.Fatalf("revived: stop = %v, err = %v", stop, err)
 	}
 	if _, _, err := store.CompleteRun(t.Context(), RunCompletion{RunID: old.ID, Status: RunSucceeded}, completeTo(StatePRReady)); err != nil {
@@ -1223,7 +1223,7 @@ func TestRerunWaitsForTheCancelledRunToEnd(t *testing.T) {
 		t.Fatalf("ticket = %+v, err = %v", again, err)
 	}
 	next := claimRun(t, store, again).Run
-	if stop, err := store.RenewLease(t.Context(), next.ID, time.Now().Add(time.Minute)); err != nil || stop {
+	if stop, err := store.RenewLease(t.Context(), next.ID, time.Now().Add(time.Minute)); err != nil || stop.Cancel {
 		t.Fatalf("the rerun was told to stop: stop = %v, err = %v", stop, err)
 	}
 	completeRun(t, store, next.ID, StatePRReady)

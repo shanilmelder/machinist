@@ -42,8 +42,10 @@ Every job belongs to a project, so a request that finds none returns `400`: `pro
 | `GET /machinist/jobs/{id}` | Returns one job, including any direct triggered `children` |
 | `POST /machinist/jobs/{id}/approve` | Approves a job paused at a gate (`state: "waiting"`) so it resumes from the next step. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` or the gate can no longer be resumed |
 | `POST /machinist/jobs/{id}/deny` | Denies a job paused at a gate (`state: "waiting"`), cancelling it. Optional JSON body `{"reason": "..."}` (trimmed, max 1024 bytes). Requires `run` scope (`403` for `read` tokens or `viewer` users); returns `409` if the job is not `waiting` |
-| `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, or `waiting` job. Its pull request stays open |
-| `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, or `waiting` |
+| `POST /machinist/jobs/{id}/pause` | Pauses a `queued` or `running` job. A queued job pauses at once. A running job finishes the step it is on, saves a checkpoint of its workspace, and stops before its next step; until then it stays `running` with `pausing: true`. Returns `409` unless the job is `queued` or `running` |
+| `POST /machinist/jobs/{id}/resume` | Resumes a `paused` job from the step it stopped before, on any runner, with the work done so far. Returns `409` unless the job is `paused` |
+| `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, `waiting`, or `paused` job. Its pull request stays open |
+| `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, `waiting`, or `paused` |
 
 ```sh
 # Approve or deny a job waiting at a gate
@@ -97,6 +99,7 @@ A job looks like this:
 | `parent_id` | The parent job's ID when this job was started by a `trigger:` step or `on_merge`. Left out otherwise |
 | `children` | Returned by `GET /machinist/jobs/{id}` when this job triggered downstream child jobs. Each entry has `id`, `pipeline` (and alias `preset`), `state`, and `title` |
 | `current_step` | The pipeline step a running job is on. Empty when the job is not running, or has not started a step yet |
+| `pausing` | `true` while a running job someone paused finishes its current step. Left out otherwise |
 | `tokens` | Tokens the job's runs used, added up. It counts a run once the run ends |
 | `cost_usd` | What the job's runs cost in US dollars, added up as runs end. `null` until a run reports a cost. Some harnesses report tokens but no cost |
 | `pr_number`, `pr_state` | The job's pull request, once it has one |
@@ -110,6 +113,7 @@ A job looks like this:
 | `queued` | Waiting for a runner |
 | `running` | A runner holds it |
 | `waiting` | Paused at a human approval gate (`gate` describes what it is waiting on). Approve it to resume from the next step, or deny/cancel it |
+| `paused` | Someone paused it between two steps. It holds no runner. Resume it to go on from the step it stopped before, or cancel it |
 | `done` | It finished. `pr_number` is set when it opened a pull request, and `pr_state` says whether that pull request is `open`, `merged` or `closed` |
 | `failed` | It could not finish |
 | `cancelled` | Someone cancelled or denied it, or a gate timed out |
@@ -118,10 +122,15 @@ Machinist checks each open pull request on the job's branch every minute, so `pr
 changes within about a minute of a merge or close. It stops checking once the pull request
 has merged or closed.
 
-Steps run headless without mid-step Q&A; a job pauses only at an explicit `gate:` step in its
-pipeline. Calling `approve` or `deny` on a job that is not `waiting` returns `409`, cancelling a
-job that has ended returns `409`, and running a job again while it is `queued`, `running`, or
-`waiting` returns `409`. Calling a write route (`run`, `approve`, `deny`, `cancel`, `rerun`)
+Steps run headless without mid-step Q&A; a job stops on its own only at an explicit `gate:`
+step in its pipeline, and otherwise when someone pauses it. A pause never cuts a step short:
+the job stops between steps, and only after its `checkout` step, since what comes before
+cannot be resumed. A paused job keeps what is left of its run timeout. If its workspace is too
+large to save, the run goes on as if it had not been paused. Calling `approve` or `deny` on a job
+that is not `waiting` returns `409`, pausing a job that is not `queued` or `running` or resuming
+one that is not `paused` returns `409`, cancelling a job that has ended returns `409`, and running
+a job again while it is `queued`, `running`, `waiting`, or `paused` returns `409`. Calling a write
+route (`run`, `approve`, `deny`, `pause`, `resume`, `cancel`, `rerun`)
 with a `read`-scoped token or `viewer` session returns `403`. A missing job returns `404`.
 
 ## Pipelines, agents, scripts and prompts

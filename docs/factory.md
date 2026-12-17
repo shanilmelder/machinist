@@ -199,8 +199,9 @@ Each step is a new process. Steps hand work on through files in the workspace.
 
 A step that prints nothing for its `idle_timeout`, 15 minutes unless the step sets one, is
 stopped and the job fails saying so. So a hung agent frees its runner slot instead of
-holding it until the run's deadline. An agent prints a line for each message and action,
-so only a single tool call that long stays quiet; give such a step a longer `idle_timeout`.
+holding it until the run's deadline. An agent prints a line for each message and action, and
+Claude Code also says once a minute what it is still writing, such as a large file. So only a
+single tool call that runs that long stays quiet; give such a step a longer `idle_timeout`.
 A step that hits either timeout gets SIGTERM and five seconds to exit cleanly before it is
 killed. Usage a harness reported before then is kept; one that reports cost only when it
 finishes, such as Claude Code, shows none.
@@ -483,7 +484,7 @@ steps:
 ```
 
 A loop has a `name`, its `loop`, and may have `if` and `continue_on_error`. Its steps are
-`agent` or `run` steps with any of their fields, `hide` included; they cannot be gates,
+`agent` or `run` steps with any of their fields, `hide` included, or gates; they cannot be
 triggers, groups or loops, and their names are unique in the pipeline. The steps run at least
 once: put `if` on the loop to skip it.
 
@@ -496,9 +497,20 @@ once: put `if` on the loop to skip it.
   the loop's steps, itself included, as they last ran: the second time round, `fix` reads what
   `rereview` wrote the first time. `steps.<loop>.outputs.iteration` is the time round, from 1,
   and each loop step also gets it as `MACHINIST_ITERATION`.
+- **Gates.** A gate among a loop's steps pauses the job each time round it is reached, like any
+  [gate](#approval-gates): approve it and the run resumes at the step after it, the same time round, with
+  what `keep` saved. A gate cannot be a loop's last step, and the loop must come after
+  `checkout`. Use one to have a person approve each batch of work as it is ready, as
+  [`plan-to-issues`](pipelines.md#plan-then-file-issues) does. A pipeline with one runs only
+  on runners of the version that added it.
 - **On the job page**, the loop shows as one box with how many times it has gone round, and its
   steps are listed once for each time, numbered `#1`, `#2` and so on, each with its own output.
-  A job that fails in a loop fails at the loop, and **Retry** runs it again from the first time.
+  A job that fails in a loop fails at the loop. **Retry round 2** (for the time round it failed in)
+  goes on that time round from the loop's first step, and **Retry from `<step>`, round 2** from
+  the step that failed, each with what the earlier time rounds did and `keep` saved. Through the
+  API, `from_step` may name any of the loop's steps, and the loop itself starts again from the
+  first time round. Retrying from one of a loop's steps needs a runner of the version that added
+  gates to loops.
 
 In a pipeline that `extends` another, a loop replaces the base step of its name whole. A step
 with a loop's name and only `if` or `continue_on_error` changes those.
@@ -765,6 +777,8 @@ Placement rules (checked after `extends` expansion):
 - A gate cannot be the **first** step of a pipeline.
 - A gate cannot be the **last** step of a pipeline.
 - If the pipeline has a `checkout` step, every gate must appear **after** `checkout`.
+- A gate may be one of a [loop's](#loops) steps, but not its last; it pauses the job each time
+  round, and approval resumes the loop at the step after it.
 
 How pause and resume work:
 
@@ -1114,8 +1128,8 @@ never hold its tokens.
 
 Some limits apply:
 
-- A Docker run gets its tokens once, when it starts. A step that starts after its token
-  expires cannot reach the server. Most access tokens last an hour or more.
+- Like a local run, a Docker run gets fresh tokens before each step. A step that runs past
+  its token's expiry loses the server partway. Most access tokens last an hour or more.
 - A Kubernetes runner does not take jobs whose agents use OAuth servers.
 - A server that only accepts clients it approved does not work this way, unless you
   register Machinist there yourself and set `client_id`. Machinist registers itself as a public
