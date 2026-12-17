@@ -46,6 +46,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
+  a container with the host's Docker socket. No Dockerfile of your own is needed any more. See
+  [Running the runner in a container](docs/runners.md#running-the-runner-in-a-container)
 - A queued or running job can be paused: **Pause** on its page, `POST /machinist/jobs/{id}/pause`,
   `POST /api/v1/tickets/{id}/pause` or MCP `pause_job`. A running job finishes its step, saves
   its work and stops before the next one, freeing its runner. **Resume** (or `/resume`,
