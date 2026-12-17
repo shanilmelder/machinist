@@ -63,11 +63,11 @@ var runnerSampleAgents = map[string]runnerSampleAgent{
 	},
 }
 
-// Stand-ins for the images when server.runner_image does not name them.
+// Where the publish-image workflow puts the runner images. The sample uses them
+// unless server.runner_image names others.
 const (
-	placeholderImages      = "registry.example.com/machinist/"
-	placeholderJobImage    = placeholderImages + "runner:VERSION"
-	placeholderRunnerImage = placeholderImages + "runner-docker:VERSION"
+	publishedImages      = "nexus.shanilmelder.com/machinist/"
+	publishedRunnerImage = publishedImages + "runner"
 )
 
 // RunnerSample is the files that set up a Docker runner.
@@ -76,9 +76,9 @@ type RunnerSample struct {
 	ControlPlane string `json:"control_plane"`
 	// JobImage runs the jobs of projects that name no image.
 	JobImage string `json:"job_image"`
-	// ImagesKnown is false when server.runner_image does not say where the
-	// images are, so the files hold stand-ins for someone to replace.
-	ImagesKnown bool `json:"images_known"`
+	// Registry is the host to sign in to for the runner's image, or empty when
+	// the image names none.
+	Registry string `json:"registry"`
 	// DataDirectory holds the runner's work, at the same path on the machine
 	// and in the runner's container.
 	DataDirectory string `json:"data_directory"`
@@ -94,29 +94,28 @@ type RunnerSampleFile struct {
 }
 
 // newRunnerSample fills in the sample's files. image is server.runner_image,
-// already tagged. name is the runner's, or empty when it is not known.
-func newRunnerSample(controlPlane, image, name string, agent runnerSampleAgent) (RunnerSample, error) {
-	runnerImage, jobImage := dockerRunnerImages(image)
-	known := runnerImage != ""
-	allowed := ""
-	if known {
-		if slash := strings.LastIndex(jobImage, "/"); slash >= 0 {
-			allowed = jobImage[:slash+1] + "*"
-		}
-	} else {
-		runnerImage, jobImage = placeholderRunnerImage, placeholderJobImage
+// which may be empty, and version the control plane's. name is the runner's, or
+// empty when it is not known.
+func newRunnerSample(controlPlane, image, version, name string, agent runnerSampleAgent) (RunnerSample, error) {
+	runnerImage, jobImage := dockerRunnerImages(image, version)
+	// Jobs may use every image beside the default one, or the published ones
+	// when that is an image only this machine has.
+	allowed := publishedImages + "*"
+	if slash := strings.LastIndex(jobImage, "/"); slash >= 0 {
+		allowed = jobImage[:slash+1] + "*"
 	}
+	registry := imageRegistry(runnerImage)
 	project := runnerProject(name)
 	data := "/var/lib/" + project
-	sample := RunnerSample{ControlPlane: controlPlane, JobImage: jobImage, ImagesKnown: known, DataDirectory: data, Variable: agent.Variable}
+	sample := RunnerSample{ControlPlane: controlPlane, JobImage: jobImage, Registry: registry, DataDirectory: data, Variable: agent.Variable}
 	for _, file := range runnerSampleNames {
 		var body bytes.Buffer
 		err := runnerSampleTemplates.ExecuteTemplate(&body, file.template, struct {
 			Project, DataDirectory                             string
 			ControlPlane, RunnerImage, JobImage, AllowedImages string
-			ImagesKnown                                        bool
+			Registry                                           string
 			Agent                                              runnerSampleAgent
-		}{project, data, controlPlane, runnerImage, jobImage, allowed, known, agent})
+		}{project, data, controlPlane, runnerImage, jobImage, allowed, registry, agent})
 		if err != nil {
 			return RunnerSample{}, fmt.Errorf("write the sample's %s: %w", file.name, err)
 		}
@@ -171,7 +170,7 @@ func (s *Server) runnerSample(w http.ResponseWriter, r *http.Request) (RunnerSam
 		writeError(w, http.StatusBadRequest, errors.New("name must be a runner's name"))
 		return RunnerSample{}, false
 	}
-	sample, err := newRunnerSample(s.controlPlaneURL(r), runnerImage(s.state().config.Server.RunnerImage, s.version), name, agent)
+	sample, err := newRunnerSample(s.controlPlaneURL(r), s.state().config.Server.RunnerImage, s.version, name, agent)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return RunnerSample{}, false
@@ -218,6 +217,17 @@ func splitImage(image string) (repository, version string) {
 	return image, ""
 }
 
+// imageRegistry is the host an image names, or empty when it names none. As in
+// Docker, the first part is a host only if it has a dot or a port, or is
+// localhost.
+func imageRegistry(image string) string {
+	host, _, found := strings.Cut(image, "/")
+	if !found || (!strings.ContainsAny(host, ".:") && host != "localhost") {
+		return ""
+	}
+	return host
+}
+
 // runnerImage is image tagged with the control plane's version, so a new
 // runner matches it, unless image names its own tag or digest.
 func runnerImage(image, version string) string {
@@ -234,17 +244,35 @@ var runnerImageName = regexp.MustCompile(`^(.*runner)(-(?:node|python|go|dotnet|
 // dockerRunnerImages works out, from server.runner_image, the image a Docker
 // runner itself runs in and the one its jobs run in by default. They are
 // published side by side with the same tag: .../runner-docker and .../runner.
-// Both are empty when image does not say, as with a digest, which names one
-// image alone.
-func dockerRunnerImages(image string) (runner, job string) {
-	repository, version := splitImage(image)
+// When image names one image alone, as a digest does, jobs run in that and the
+// runner in the published runner-docker. An empty image means the published ones.
+func dockerRunnerImages(image, version string) (runner, job string) {
+	published := publishedTag(version)
+	if image == "" {
+		return publishedRunnerImage + "-docker" + published, publishedRunnerImage + published
+	}
+	image = runnerImage(image, version)
+	repository, tag := splitImage(image)
 	name := runnerImageName.FindStringSubmatch(repository)
-	if name == nil || strings.HasPrefix(version, "@") {
-		return "", ""
+	if name == nil || strings.HasPrefix(tag, "@") {
+		return publishedRunnerImage + "-docker" + published, image
 	}
 	job = image
 	if name[2] == "-docker" {
-		job = name[1] + version
+		job = name[1] + tag
 	}
-	return name[1] + "-docker" + version, job
+	return name[1] + "-docker" + tag, job
+}
+
+// publishedVersion is a version the publish-image workflow gives every image,
+// the control plane's included. Releases of the binary alone start with a v.
+var publishedVersion = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
+
+// publishedTag is the tag of the published images that match the control plane,
+// or the latest when it is a build that was not published with them.
+func publishedTag(version string) string {
+	if publishedVersion.MatchString(version) {
+		return ":" + version
+	}
+	return ":latest"
 }

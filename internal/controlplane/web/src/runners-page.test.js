@@ -10,7 +10,7 @@ function sampleReply(url) {
   return {
     control_plane: "https://machinist.example",
     job_image: "registry.example/machinist/runner:1.2.3",
-    images_known: true,
+    registry: "registry.example",
     data_directory: "/var/lib/machinist-runner",
     variable,
     files: [
@@ -120,6 +120,7 @@ test("Runners empty state shows an admin the Tokens CTA and the steps, and other
   await eventually(() => assert.match(panel.textContent, /control_plane: https:\/\/machinist\.example/));
   const download = panel.querySelector("a[download]");
   assert.equal(download.getAttribute("href"), "/api/v1/runners/sample.zip?agent=claude");
+  assert.match(panel.textContent, /docker login registry\.example/);
 
   await act(async () => panel.querySelector('button[aria-label="Copy runner.yaml"]').click());
   await act(async () => panel.querySelector('button[aria-label="Copy Start the runner"]').click());

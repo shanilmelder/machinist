@@ -142,7 +142,6 @@ function DockerSetup({ name, token, status, onSignedOut }) {
           <summary>See the files</summary>
           <div className="empty-panel-snippets">{sample.files.filter(file => file.name !== "README.md").map(file => <CopyBlock key={file.name} label={file.name} code={file.content} />)}</div>
         </details>
-        {!sample.images_known && <p className="page-warning">This control plane doesn&rsquo;t say where its runner images are. Replace <code>registry.example.com/machinist</code> and <code>VERSION</code> in <code>compose.yaml</code> and <code>runner.yaml</code>, or ask an admin to set <code>server.runner_image</code>.</p>}
         {onlyThisMachine(sample.control_plane) && <p className="page-warning">A container can&rsquo;t reach <code>{sample.control_plane}</code>. Set <code>control_plane</code> in <code>runner.yaml</code> to an address other machines can use, or set the runner up on this machine without Docker.</p>}
       </Step>
       <Step title="Fill in .env">
@@ -153,6 +152,10 @@ function DockerSetup({ name, token, status, onSignedOut }) {
       </Step>
       <Step title="Start it">
         <p className="ticket-meta">On a Mac, first change <code>{sample.data_directory}</code> to a folder under <code>/Users</code> in both YAML files.</p>
+        {sample.registry && <>
+          <CopyBlock label="Sign in to the image registry" code={`docker login ${sample.registry}`} />
+          <p className="ticket-meta">Once per machine. Ask an admin for a login if you have none.</p>
+        </>}
         <CopyBlock label="Start the runner" code={dockerStartCommands(sample.job_image)} />
       </Step>
       <ConnectedStep status={status} logs={<><code>docker compose logs runner</code> says why, such as a variable that is empty</>} />

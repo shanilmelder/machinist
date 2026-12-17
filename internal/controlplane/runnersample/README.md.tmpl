@@ -18,10 +18,14 @@ You need Docker Desktop, or Docker Engine with Compose v2.
    - `MACHINIST_RUNNER_TOKEN`: choose **Add runner** on the Runners page, and
      copy the token it shows.
    - `{{.Agent.Variable}}`: {{.Agent.How}}
-{{- if not .ImagesKnown}}
+{{- if .Registry}}
 
-3. Replace `registry.example.com/machinist` in `compose.yaml` and `runner.yaml`
-   with the registry that holds your Machinist images. Ask your admin for it.
+3. Sign in to the registry that holds the runner's images, once per machine. Ask
+   your admin for a login if you have none:
+
+   ```sh
+   docker login {{.Registry}}
+   ```
 {{- end}}
 
 Then start it:
