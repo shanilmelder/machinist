@@ -287,3 +287,28 @@ func TestTeamsDecideWhoseBoardsWorkItemsStart(t *testing.T) {
 		t.Fatalf("work item 6 comments = %q", comment)
 	}
 }
+
+func TestAnAutomationHidesALastJobOutsideTheCallersTeams(t *testing.T) {
+	status := func() AutomationStatus {
+		return AutomationStatus{Name: "nightly", LastTicket: &LastTicket{Ticket: tickets.Ticket{ID: "t_1", TeamID: "video"}}}
+	}
+	for name, test := range map[string]struct {
+		scope  tickets.TeamScope
+		hidden bool
+	}{
+		"teams off":    {tickets.TeamScope{}, false},
+		"own team":     {tickets.TeamScope{Restricted: true, TeamIDs: []string{"video"}}, false},
+		"another team": {tickets.TeamScope{Restricted: true, TeamIDs: []string{"platform"}}, true},
+	} {
+		got := status()
+		got.HideLast(test.scope)
+		if got.LastHidden != test.hidden || (got.LastTicket == nil) != test.hidden {
+			t.Errorf("%s: hidden %v, last %v", name, got.LastHidden, got.LastTicket)
+		}
+	}
+	never := AutomationStatus{Name: "new"}
+	never.HideLast(tickets.TeamScope{Restricted: true})
+	if never.LastHidden {
+		t.Error("an automation that never ran says its last job is hidden")
+	}
+}

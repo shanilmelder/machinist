@@ -87,7 +87,8 @@ and so do the issues they file.
 
 A job from another team, or with no team, is not found for a member or viewer. That holds for
 its page, its runs and output, the API, MCP, the job lists, the dashboard figures, the ledger and
-usage. Viewers are scoped the same way as members. A member in no team sees no jobs.
+usage. On the Runners page such a job shows only as a busy slot, and an automation says only that
+its last job is outside your teams. Viewers are scoped the same way as members. A member in no team sees no jobs.
 
 Jobs that existed before teams were turned on have no team, so only admins see them.
 Cron-scheduled automations and Linear issues start jobs with no team as well.
@@ -102,6 +103,9 @@ A job started from the web app, the [Run API](run-api.md), `POST /api/v1/tickets
   a team's ID, name or label. Without one, the request fails with `400`.
 - A member in no team cannot start jobs.
 - An admin may pick any team, or none.
+
+Starting a job with a key, or for an issue, that already has a job returns that job. When it is
+one you may not see, the request fails with `409` instead.
 
 A step can read its job's team label from `MACHINIST_TEAM_LABEL`, which is not set when the job
 has no team or teams are off.

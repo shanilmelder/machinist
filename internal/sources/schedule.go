@@ -357,6 +357,15 @@ type AutomationStatus struct {
 	Prompt     string            `json:"prompt"`
 	Editable   bool              `json:"editable"`
 	LastTicket *LastTicket       `json:"last_ticket,omitempty"`
+	// LastHidden is set when the last job is one the caller may not see.
+	LastHidden bool `json:"last_hidden,omitempty"`
+}
+
+// HideLast leaves out the last job when scope does not show it.
+func (a *AutomationStatus) HideLast(scope tickets.TeamScope) {
+	if a.LastTicket != nil && !scope.Allows(a.LastTicket.TeamID) {
+		a.LastTicket, a.LastHidden = nil, true
+	}
 }
 
 // Status lists each automation with its next due time and last ticket.

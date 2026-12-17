@@ -42,7 +42,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
-		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable):
+		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -63,6 +63,10 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 	request.TeamID = team
 	ticket, created, err := s.intake.Assign(r.Context(), request, tokenName)
 	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if err := s.checkReplay(r, ticket, created); err != nil {
 		writeTicketError(w, err)
 		return
 	}
@@ -957,6 +961,14 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 		writeTicketError(w, err)
 		return
 	}
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	for index := range automations {
+		automations[index].HideLast(scope)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"automations": automations})
 }
 
@@ -1267,12 +1279,9 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		writeTicketError(w, err)
 		return
 	}
-	if !created {
-		// The automation's job still going may be another team's.
-		if _, err := s.visibleTicket(r, ticket.ID); err != nil {
-			writeError(w, http.StatusConflict, errors.New("the automation already has a job going"))
-			return
-		}
+	if err := s.checkReplay(r, ticket, created); err != nil {
+		writeTicketError(w, err)
+		return
 	}
 	status := http.StatusOK
 	if created {

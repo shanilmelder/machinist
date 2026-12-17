@@ -73,6 +73,24 @@ func (s *Server) visibleRun(r *http.Request, id string) (tickets.Run, error) {
 	return run, nil
 }
 
+// errHiddenJob refuses a request to start a job that already has one the
+// caller may not see.
+var errHiddenJob = errors.New("this already has a job, which is not one of your teams'")
+
+// checkReplay refuses to hand back a job a request to start one found instead
+// of creating, for a repeated key, an issue or an automation that has one
+// already, when the caller may not see it.
+func (s *Server) checkReplay(r *http.Request, ticket tickets.Ticket, created bool) error {
+	if created {
+		return nil
+	}
+	_, err := s.visibleTicket(r, ticket.ID)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return errHiddenJob
+	}
+	return err
+}
+
 // jobTeam is the team a job the caller starts belongs to: the team asked
 // for, which must be one of the caller's own unless they are an admin, or
 // the caller's only team. With teams off, a job belongs to no team.

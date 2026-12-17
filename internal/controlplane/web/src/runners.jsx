@@ -205,8 +205,10 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
       <span className={online ? "pill pill-success" : "pill pill-warning"}><span className="live-dot" data-live={online || undefined} aria-hidden="true" />{online ? "Online" : "Not responding"}</span>
     </div>
     {canRemove && removable(runner) && <RemoveRunner runner={runner} onRemoved={onChange} onSignedOut={onSignedOut} />}
-    {jobs.length > 0 && <ul className="runner-jobs">{jobs.map(job => <li key={job.run_id}>
-      <a href={jobHref(job.ticket_id)}>{job.title || job.ticket_id}</a>
+    {jobs.length > 0 && <ul className="runner-jobs">{jobs.map((job, index) => <li key={job.run_id || `hidden-${index}`}>
+      {job.hidden
+        ? <span className="ticket-meta">A job outside your teams</span>
+        : <a href={jobHref(job.ticket_id)}>{job.title || job.ticket_id}</a>}
       {job.step && <span className="ticket-meta runner-job-step">{job.step}</span>}
       <AgentBadges agents={job.agents} />
       <time className="ticket-meta" dateTime={job.started_at}>{elapsed(job.started_at)}</time>

@@ -194,6 +194,10 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request, tokenName string
 		writeTicketError(w, err)
 		return
 	}
+	if err := s.checkReplay(r, ticket, created); err != nil {
+		writeTicketError(w, err)
+		return
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated

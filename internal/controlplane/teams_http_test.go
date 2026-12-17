@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/owainlewis/machinist/internal/protocol"
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -178,6 +179,32 @@ func TestTeamsLimitWhoSeesAndStartsJobs(t *testing.T) {
 	}
 	if body := call("get_job", map[string]any{"id": platformJob.ID}); !strings.Contains(body, "not found") {
 		t.Fatalf("MCP get_job of Platform's job = %s", body)
+	}
+
+	// Nor do the lists around jobs show another team's: a runner shows it only
+	// as a busy slot, and an automation only that it is hidden.
+	if err := of.store.RecordRunner(ctx, "desk", "local", nil, nil, 2, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := of.store.ClaimRun(ctx, "desk", []string{protocol.StepsHarness}, time.Now().Add(time.Hour), func(ticket tickets.Ticket) bool { return ticket.ID == platformJob.ID }); err != nil || claim == nil {
+		t.Fatalf("claim = %v, %v", claim, err)
+	}
+	if rec := of.doReq(http.MethodGet, "/api/v1/runners", aliceCookie, "", nil); !strings.Contains(rec.Body.String(), `"hidden":true`) || strings.Contains(rec.Body.String(), platformJob.ID) || strings.Contains(rec.Body.String(), "platform-job") {
+		t.Fatalf("alice's runners = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := of.doReq(http.MethodGet, "/api/v1/runners", carolCookie, "", nil); !strings.Contains(rec.Body.String(), platformJob.ID) {
+		t.Fatalf("carol's runners = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// A repeated key does not hand back another team's job.
+	if code, _ := run(aliceCookie, "b1", ""); code != http.StatusConflict {
+		t.Fatalf("alice repeating the key of Platform's job = %d, want 409", code)
+	}
+	if code, _ := run(aliceCookie, "a1", ""); code != http.StatusOK {
+		t.Fatalf("alice repeating her own key = %d, want 200", code)
+	}
+	if body := call("run_job", map[string]any{"repo": "owner/repo", "prompt": "hi", "key": "b1"}); !strings.Contains(body, "not one of your teams") {
+		t.Fatalf("MCP run_job with the key of Platform's job = %s", body)
 	}
 
 	// Turned off again, teams limit nobody.

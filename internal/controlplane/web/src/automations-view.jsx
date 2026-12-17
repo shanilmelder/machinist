@@ -69,7 +69,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
           </a>
           {last.outcome && <span className="automation-outcome" title={last.outcome}>{last.outcome}</span>}
         </div>
-        : <span className="automation-never">Never</span>}
+        : <span className="automation-never">{automation.last_hidden ? "Outside your teams" : "Never"}</span>}
     </td>
     <td className="automation-action">
       {canRun && <div className="automation-actions">

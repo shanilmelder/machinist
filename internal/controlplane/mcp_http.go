@@ -833,6 +833,7 @@ func (s *Server) mcpListAutomations(ctx context.Context, raw []byte) (any, error
 	}
 	automations := make([]mcpAutomation, 0, len(statuses))
 	for _, status := range statuses {
+		status.HideLast(teamScopeFrom(ctx))
 		item := mcpAutomation{
 			Name:       status.Name,
 			Repo:       status.Repo,
@@ -981,6 +982,9 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 		}
 	}
 
+	if err := s.checkReplay(r, ticket, created); err != nil {
+		return nil, err
+	}
 	if created {
 		s.audit(r, "job.started", auth.ID, auth.Name, ticket.ID, "succeeded")
 	}

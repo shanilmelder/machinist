@@ -79,7 +79,7 @@ export function runningTickets(runners = []) {
 // What each running job is doing, by its job ID: the step it is on, when that
 // step started, and the last action its agent named.
 export function runningJobs(runners = []) {
-  return new Map(runners.flatMap(runner => (runner.jobs || []).map(job => [job.ticket_id, job])));
+  return new Map(runners.flatMap(runner => (runner.jobs || []).filter(job => !job.hidden).map(job => [job.ticket_id, job])));
 }
 
 // The newest job first, as the run API lists them.
