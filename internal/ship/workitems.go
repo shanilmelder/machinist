@@ -224,7 +224,7 @@ func createWorkItem(ctx context.Context, options FileWorkItemsOptions, workItemT
 		if format {
 			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/multilineFieldsFormat/System.Description", Value: "Markdown"})
 		}
-		if template := withTeamLabel(options.Template, task.Team); template != nil && len(template.Labels) > 0 {
+		if template := taskTemplate(options.Template, task); template != nil && len(template.Labels) > 0 {
 			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.Tags", Value: azdo.JoinTags(template.Labels)})
 		}
 		for _, blocker := range task.BlockedBy {

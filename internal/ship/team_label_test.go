@@ -82,7 +82,7 @@ func TestAPlanTasksTeamLineIsReadUnderItsBlockers(t *testing.T) {
 	if tasks[2].Team != "" || !strings.Contains(tasks[2].Body, "Team: in the text") {
 		t.Fatalf("task 3 = %+v", tasks[2])
 	}
-	if _, err := ParsePlan("## 1. A\nBlocked by: none\nTeam:\nText.\n"); err == nil || !strings.Contains(err.Error(), "names no team") {
+	if _, err := ParsePlan("## 1. A\nBlocked by: none\nTeam:\nText.\n"); err == nil || !strings.Contains(err.Error(), "naming one team") {
 		t.Fatalf("an empty Team line: err = %v", err)
 	}
 }
@@ -196,4 +196,98 @@ func readOutputs(t *testing.T, text string) map[string]string {
 		outputs[name] = value
 	}
 	return outputs
+}
+
+const taggedPlan = "## 1. Add the outbox\nBlocked by: none\nTags: mod-shared, machinist, Mod-Shared\nTeam: team:web\n\nIn BuildingBlocks.\n\n" +
+	"## 2. Add the room\nBlocked by: 1\nTeam: team:video\nTags: mod-interview, pipeline:fast\n\nA room.\n"
+
+func TestATasksTagsLineGivesItsIssueItsOwnLabels(t *testing.T) {
+	tasks, err := ParsePlan(taggedPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(tasks[0].Tags, ",") != "mod-shared,machinist" || tasks[0].Team != "team:web" || tasks[0].Body != "In BuildingBlocks." {
+		t.Fatalf("task 1 = %+v", tasks[0])
+	}
+	if strings.Join(tasks[1].Tags, ",") != "mod-interview,pipeline:fast" || tasks[1].Team != "team:video" {
+		t.Fatalf("task 2 = %+v", tasks[1])
+	}
+	for plan, want := range map[string]string{
+		"## 1. A\nBlocked by: none\nTags: ,\nText.\n":                      "names no tag",
+		"## 1. A\nBlocked by: none\nTags: a;b\nText.\n":                    "semicolon",
+		"## 1. A\nBlocked by: none\nTags: pipeline:a, pipeline:b\nText.\n": "at most one",
+		"## 1. A\nBlocked by: none\nTags: a\nTags: b\nText.\n":             "one \"Tags:\" line",
+		"## 1. A\nBlocked by: none\nTeam: x\nTeam: y\nText.\n":             "one \"Team:\" line",
+	} {
+		if _, err := ParsePlan(plan); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", plan, err, want)
+		}
+	}
+	if err := (PlanTeams{Labels: []string{"team:web"}}).resolve([]Task{{Number: 1, Tags: []string{"Team:Web"}}}); err == nil || !strings.Contains(err.Error(), "Team:") {
+		t.Fatalf("a team's label as a tag: err = %v", err)
+	}
+}
+
+func TestATasksTagsAreFiledOnItsIssueOnlyWithoutTheTrigger(t *testing.T) {
+	github := newFakeIssues()
+	control := writeControl(t, taggedPlan, "")
+	var log bytes.Buffer
+	err := FileIssues(t.Context(), FileIssuesOptions{Control: control, Repo: "acme/app", Label: "machinist", TeamLabel: "team:web", TeamLabels: []string{"team:web", "team:video"}, GH: github.gh, Log: &log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var creates []string
+	for _, call := range github.calls {
+		if strings.Contains(call, "--method POST repos/acme/app/issues ") {
+			creates = append(creates, call)
+		}
+	}
+	if len(creates) != 2 || !strings.Contains(creates[0], "labels[]=mod-shared") || strings.Contains(creates[0], "labels[]=machinist") || strings.Contains(creates[0], "mod-interview") {
+		t.Fatalf("task 1 = %q", creates[0])
+	}
+	if !strings.Contains(creates[1], "labels[]=mod-interview") || !strings.Contains(creates[1], "labels[]=pipeline:fast") || !strings.Contains(creates[1], "labels[]=team:video") || strings.Contains(creates[1], "mod-shared") {
+		t.Fatalf("task 2 = %q", creates[1])
+	}
+	if !strings.Contains(log.String(), `Leaving task 1's tag "machinist" off`) {
+		t.Fatalf("log = %s", log.String())
+	}
+}
+
+func TestATasksTagsAreTaggedOnItsWorkItem(t *testing.T) {
+	fake, client := newFakeAzureBoards(t)
+	control := planControl(t)
+	plan := "## 1. Add the users table\nBlocked by: none\n\nMake it.\n\n## 2. Add the outbox\nBlocked by: 1\nTags: mod-shared\n\nIn BuildingBlocks.\n"
+	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := FileWorkItems(t.Context(), FileWorkItemsOptions{
+		Control:    control,
+		Repo:       forge.Repo{Provider: forge.AzureDevOps, Owner: "contoso", Project: "Platform", Name: "api"},
+		Client:     client,
+		Output:     filepath.Join(t.TempDir(), "output"),
+		Template:   &IssueTemplate{Path: "prompts/user-story.md", Labels: []string{"story"}},
+		TeamLabel:  "team-pw",
+		TeamLabels: []string{"team-pw", "team-ap"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tags := field(fake.created[101], "/fields/System.Tags"); tags != "story; mod-shared; team-pw" {
+		t.Fatalf("tags = %q", tags)
+	}
+}
+
+func TestTheGateShowsATasksTags(t *testing.T) {
+	control := writeControl(t, taggedPlan, "")
+	teams := PlanTeams{Labels: []string{"team:web", "team:video"}, Default: "team:web"}
+	if err := SummarizePlan(control, false, teams, "", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	tasks, err := ParsePlan(taggedPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := taskIndexLine(tasks[1]); line != "2. Add the room (blocked by 1; team team:video; tags mod-interview, pipeline:fast)\n" {
+		t.Fatalf("index line = %q", line)
+	}
 }

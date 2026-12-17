@@ -38,6 +38,11 @@ func (t PlanTeams) resolve(tasks []Task) error {
 	var unknown []string
 	for index := range tasks {
 		task := &tasks[index]
+		for _, tag := range task.Tags {
+			if slices.ContainsFunc(t.Labels, func(label string) bool { return strings.EqualFold(label, tag) }) {
+				return fmt.Errorf("task %d tags %q, a team's label; name its team on a \"Team:\" line instead", task.Number, tag)
+			}
+		}
 		if !t.On() {
 			// A control plane from before teams had tasks: every task is
 			// the plan's team's.

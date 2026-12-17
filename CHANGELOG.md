@@ -62,7 +62,9 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   who has approved for which team. Those teams see the plan's job. `file-issues` labels each
   issue or work item with its task's team, and Machinist starts it for that team, owned by the
   person who approved for the team, or the plan's starter when an admin approved. The runner
-  gets every team's label in `$MACHINIST_TEAM_LABELS`. See [Teams](docs/teams.md#plans)
+  gets every team's label in `$MACHINIST_TEAM_LABELS`. A task's `Tags: a, b` line labels its
+  own issue or work item, next to the template's, such as a module tag or `pipeline:<name>`.
+  See [Teams](docs/teams.md#plans)
 - Settings → Team is now **Settings → Members**, so it is not mistaken for Teams. Its route is
   unchanged
 - A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
