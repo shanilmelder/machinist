@@ -700,6 +700,27 @@ export function formatCountdown(value, now = Date.now()) {
   return remHours ? `${days}d ${remHours}h` : `${days}d`;
 }
 
+// GateTeams lists the teams a plan's gate waits for: a person of each, or an
+// admin, approves it. Each shows who approved for it so far.
+export function GateTeams({ teams }) {
+  if (!Array.isArray(teams) || teams.length === 0) return null;
+  const waiting = teams.filter(team => !team.approved_by).map(team => team.name);
+  return <div className="gate-teams">
+    <p className="gate-teams-note">
+      {waiting.length
+        ? `Waits for a person of ${waiting.join(", ")}, or an admin.`
+        : "Every team has approved."}
+    </p>
+    <ul className="gate-teams-list" aria-label="Teams that approve">
+      {teams.map(team => <li key={team.team_id} className={team.approved_by ? "gate-team gate-team-approved" : "gate-team"}>
+        {team.approved_by ? <Check className="size-3.5 text-success" aria-hidden="true" /> : <CirclePause className="size-3.5" aria-hidden="true" />}
+        <span className="gate-team-name">{team.name}</span>
+        <span className="gate-team-state">{team.approved_by ? `approved by ${team.approved_by}` : "waiting"}</span>
+      </li>)}
+    </ul>
+  </div>;
+}
+
 // GatePanel shows a waiting job's approval gate, its details in a safe
 // scrollable <pre> block, wait/timeout timing, and Approve/Deny controls.
 function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
@@ -742,6 +763,7 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
       </div>}
     </div>
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
+    <GateTeams teams={gate.team_status} />
     {gate.details && <pre className="gate-details">{gate.details}</pre>}
     {canRun && <div className="gate-panel-controls">
       <input

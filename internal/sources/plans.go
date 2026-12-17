@@ -177,7 +177,7 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		if err != nil {
 			return plannedWaits, err
 		}
-		if reason := plannedTeamReason(teams, plan, assignment.Labels); reason != "" {
+		if reason := plannedTeamReason(teams, plannedTeam(issue, plan), plan, assignment.Labels); reason != "" {
 			fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %s\n", name, assignment.Identifier, reason)
 			return plannedWaits, nil
 		}
@@ -211,8 +211,8 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		parentTicketID: issue.PlanTicket,
 		preResolved:    true,
 		resolvedVars:   vars,
-		owner:          plan.OwnerUserID,
-		team:           plan.TeamID,
+		owner:          plannedOwner(issue, plan),
+		team:           plannedTeam(issue, plan),
 	})
 	if err != nil {
 		p.unallow()
@@ -230,6 +230,24 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		p.reportStarted(ctx, ticket.ID, assignment.Key)
 	}
 	return plannedStarted, nil
+}
+
+// plannedTeam is the team an issue a plan filed starts for: its task's, or
+// else the plan's.
+func plannedTeam(issue tickets.PlannedIssue, plan tickets.Ticket) string {
+	if issue.TeamID != "" {
+		return issue.TeamID
+	}
+	return plan.TeamID
+}
+
+// plannedOwner owns the job of an issue a plan filed: the person of its
+// team who approved the plan, or else the plan's owner, who started it.
+func plannedOwner(issue tickets.PlannedIssue, plan tickets.Ticket) string {
+	if issue.OwnerUserID != "" {
+		return issue.OwnerUserID
+	}
+	return plan.OwnerUserID
 }
 
 // reportStarted moves a planned issue to In Progress as its job starts. This

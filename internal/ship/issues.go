@@ -35,16 +35,21 @@ type Task struct {
 	Title     string
 	Body      string
 	BlockedBy []int
+	// Team is the label of the team the task is for, from its "Team:"
+	// line, or empty: then it is the team's whose job filed the plan.
+	Team string
 }
 
 var (
 	taskHeading = regexp.MustCompile(`^## (\d+)\.\s+(.+?)\s*$`)
 	blockedLine = regexp.MustCompile(`(?i)^blocked by:\s*(.*?)\s*$`)
+	teamLine    = regexp.MustCompile(`(?i)^team:\s*(.*?)\s*$`)
 )
 
 // ParsePlan reads a plan's tasks. Each task is a "## <n>. <title>" heading,
 // numbered from 1 in order, then a "Blocked by: none" or "Blocked by: 1, 2"
-// line naming earlier tasks, then the task's text.
+// line naming earlier tasks, then, if the task is for a team other than the
+// plan's, a "Team: <label>" line, then the task's text.
 func ParsePlan(plan string) ([]Task, error) {
 	return parsePlan(plan, maxPlanTasks)
 }
@@ -53,7 +58,7 @@ func ParsePlan(plan string) ([]Task, error) {
 func parsePlan(plan string, limit int) ([]Task, error) {
 	var tasks []Task
 	var current *Task
-	expectBlocked := false
+	expectBlocked, expectTeam := false, false
 	finish := func() error {
 		if current == nil {
 			return nil
@@ -81,7 +86,7 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 			if len(match[2]) > 256 {
 				return nil, fmt.Errorf("task %d's title is longer than 256 characters", number)
 			}
-			current, expectBlocked = &Task{Number: number, Title: match[2]}, true
+			current, expectBlocked, expectTeam = &Task{Number: number, Title: match[2]}, true, false
 			continue
 		}
 		if current == nil {
@@ -99,8 +104,21 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 			if err != nil {
 				return nil, err
 			}
-			current.BlockedBy, expectBlocked = blockers, false
+			current.BlockedBy, expectBlocked, expectTeam = blockers, false, true
 			continue
+		}
+		if expectTeam {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			expectTeam = false
+			if match := teamLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+				if match[1] == "" {
+					return nil, fmt.Errorf("task %d: its \"Team:\" line names no team", current.Number)
+				}
+				current.Team = match[1]
+				continue
+			}
 		}
 		current.Body += line + "\n"
 	}
@@ -159,8 +177,11 @@ type FileIssuesOptions struct {
 	// stays off issues filed from a template that carries it.
 	Label string
 	// TeamLabel, when set, is the label of the job's team, which every
-	// issue filed gets, so the issues are the team's too.
+	// issue filed for no other team gets, so the issues are the team's too.
 	TeamLabel string
+	// TeamLabels are every team's label, while teams are on. A task whose
+	// "Team:" line names one is filed with that label instead.
+	TeamLabels []string
 	// Batch files only the batch machinist plan-batch chose, after the
 	// tasks earlier batches filed, and hands the pipeline the remaining
 	// output: how many tasks are left.
@@ -215,6 +236,9 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
+	if err := (PlanTeams{Labels: options.TeamLabels, Default: options.TeamLabel}).resolve(tasks); err != nil {
+		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
 	filed, batch, err := batchOf(options.Control, options.Batch, tasks)
 	if err != nil {
 		return err
@@ -230,14 +254,13 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
-	options.Template = withTeamLabel(options.Template, options.TeamLabel)
 	for at, task := range batch {
 		issue := filedIssue{Task: task, PlanTitle: planTitles[at]}
 		if existing, ok := open[task.Title]; ok {
 			issue.Number, issue.ID, issue.URL, issue.Existed = existing.Number, existing.ID, existing.URL, true
 			fmt.Fprintf(options.Log, "Task %d is already #%d: %s\n", task.Number, existing.Number, existing.URL)
 		} else {
-			created, err := createIssue(ctx, options, task, issueBody(task, filed, parent, options.JobID))
+			created, err := createIssue(ctx, options, withTeamLabel(options.Template, task.Team), task, issueBody(task, filed, parent, options.JobID))
 			if err != nil {
 				return fmt.Errorf("file task %d (%s): %w", task.Number, task.Title, err)
 			}
@@ -255,6 +278,9 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	}
 
 	if err := writeFiledIssues(options.Output, filed, from); err != nil {
+		return err
+	}
+	if err := writeFiledIssueTeams(options.Output, filed, from); err != nil {
 		return err
 	}
 	if options.Batch {
@@ -364,6 +390,27 @@ func writeFiledIssues(output string, filed []filedIssue, from int) error {
 	return nil
 }
 
+// writeFiledIssueTeams adds the filed_issue_teams output to the step's output
+// file: the team each issue filed from the task at index from on is for, so
+// Machinist starts it for that team. An issue of no team is left out.
+func writeFiledIssueTeams(output string, filed []filedIssue, from int) error {
+	teams := map[int]string{}
+	for _, issue := range filed[from:] {
+		if issue.Task.Team != "" {
+			if _, seen := teams[issue.Number]; !seen {
+				teams[issue.Number] = issue.Task.Team
+			}
+		}
+	}
+	outputs := protocol.FiledIssueTeamsOutputs(teams)
+	for _, name := range slices.Sorted(maps.Keys(outputs)) {
+		if err := appendOutput(output, name, outputs[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // openIssues are the repository's open issues, by title.
 func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]githubIssue, error) {
 	stdout, stderr, err := options.GH(ctx, "api", "--paginate", "--jq", ".[]", fmt.Sprintf("repos/%s/issues?state=open&per_page=100", options.Repo))
@@ -387,13 +434,13 @@ func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]gith
 	return issues, nil
 }
 
-func createIssue(ctx context.Context, options FileIssuesOptions, task Task, body string) (githubIssue, error) {
+func createIssue(ctx context.Context, options FileIssuesOptions, template *IssueTemplate, task Task, body string) (githubIssue, error) {
 	args := []string{"api", "--method", "POST", fmt.Sprintf("repos/%s/issues", options.Repo), "-f", "title=" + task.Title, "-f", "body=" + body}
-	if options.Template != nil {
-		for _, label := range options.Template.Labels {
+	if template != nil {
+		for _, label := range template.Labels {
 			args = append(args, "-f", "labels[]="+label)
 		}
-		for _, assignee := range options.Template.Assignees {
+		for _, assignee := range template.Assignees {
 			args = append(args, "-f", "assignees[]="+assignee)
 		}
 	}

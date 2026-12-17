@@ -39,6 +39,12 @@ Blocked by: 1
 
 `Blocked by` lists task numbers, or `none`.
 
+If `$MACHINIST_TEAM_LABELS` is set, teams share this Machinist, and it lists their labels,
+separated by commas; `$MACHINIST_TEAM_LABEL` is the label of the team this plan is for. Give a
+task whose work another team owns a line `Team: <label>` right under its `Blocked by` line, with
+that team's label as it is written there. A task with no `Team:` line is this plan's team's. A
+person of each team named approves the plan, so name a team only for the work it owns.
+
 If the control directory has `batch.md`, the plan is approved and filed a batch at a time, and
 `batch.md` says which tasks to write in full this time and where. Do as it says; it comes
 before anything above about writing every task in full.
@@ -46,4 +52,5 @@ before anything above about writing every task in full.
 If the control directory has `issue-template.md`, each task is filed as an issue from that
 template. Write each task's text in its sections: under its headings, in its order, filling in
 what each `<!-- comment -->` asks for in place of the comment, and ticking the checkboxes that
-apply. Keep the `Blocked by` line first, and use no heading of the form `## <n>.` inside a task.
+apply. Keep the `Blocked by` line first, then any `Team:` line, and use no heading of the form
+`## <n>.` inside a task.

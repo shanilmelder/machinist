@@ -335,6 +335,14 @@ CREATE TABLE IF NOT EXISTS team_members (
   created_at TEXT NOT NULL,
   PRIMARY KEY (team_id, user_id));
 CREATE INDEX IF NOT EXISTS team_members_user ON team_members(user_id);
+CREATE TABLE IF NOT EXISTS gate_approvals (
+  ticket_id TEXT NOT NULL,
+  gate_round TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ticket_id, gate_round, team_id));
 CREATE TABLE IF NOT EXISTS mcp_oauth_clients (
   server TEXT PRIMARY KEY,
   client_key TEXT NOT NULL,
@@ -432,6 +440,9 @@ type Ticket struct {
 	// TeamID is the team the job belongs to, or empty for none. It is set
 	// when teams are on, and only the team's members and admins see the job.
 	TeamID string `json:"team_id,omitempty"`
+	// PlanTeamIDs are the other teams whose tasks the job's plan has: they
+	// approve its gate, and see the job too.
+	PlanTeamIDs []string `json:"plan_team_ids,omitempty"`
 }
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
@@ -445,6 +456,13 @@ type Gate struct {
 	DecidedAt    *time.Time `json:"decided_at,omitempty"`
 	Decision     string     `json:"decision,omitempty"`
 	Reason       string     `json:"reason,omitempty"`
+	// Teams are the teams a person of each of which, or an admin, approves
+	// the open gate: those a plan's tasks are for. With none, anyone who
+	// sees the job approves it.
+	Teams []string `json:"teams,omitempty"`
+	// TeamStatus is each of Teams with who approved for it so far. Only
+	// the control plane's answers fill it in.
+	TeamStatus []GateTeam `json:"team_status,omitempty"`
 }
 
 func (g Gate) isEmpty() bool {
@@ -946,6 +964,16 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// The teams a plan's tasks are for: who approves its gate, and who sees
+	// it, and the team and owner of each issue it filed.
+	if err = addColumns(db, "tickets", "gate_teams TEXT NOT NULL DEFAULT ''", "plan_teams TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "planned_issues", "team_id TEXT NOT NULL DEFAULT ''", "owner_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// When a runner said it was shutting down.
 	if err = addColumns(db, "runners", "stopped_at TEXT"); err != nil {
 		db.Close()
@@ -1089,7 +1117,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,''),COALESCE(gate_teams,''),COALESCE(plan_teams,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -1097,9 +1125,9 @@ func scanTicket(row scanner) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
-	var runsOn, rawVars, created, updated string
+	var runsOn, rawVars, created, updated, gateTeams, planTeams string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID, &gateTeams, &planTeams); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1122,6 +1150,8 @@ func scanTicket(row scanner) (Ticket, error) {
 	gate.WaitingSince = parseTime(gateWaitingSince)
 	gate.TimeoutAt = parseTime(gateTimeoutAt)
 	gate.DecidedAt = parseTime(gateDecidedAt)
+	gate.Teams = splitIDs(gateTeams)
+	ticket.PlanTeamIDs = splitIDs(planTeams)
 	if !gate.isEmpty() {
 		ticket.Gate = &gate
 	}
@@ -1662,7 +1692,7 @@ func ticketWhere(filter TicketFilter) (string, []any) {
 		clauses = append(clauses, clause)
 		args = append(args, excluded...)
 	}
-	if clause, teams := teamScopeClause(filter.Teams); clause != "" {
+	if clause, teams := jobTeamScopeClause(filter.Teams); clause != "" {
 		clauses = append(clauses, clause)
 		args = append(args, teams...)
 	}
@@ -1724,7 +1754,7 @@ func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketC
 		where += " AND " + clause
 		args = append(args, excluded...)
 	}
-	teamClause, teamArgs := teamScopeClause(filter.Teams)
+	teamClause, teamArgs := jobTeamScopeClause(filter.Teams)
 	if teamClause != "" {
 		where += " AND " + teamClause
 		args = append(args, teamArgs...)
@@ -1968,42 +1998,48 @@ func (s *Store) ApproveGate(ctx context.Context, ticketID, by, reason, nextStep 
 		if ticket.State != StateWaiting {
 			return ErrNotWaiting
 		}
-		checkpointRunID, _, err := latestCheckpoint(ctx, tx, ticketID)
-		if err != nil {
-			return err
-		}
-		now := s.now()
-		comment := "Approved gate."
-		if ticket.Gate != nil && ticket.Gate.Step != "" {
-			comment = fmt.Sprintf("Approved gate %q.", ticket.Gate.Step)
-		}
-		if reason != "" {
-			if ticket.Gate != nil && ticket.Gate.Step != "" {
-				comment = fmt.Sprintf("Approved gate %q: %s", ticket.Gate.Step, reason)
-			} else {
-				comment = "Approved gate: " + reason
-			}
-		}
-		if err = insertEntry(ctx, tx, ticketID, EntryComment, by, comment, nil, now); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET
-			state=?,resume_from_step=?,resume_checkpoint_run=?,
-			gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,
-			gate_decided_by=?,gate_decided_at=?,gate_decision=?,gate_reason=?,
-			updated_at=? WHERE id=?`,
-			StateWorking, nextStep, checkpointRunID,
-			by, stamp(now), GateDecisionApproved, reason,
-			stamp(now), ticketID); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind=?`, ticketID, ReportGate); err != nil {
-			return err
-		}
-		updated, err = loadTicket(ctx, tx, ticketID)
+		updated, err = s.approveGateTx(ctx, tx, ticket, by, reason, nextStep)
 		return err
 	})
 	return updated, err
+}
+
+// approveGateTx opens the gate of ticket, which is waiting, in tx.
+func (s *Store) approveGateTx(ctx context.Context, tx querier, ticket Ticket, by, reason, nextStep string) (Ticket, error) {
+	ticketID := ticket.ID
+	checkpointRunID, _, err := latestCheckpoint(ctx, tx, ticketID)
+	if err != nil {
+		return Ticket{}, err
+	}
+	now := s.now()
+	comment := "Approved gate."
+	if ticket.Gate != nil && ticket.Gate.Step != "" {
+		comment = fmt.Sprintf("Approved gate %q.", ticket.Gate.Step)
+	}
+	if reason != "" {
+		if ticket.Gate != nil && ticket.Gate.Step != "" {
+			comment = fmt.Sprintf("Approved gate %q: %s", ticket.Gate.Step, reason)
+		} else {
+			comment = "Approved gate: " + reason
+		}
+	}
+	if err = insertEntry(ctx, tx, ticketID, EntryComment, by, comment, nil, now); err != nil {
+		return Ticket{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE tickets SET
+		state=?,resume_from_step=?,resume_checkpoint_run=?,
+		gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_teams='',
+		gate_decided_by=?,gate_decided_at=?,gate_decision=?,gate_reason=?,
+		updated_at=? WHERE id=?`,
+		StateWorking, nextStep, checkpointRunID,
+		by, stamp(now), GateDecisionApproved, reason,
+		stamp(now), ticketID); err != nil {
+		return Ticket{}, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind=?`, ticketID, ReportGate); err != nil {
+		return Ticket{}, err
+	}
+	return loadTicket(ctx, tx, ticketID)
 }
 
 // DenyGate denies a ticket waiting at a human approval gate, recording the
@@ -2292,6 +2328,7 @@ func (s *Store) DeleteTicket(ctx context.Context, ticketID string) error {
 			`DELETE FROM ticket_entries WHERE ticket_id=?`,
 			`DELETE FROM tracker_reports WHERE ticket_id=?`,
 			`DELETE FROM human_touches WHERE ticket_id=?`,
+			`DELETE FROM gate_approvals WHERE ticket_id=?`,
 			`DELETE FROM pending_triggers WHERE parent_ticket_id=?`,
 			`DELETE FROM tickets WHERE id=?`,
 		} {
@@ -2490,13 +2527,13 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 				timeoutAt = stamp(*transition.Gate.TimeoutAt)
 			}
 		}
-		if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step=?,gate_message=?,gate_details=?,gate_waiting_since=?,gate_timeout_at=?,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason=? WHERE id=?`,
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step=?,gate_message=?,gate_details=?,gate_waiting_since=?,gate_timeout_at=?,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason=?,gate_teams='' WHERE id=?`,
 			step, message, details, waitingSince, timeoutAt, "", ticket.ID); err != nil {
 			return err
 		}
 	} else {
 		if ticket.State == StateWaiting {
-			if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL WHERE id=?`, ticket.ID); err != nil {
+			if _, err := q.ExecContext(ctx, `UPDATE tickets SET gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_teams='' WHERE id=?`, ticket.ID); err != nil {
 				return err
 			}
 		}
@@ -2980,6 +3017,11 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 		}
 		if err = applyTransition(ctx, tx, ticket, transition, now, terminalRunStatus(status)); err != nil {
 			return err
+		}
+		if transition.State == StateWaiting {
+			if err = setGateTeams(ctx, tx, ticket, completion.Stages); err != nil {
+				return err
+			}
 		}
 		if transition.State != StateDone && transition.State != StateCancelled {
 			if (status == RunWaiting && transition.State == StateWaiting) ||

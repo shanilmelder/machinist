@@ -28,7 +28,12 @@ const PlanSummaryFile = "plan-summary.md"
 // into plan.md first, and the summary is the batch machinist plan-batch chose: the
 // plan's introduction, the batch's tasks in full, and the titles of the
 // tasks before and after it.
-func SummarizePlan(control string, batched bool, log io.Writer) error {
+//
+// While teams are on, each task is for the team its "Team:" line names, or
+// else the plan's team, and a task for no team's label fails here. The gate
+// says which tasks are each team's, and the plan_teams output in output
+// lists the teams of the tasks it shows, a person of each of which approves.
+func SummarizePlan(control string, batched bool, teams PlanTeams, output string, log io.Writer) error {
 	if batched {
 		if err := mergeBatchPlan(control, log); err != nil {
 			return err
@@ -43,7 +48,11 @@ func SummarizePlan(control string, batched bool, log io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
+	if err := teams.resolve(tasks); err != nil {
+		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
 	summary := strings.TrimSpace(plan) + "\n"
+	shown := tasks
 	if !batched {
 		if err := checkTemplateSections(control, tasks); err != nil {
 			return err
@@ -56,12 +65,23 @@ func SummarizePlan(control string, batched bool, log io.Writer) error {
 		if err := checkTemplateSections(control, batch); err != nil {
 			return err
 		}
-		summary = batchSummary(plan, tasks, len(filed), len(batch), protocol.MaxControlFileBytes)
+		shown = batch
+		summary = batchSummary(plan, tasks, len(filed), len(batch), protocol.MaxControlFileBytes-len(teamsLine(batch))-2)
 		fmt.Fprintf(log, "This batch is tasks %d to %d of the plan's %d\n", len(filed)+1, len(filed)+len(batch), len(tasks))
 	}
-	if !batched && len(summary) > protocol.MaxControlFileBytes {
-		summary = planIndex(plan, tasks, protocol.MaxControlFileBytes)
+	line := teamsLine(shown)
+	if !batched && len(summary)+len(line)+2 > protocol.MaxControlFileBytes {
+		summary = planIndex(plan, tasks, protocol.MaxControlFileBytes-len(line)-2)
 		fmt.Fprintf(log, "The plan is %d KiB, more than a gate shows, so its gate shows the %d tasks by title\n", len(plan)>>10, len(tasks))
+	}
+	if line != "" {
+		summary = line + "\n\n" + summary
+		fmt.Fprintln(log, line)
+	}
+	if teams.On() {
+		if err := appendOutput(output, protocol.PlanTeamsOutput, protocol.FormatPlanTeams(teamsOf(shown))); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(control, PlanSummaryFile), []byte(summary), 0o600); err != nil {
 		return fmt.Errorf("write the plan's summary: %w", err)
@@ -94,17 +114,17 @@ func batchSummary(plan string, tasks []Task, filed, count int, limit int) string
 	if last < len(tasks) {
 		later.WriteString("# Later tasks\n\n")
 		for _, task := range tasks[last:] {
-			fmt.Fprintf(&later, "%d. %s (blocked by %s)\n", task.Number, task.Title, blockersText(task.BlockedBy))
+			later.WriteString(taskIndexLine(task))
 		}
 	}
 	const cut = "\n…the rest of this batch is in plan.md, and files as written.\n\n"
 	for _, task := range tasks[first-1 : last] {
-		text := fmt.Sprintf("## %d. %s\nBlocked by: %s\n\n%s\n\n", task.Number, task.Title, blockersText(task.BlockedBy), task.Body)
+		text := fmt.Sprintf("## %d. %s\nBlocked by: %s\n%s\n%s\n\n", task.Number, task.Title, blockersText(task.BlockedBy), teamText(task), task.Body)
 		if summary.Len()+len(text)+len(cut)+min(later.Len(), limit/4) > limit {
 			// Too large to show whole: the batch's remaining tasks by title.
 			summary.WriteString(cut)
 			for _, rest := range tasks[task.Number-1 : last] {
-				line := fmt.Sprintf("%d. %s (blocked by %s)\n", rest.Number, rest.Title, blockersText(rest.BlockedBy))
+				line := taskIndexLine(rest)
 				if summary.Len()+len(line)+min(later.Len(), limit/4) > limit {
 					break
 				}
@@ -148,7 +168,7 @@ func planIndex(plan string, tasks []Task, limit int) string {
 		"Each is filed with the text the plan gives it.\n\n", len(plan)>>10, len(tasks))
 	const tail = "\n…and %d more tasks.\n"
 	for at, task := range tasks {
-		line := fmt.Sprintf("%d. %s (blocked by %s)\n", task.Number, task.Title, blockersText(task.BlockedBy))
+		line := taskIndexLine(task)
 		if index.Len()+len(line)+len(tail)+8 > limit {
 			fmt.Fprintf(&index, tail, len(tasks)-at)
 			break
@@ -156,6 +176,22 @@ func planIndex(plan string, tasks []Task, limit int) string {
 		index.WriteString(line)
 	}
 	return index.String()
+}
+
+// taskIndexLine is a task by title, with what blocks it and its team.
+func taskIndexLine(task Task) string {
+	if task.Team != "" {
+		return fmt.Sprintf("%d. %s (blocked by %s; team %s)\n", task.Number, task.Title, blockersText(task.BlockedBy), task.Team)
+	}
+	return fmt.Sprintf("%d. %s (blocked by %s)\n", task.Number, task.Title, blockersText(task.BlockedBy))
+}
+
+// teamText is a task's "Team:" line, ending in a newline, or nothing.
+func teamText(task Task) string {
+	if task.Team == "" {
+		return ""
+	}
+	return "Team: " + task.Team + "\n"
 }
 
 func blockersText(blockers []int) string {

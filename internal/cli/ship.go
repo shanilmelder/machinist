@@ -79,8 +79,10 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 			"Issue). It links the work items it waits on as predecessors, and the work item the job came from as its " +
 			"parent; a template's labels become tags, and its assignees are left off. With --batch, only the batch " +
 			"machinist plan-batch chose is filed, after the tasks earlier batches filed, which filed-issues.json lists; " +
-			"the step's remaining output is how many tasks are left, for the loop's until. When the job belongs to a team, " +
-			"every issue or work item also gets the team's label, $MACHINIST_TEAM_LABEL, so it is the team's too.",
+			"the step's remaining output is how many tasks are left, for the loop's until. While teams are on, each issue " +
+			"or work item also gets the label of the team its task is for: the one its \"Team: <label>\" line names, of " +
+			"$MACHINIST_TEAM_LABELS, or else the job's team's, $MACHINIST_TEAM_LABEL. The filed_issue_teams output says " +
+			"which, so Machinist starts each for its team.",
 		Args: cobra.NoArgs,
 		RunE: func(command *cobra.Command, _ []string) error {
 			control, err := controlDirectory("file-issues")
@@ -88,15 +90,16 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 				return err
 			}
 			fileOptions := ship.FileIssuesOptions{
-				Control:   control,
-				Repo:      os.Getenv("MACHINIST_REPO"),
-				JobID:     os.Getenv("MACHINIST_JOB_ID"),
-				Output:    os.Getenv("MACHINIST_OUTPUT"),
-				Label:     label,
-				TeamLabel: os.Getenv("MACHINIST_TEAM_LABEL"),
-				Batch:     batch,
-				GH:        runGH,
-				Log:       options.stdout,
+				Control:    control,
+				Repo:       os.Getenv("MACHINIST_REPO"),
+				JobID:      os.Getenv("MACHINIST_JOB_ID"),
+				Output:     os.Getenv("MACHINIST_OUTPUT"),
+				Label:      label,
+				TeamLabel:  os.Getenv("MACHINIST_TEAM_LABEL"),
+				TeamLabels: ship.PlanTeamsFromEnv().Labels,
+				Batch:      batch,
+				GH:         runGH,
+				Log:        options.stdout,
 			}
 			if template != "" {
 				loaded, err := ship.LoadIssueTemplate(".", control, template)
@@ -111,17 +114,18 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 					return err
 				}
 				return ship.FileWorkItems(command.Context(), ship.FileWorkItemsOptions{
-					Control:   control,
-					Repo:      repo,
-					Client:    client,
-					JobID:     fileOptions.JobID,
-					Output:    fileOptions.Output,
-					Template:  fileOptions.Template,
-					Label:     label,
-					TeamLabel: fileOptions.TeamLabel,
-					Type:      workItemType,
-					Batch:     batch,
-					Log:       options.stdout,
+					Control:    control,
+					Repo:       repo,
+					Client:     client,
+					JobID:      fileOptions.JobID,
+					Output:     fileOptions.Output,
+					Template:   fileOptions.Template,
+					Label:      label,
+					TeamLabel:  fileOptions.TeamLabel,
+					TeamLabels: fileOptions.TeamLabels,
+					Type:       workItemType,
+					Batch:      batch,
+					Log:        options.stdout,
 				})
 			}
 			return ship.FileIssues(command.Context(), fileOptions)
@@ -149,14 +153,17 @@ func newPlanSummaryCommand(options *commandOptions) *cobra.Command {
 			"plan-summary.md, for a gate's details: the plan itself, or, when it is larger than a gate shows (64 KiB), " +
 			"its introduction and each task's title and blockers. Keep plan.md in the pipeline (keep: [plan.md]) so " +
 			"file-issues still has the whole plan after the gate. With --batch, the summary is the batch machinist " +
-			"plan-batch chose: the plan's introduction, the batch's tasks in full, and the later tasks by title.",
+			"plan-batch chose: the plan's introduction, the batch's tasks in full, and the later tasks by title. " +
+			"While teams are on, a task's \"Team: <label>\" line, under its \"Blocked by:\" line, must name a team of " +
+			"$MACHINIST_TEAM_LABELS; a task without one is the job's team's. The plan_teams output lists the teams " +
+			"of the tasks shown, and a person of each, or an admin, approves the gate.",
 		Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			control, err := controlDirectory("plan-summary")
 			if err != nil {
 				return err
 			}
-			return ship.SummarizePlan(control, batch, options.stdout)
+			return ship.SummarizePlan(control, batch, ship.PlanTeamsFromEnv(), os.Getenv("MACHINIST_OUTPUT"), options.stdout)
 		},
 	}
 	command.Flags().BoolVar(&batch, "batch", false, "summarize only the batch machinist plan-batch chose")

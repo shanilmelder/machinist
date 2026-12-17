@@ -56,6 +56,13 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   and only admins see jobs with no team. A job started by hand belongs to the person's team,
   or the one they pick (`"team"` in the API). Teams are off by default, and while off nothing
   changes. See [Teams](docs/teams.md)
+- A plan's tasks can be for different teams. A task's `Team: <label>` line, under its
+  `Blocked by:` line, names its team; a task without one is the plan's team's. The plan's gate
+  opens once a person of each team its tasks are for has approved, or one admin has, and shows
+  who has approved for which team. Those teams see the plan's job. `file-issues` labels each
+  issue or work item with its task's team, and Machinist starts it for that team, owned by the
+  person who approved for the team, or the plan's starter when an admin approved. The runner
+  gets every team's label in `$MACHINIST_TEAM_LABELS`. See [Teams](docs/teams.md#plans)
 - Settings → Team is now **Settings → Members**, so it is not mistaken for Teams. Its route is
   unchanged
 - A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in

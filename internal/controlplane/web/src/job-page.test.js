@@ -1455,3 +1455,21 @@ test("a job can be paused while it runs, says so until it stops, and resumes fro
   assert.match(viewer, /The job was paused before its run started/);
   assert.doesNotMatch(viewer, />Resume<\/button>/, "a viewer cannot resume");
 });
+
+test("a plan's gate lists the teams it waits for, and who approved for each", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { GateTeams } = await server.ssrLoadModule("/src/job-page.jsx");
+  const html = teams => renderToStaticMarkup(React.createElement(GateTeams, { teams }));
+
+  assert.equal(html(undefined), "", "a gate of no teams lists none");
+  assert.equal(html([]), "");
+  const partial = html([
+    { team_id: "team_ap", name: "AP", approved_by: "alice", approved_at: now },
+    { team_id: "team_vi", name: "VI" },
+  ]);
+  assert.match(partial, /Waits for a person of VI, or an admin\./);
+  assert.match(partial, /AP<\/span><span class="gate-team-state">approved by alice</);
+  assert.match(partial, /VI<\/span><span class="gate-team-state">waiting</);
+  assert.match(html([{ team_id: "team_ap", name: "AP", approved_by: "alice" }]), /Every team has approved\./);
+});

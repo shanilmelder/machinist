@@ -131,7 +131,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		RunsOn:            effectiveRunsOnFrom(s.factoryForTicket(ticket), ticket),
 		Title:             ticket.Title,
 		State:             jobState(ticket, runs),
-		Gate:              ticket.Gate,
+		Gate:              s.withGateTeams(r, ticket).Gate,
 		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
@@ -295,7 +295,7 @@ func (s *Server) approveJob(w http.ResponseWriter, r *http.Request, tokenName st
 	if !ok {
 		return
 	}
-	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.approveGate(r, r.PathValue("id"), tokenName, reason)
 	if err != nil {
 		writeTicketError(w, err)
 		return
