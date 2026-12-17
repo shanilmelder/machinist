@@ -36,7 +36,10 @@ type RunOverrides struct {
 	OverrideBaseBranch bool
 	// OwnerUserID is who started the run by hand; the job is theirs. Empty
 	// leaves it to the automation's owner.
-	OwnerUserID     string
+	OwnerUserID string
+	// TeamID is the team of whoever started the run by hand. A scheduled
+	// run belongs to no team.
+	TeamID          string
 	Preset          string
 	Harness         string
 	OverrideHarness bool
@@ -309,6 +312,7 @@ func (s *Schedule) create(ctx context.Context, automation factory.Automation, by
 		// Run by hand, the job is whoever ran it's; on schedule, the
 		// automation owner's.
 		OwnerUserID: cmp.Or(overrides.OwnerUserID, automation.OwnerUserID),
+		TeamID:      overrides.TeamID,
 		SourceKey:   "schedule:" + automation.Name + ":" + occurrence,
 	})
 }
@@ -353,6 +357,15 @@ type AutomationStatus struct {
 	Prompt     string            `json:"prompt"`
 	Editable   bool              `json:"editable"`
 	LastTicket *LastTicket       `json:"last_ticket,omitempty"`
+	// LastHidden is set when the last job is one the caller may not see.
+	LastHidden bool `json:"last_hidden,omitempty"`
+}
+
+// HideLast leaves out the last job when scope does not show it.
+func (a *AutomationStatus) HideLast(scope tickets.TeamScope) {
+	if a.LastTicket != nil && !scope.Allows(a.LastTicket.TeamID) {
+		a.LastTicket, a.LastHidden = nil, true
+	}
 }
 
 // Status lists each automation with its next due time and last ticket.

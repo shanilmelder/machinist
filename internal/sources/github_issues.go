@@ -250,44 +250,70 @@ func (g *GitHubIssues) ReadIssue(ctx context.Context, repo string, number int) (
 // It fails closed (empty actor) if the timeline is truncated past the page cap,
 // if the label was subsequently removed, or if the event has no actor login.
 func (g *GitHubIssues) labelActor(ctx context.Context, repo string, number int, label string) (string, time.Time, error) {
-	nextURL := fmt.Sprintf("%s/repos/%s/issues/%d/timeline?per_page=%d", g.endpoint(), repo, number, githubPageSize)
+	events, complete, err := g.labelEvents(ctx, repo, number)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	// If more timeline pages remain, the newest labeling event may have been
+	// left unread; fail closed instead of trusting an older actor.
+	if !complete {
+		return "", time.Time{}, nil
+	}
 	var actor string
 	var givenAt time.Time
+	for _, event := range events {
+		if !strings.EqualFold(event.Label, label) || event.At.Before(givenAt) {
+			continue
+		}
+		actor, givenAt = "", event.At
+		if event.Added {
+			actor = event.Actor
+		}
+	}
+	return actor, givenAt, nil
+}
+
+// labelEvents reads the issue's timeline for every label put on or taken off
+// it, in the timeline's order. complete is false when the timeline is longer
+// than Machinist reads, so later events may be missing.
+func (g *GitHubIssues) labelEvents(ctx context.Context, repo string, number int) ([]LabelEvent, bool, error) {
+	nextURL := fmt.Sprintf("%s/repos/%s/issues/%d/timeline?per_page=%d", g.endpoint(), repo, number, githubPageSize)
+	var found []LabelEvent
 	for page := 0; page < maxGitHubTimelinePages && nextURL != ""; page++ {
 		var events []githubTimelineEvent
 		link, err := g.doJSON(ctx, repo, http.MethodGet, nextURL, nil, &events)
 		if err != nil {
-			return "", time.Time{}, err
+			return nil, false, err
 		}
 		for _, ev := range events {
-			if ev.Label == nil || !strings.EqualFold(ev.Label.Name, label) {
+			if ev.Label == nil || (ev.Event != "labeled" && ev.Event != "unlabeled") {
 				continue
 			}
-			switch ev.Event {
-			case "labeled":
-				if !ev.CreatedAt.Before(givenAt) {
-					if ev.Actor != nil {
-						actor = ev.Actor.Login
-					} else {
-						actor = ""
-					}
-					givenAt = ev.CreatedAt
-				}
-			case "unlabeled":
-				if !ev.CreatedAt.Before(givenAt) {
-					actor = ""
-					givenAt = ev.CreatedAt
-				}
+			event := LabelEvent{Label: ev.Label.Name, Added: ev.Event == "labeled", At: ev.CreatedAt}
+			if ev.Actor != nil {
+				event.Actor = ev.Actor.Login
 			}
+			found = append(found, event)
 		}
 		nextURL = parseNextLink(link, g.endpoint())
 	}
-	// If more timeline pages remain, the newest labeling event may have been
-	// left unread; fail closed instead of trusting an older actor.
-	if nextURL != "" {
-		return "", time.Time{}, nil
+	return found, nextURL == "", nil
+}
+
+// LabelHistory reads every label put on or taken off an issue, and by whom.
+func (g *GitHubIssues) LabelHistory(ctx context.Context, issue string) ([]LabelEvent, error) {
+	repo, number, err := parseGitHubIssue(issue)
+	if err != nil {
+		return nil, err
 	}
-	return actor, givenAt, nil
+	events, complete, err := g.labelEvents(ctx, repo, number)
+	if err != nil {
+		return nil, err
+	}
+	if !complete {
+		return nil, ErrLongLabelHistory
+	}
+	return events, nil
 }
 
 // Start ensures the issue is open, applies the trigger label (and optional

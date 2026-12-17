@@ -164,6 +164,24 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 	} else if !errors.Is(err, tickets.ErrNotFound) {
 		return plannedWaits, err
 	}
+	plan, err := p.Store.Ticket(ctx, issue.PlanTicket)
+	if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+		return plannedWaits, err
+	}
+	// The issue is the plan's team's, unless someone gave it another team's
+	// label since.
+	if on, err := p.Store.TeamsEnabled(ctx); err != nil {
+		return plannedWaits, err
+	} else if on {
+		teams, err := p.Store.Teams(ctx)
+		if err != nil {
+			return plannedWaits, err
+		}
+		if reason := plannedTeamReason(teams, plan, assignment.Labels); reason != "" {
+			fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %s\n", name, assignment.Identifier, reason)
+			return plannedWaits, nil
+		}
+	}
 	repository, _ := p.Rules.Route(assignment)
 	preset, _, reason := p.Rules.Pipeline(assignment)
 	var vars map[string]string
@@ -179,10 +197,6 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
 		return plannedCapped, nil
 	}
-	owner := ""
-	if plan, err := p.Store.Ticket(ctx, issue.PlanTicket); err == nil {
-		owner = plan.OwnerUserID
-	}
 	ticket, created, err := p.Intake.start(ctx, start{
 		source:         name,
 		origin:         name,
@@ -197,7 +211,8 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		parentTicketID: issue.PlanTicket,
 		preResolved:    true,
 		resolvedVars:   vars,
-		owner:          owner,
+		owner:          plan.OwnerUserID,
+		team:           plan.TeamID,
 	})
 	if err != nil {
 		p.unallow()

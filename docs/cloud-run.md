@@ -134,7 +134,7 @@ export BOOTSTRAP_ADMIN="github:your-github-login"
 ## 5. Day-1 Bootstrap & Connecting Runners
 
 1.  Open `https://machinist.example.com` and click **Continue with GitHub** using the `MACHINIST_BOOTSTRAP_ADMIN` GitHub account. Machinist atomically provisions you as the initial **Admin** and marks bootstrap complete forever.
-2.  **Invite teammates:** Go to **Settings → Team** to create targeted GitHub-login or email invites (`admin`, `member`, or `viewer`).
+2.  **Invite teammates:** Go to **Settings → Members** to create targeted GitHub-login or email invites (`admin`, `member`, or `viewer`).
 3.  **Connect runners:** Go to **Settings → Tokens**, create a **Runner** token, and configure your external runner (VM, Docker, or Kubernetes) with:
     ```yaml
     control_plane: https://machinist.example.com

@@ -158,6 +158,9 @@ type FileIssuesOptions struct {
 	// Label is the label that has Machinist start a job on an issue, which
 	// stays off issues filed from a template that carries it.
 	Label string
+	// TeamLabel, when set, is the label of the job's team, which every
+	// issue filed gets, so the issues are the team's too.
+	TeamLabel string
 	// Batch files only the batch machinist plan-batch chose, after the
 	// tasks earlier batches filed, and hands the pipeline the remaining
 	// output: how many tasks are left.
@@ -227,6 +230,7 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
+	options.Template = withTeamLabel(options.Template, options.TeamLabel)
 	for at, task := range batch {
 		issue := filedIssue{Task: task, PlanTitle: planTitles[at]}
 		if existing, ok := open[task.Title]; ok {
@@ -262,6 +266,24 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	fmt.Fprintln(options.Log)
 	fmt.Fprint(options.Log, summary)
 	return writeResult(options.Control, summary)
+}
+
+// withTeamLabel adds the team's label to the labels each issue is filed
+// with, making a template that only labels when there is none.
+func withTeamLabel(template *IssueTemplate, label string) *IssueTemplate {
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return template
+	}
+	if template == nil {
+		return &IssueTemplate{Labels: []string{label}}
+	}
+	if slices.ContainsFunc(template.Labels, func(have string) bool { return strings.EqualFold(have, label) }) {
+		return template
+	}
+	labelled := *template
+	labelled.Labels = append(slices.Clone(template.Labels), label)
+	return &labelled
 }
 
 // applyTemplate titles each task as the issue template does, and says which

@@ -95,6 +95,17 @@ func (s *Store) PlannedIssueState(ctx context.Context, repo string, number int) 
 	return state, err == nil, err
 }
 
+// PlannedIssuePlan is the job whose plan filed an issue. found is false for
+// an issue no plan filed.
+func (s *Store) PlannedIssuePlan(ctx context.Context, repo string, number int) (string, bool, error) {
+	var plan string
+	err := s.q().QueryRowContext(ctx, `SELECT plan_ticket FROM planned_issues WHERE LOWER(repo)=LOWER(?) AND number=?`, repo, number).Scan(&plan)
+	if err == sql.ErrNoRows {
+		return "", false, nil
+	}
+	return plan, err == nil, err
+}
+
 // SetPlannedIssue moves an issue a plan filed to state, with the job it
 // started, if any.
 func (s *Store) SetPlannedIssue(ctx context.Context, repo string, number int, state, ticketID string) error {

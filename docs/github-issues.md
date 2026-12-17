@@ -107,6 +107,9 @@ Machinist starts each of them when the issues it is blocked by have closed, with
 an allowed user. It takes that list only from a step that runs no agent, in a job whose gate a
 person approved.
 
+With [teams](teams.md) on, the issue must also carry one team's label, and whoever added the
+trigger label must be in that team.
+
 ## Choose a pipeline per issue
 
 By default, GitHub Issues jobs run the `github_issues.pipeline` configured in `config.yaml` (or

@@ -1044,10 +1044,7 @@ func TestPostgresMigrationV25KeepsProjectAndRunnerImages(t *testing.T) {
 }
 
 func TestPostgresMigrationV26AddsRunPauseRequest(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 26 {
-		t.Fatalf("latest postgres migration = v%d, want v26", last.version)
-	}
+	last := migrationTo(t, 26)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS pause_requested_at TEXT`,
@@ -1055,6 +1052,24 @@ func TestPostgresMigrationV26AddsRunPauseRequest(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v26 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV27AddsTeams(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 27 {
+		t.Fatalf("latest postgres migration = v%d, want v27", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CREATE TABLE IF NOT EXISTS teams (`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS teams_label ON teams(LOWER(label))`,
+		`CREATE TABLE IF NOT EXISTS team_members (`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v27 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

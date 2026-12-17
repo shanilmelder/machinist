@@ -594,6 +594,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 			inputs = nil
 		}
 	}
+	teamLabel, err := e.teamLabel(ctx, claim.Ticket.TeamID)
+	if err != nil {
+		return nil, err
+	}
 	e.pinRunConfig(claim.Run.ID, cfg)
 	return &runner.RunRequest{
 		RunID:          claim.Run.ID,
@@ -619,7 +623,23 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		Budget:         preset.Budget,
 		Keep:           slices.Clone(preset.Keep),
 		Image:          preset.JobImage(projectImages[claim.Ticket.ProjectID]),
+		TeamLabel:      teamLabel,
 	}, nil
+}
+
+// teamLabel is the label of a job's team while teams are on, or empty.
+func (e *Engine) teamLabel(ctx context.Context, teamID string) (string, error) {
+	if teamID == "" {
+		return "", nil
+	}
+	if on, err := e.Store.TeamsEnabled(ctx); err != nil || !on {
+		return "", err
+	}
+	team, err := e.Store.Team(ctx, teamID)
+	if errors.Is(err, tickets.ErrNotFound) {
+		return "", nil
+	}
+	return team.Label, err
 }
 
 // AllowsAll reports whether a runner's allowed image patterns cover each of

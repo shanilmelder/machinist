@@ -634,7 +634,7 @@ func TestPRStewardRetriesAFailedCheckAndMerges(t *testing.T) {
 	if err != nil || got.StewardRetries != 1 {
 		t.Fatalf("ticket = %+v, err = %v", got, err)
 	}
-	stats, err := s.store.Stats(t.Context(), 7, "")
+	stats, err := s.store.Stats(t.Context(), 7, "", tickets.TeamScope{})
 	if err != nil || stats.Touches.Reruns != 0 {
 		t.Fatalf("stats.Touches = %+v, err = %v", stats.Touches, err)
 	}

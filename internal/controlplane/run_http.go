@@ -29,6 +29,8 @@ type job struct {
 	Key string `json:"key"`
 	// Project is the ID of the project the job belongs to.
 	Project string `json:"project"`
+	// Team is the ID of the team the job belongs to, if any.
+	Team string `json:"team,omitempty"`
 	// Source is where the job came from: web, api, schedule, or a tracker
 	// such as linear. SourceURL links to the original issue or message.
 	Source     string `json:"source"`
@@ -114,6 +116,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 	view := job{
 		ID:                ticket.ID,
 		Project:           ticket.ProjectID,
+		Team:              ticket.TeamID,
 		Key:               key,
 		Source:            ticket.Origin,
 		SourceURL:         ticket.SourceURL,
@@ -180,8 +183,18 @@ func (s *Server) runJob(w http.ResponseWriter, r *http.Request, tokenName string
 	}
 	request.Origin = requestOrigin(r)
 	request.OwnerUserID = s.requestOwner(r)
+	team, err := s.jobTeam(r, request.Team)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	request.TeamID = team
 	ticket, created, err := s.intake.Run(r.Context(), request, tokenName)
 	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if err := s.checkReplay(r, ticket, created); err != nil {
 		writeTicketError(w, err)
 		return
 	}
@@ -205,7 +218,12 @@ func requestOrigin(r *http.Request) string {
 
 func (s *Server) listJobs(w http.ResponseWriter, r *http.Request, _ string) {
 	query := r.URL.Query()
-	found, err := s.store.ListTickets(r.Context(), tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source")})
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	found, err := s.store.ListTickets(r.Context(), tickets.TicketFilter{Repo: query.Get("repo"), Source: query.Get("source"), Teams: scope})
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -233,7 +251,12 @@ func (s *Server) getJob(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
-	if view.Children, err = s.childJobViews(r.Context(), ticket.ID, jobState); err != nil {
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if view.Children, err = s.childJobViews(r.Context(), ticket.ID, scope, jobState); err != nil {
 		writeTicketError(w, err)
 		return
 	}

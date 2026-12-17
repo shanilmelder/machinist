@@ -59,9 +59,18 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
 	for index := range runners {
 		for jobIndex := range runners[index].Jobs {
 			job := &runners[index].Jobs[jobIndex]
+			if !scope.Allows(job.TeamID) {
+				*job = tickets.RunnerJob{StartedAt: job.StartedAt, Hidden: true}
+				continue
+			}
 			job.Agents = s.currentAgents(job.Preset, job.Step, job.Harness, job.Model)
 		}
 	}

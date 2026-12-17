@@ -137,6 +137,7 @@ var mcpTools = []mcpTool{
 				"harness":     map[string]any{"type": "string", "description": "Optional agent harness override (agy, claude, codex, or pi)."},
 				"model":       map[string]any{"type": "string", "description": "Optional model override."},
 				"key":         map[string]any{"type": "string", "description": "Optional idempotency key (at most 200 bytes) for a custom job. Reusing the same key returns the existing job."},
+				"team":        map[string]any{"type": "string", "description": "When teams are on: the team the job is for, by ID, name or label. Needed only when you are in more than one team."},
 			},
 			"additionalProperties": false,
 		},
@@ -318,6 +319,17 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, errors.New("MCP endpoint only accepts POST"))
 		return
 	}
+	// The token acts as a principal, so teams limit it as they would its
+	// owner in the web app.
+	r = r.WithContext(withPrincipal(r.Context(), Principal{
+		Kind:       "token",
+		AuthMethod: tickets.AuthMethodToken,
+		TokenID:    auth.ID,
+		Name:       auth.Name,
+		Role:       tickets.ScopeToUserRole(auth.Scope),
+		TokenRole:  auth.Role,
+		TokenScope: auth.Scope,
+	}))
 
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	body, err := io.ReadAll(r.Body)
@@ -449,9 +461,21 @@ func (s *Server) handleMCPToolCall(r *http.Request, auth tickets.TokenAuth, requ
 		args = []byte("{}")
 	}
 
-	ctx := r.Context()
+	scope, err := s.teamScope(r)
+	if err != nil {
+		return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolError(err)}
+	}
+	// A job of another team is not found, whatever the tool.
+	if id := mcpTargetJob(args); id != "" && tool.Name != "run_job" {
+		if _, err := s.visibleTicket(r, id); errors.Is(err, tickets.ErrNotFound) {
+			return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolError(fmt.Errorf("job %q not found", id))}
+		} else if err != nil {
+			return jsonRPCResponse{JSONRPC: "2.0", ID: request.ID, Result: mcpToolError(err)}
+		}
+	}
+	ctx := withTeamScope(r.Context(), scope)
+	r = r.WithContext(ctx)
 	var result any
-	var err error
 	switch tool.Name {
 	case "list_jobs":
 		result, err = s.mcpListJobs(ctx, args)
@@ -698,6 +722,7 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 		return nil, fmt.Errorf("limit must be between 1 and %d", tickets.MaxTicketLimit)
 	}
 	filter := tickets.TicketFilter{
+		Teams:  teamScopeFrom(ctx),
 		Repo:   strings.TrimSpace(args.Repo),
 		Source: strings.TrimSpace(args.Source),
 		Limit:  limit,
@@ -808,6 +833,7 @@ func (s *Server) mcpListAutomations(ctx context.Context, raw []byte) (any, error
 	}
 	automations := make([]mcpAutomation, 0, len(statuses))
 	for _, status := range statuses {
+		status.HideLast(teamScopeFrom(ctx))
 		item := mcpAutomation{
 			Name:       status.Name,
 			Repo:       status.Repo,
@@ -863,6 +889,7 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 		Harness    string            `json:"harness"`
 		Model      string            `json:"model"`
 		Key        string            `json:"key"`
+		Team       string            `json:"team"`
 	}
 	if err := decodeMCPArgs(raw, &args); err != nil {
 		return nil, err
@@ -883,6 +910,10 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 	key := strings.TrimSpace(args.Key)
 
 	ctx := r.Context()
+	team, err := s.jobTeam(r, args.Team)
+	if err != nil {
+		return nil, err
+	}
 	var ticket tickets.Ticket
 	var created bool
 	if automation != "" {
@@ -906,6 +937,7 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 			overrides.OverrideModel = true
 		}
 		overrides.OwnerUserID = auth.OwnerUserID
+		overrides.TeamID = team
 		ticket, created, err = s.schedule.RunNow(ctx, automation, auth.Name, overrides)
 		if errors.Is(err, tickets.ErrNotFound) {
 			return nil, fmt.Errorf("automation %q not found", automation)
@@ -943,12 +975,16 @@ func (s *Server) mcpRunJob(r *http.Request, auth tickets.TokenAuth, raw []byte) 
 			Origin:     tickets.OriginMCP,
 			// The job is the token owner's, and runs on their runner.
 			OwnerUserID: auth.OwnerUserID,
+			TeamID:      team,
 		}, auth.Name)
 		if err != nil {
 			return nil, err
 		}
 	}
 
+	if err := s.checkReplay(r, ticket, created); err != nil {
+		return nil, err
+	}
 	if created {
 		s.audit(r, "job.started", auth.ID, auth.Name, ticket.ID, "succeeded")
 	}
@@ -1108,7 +1144,7 @@ func (s *Server) mcpGetStats(ctx context.Context, raw []byte) (any, error) {
 		}
 		days = *args.Days
 	}
-	return s.store.Stats(ctx, days, strings.TrimSpace(args.Repo))
+	return s.store.Stats(ctx, days, strings.TrimSpace(args.Repo), teamScopeFrom(ctx))
 }
 
 func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJobDetail, error) {
@@ -1120,7 +1156,7 @@ func (s *Server) mcpJobDetail(ctx context.Context, ticket tickets.Ticket) (mcpJo
 	if err != nil {
 		return mcpJobDetail{}, err
 	}
-	children, err := s.childJobViews(ctx, ticket.ID, mcpJobState)
+	children, err := s.childJobViews(ctx, ticket.ID, teamScopeFrom(ctx), mcpJobState)
 	if err != nil {
 		return mcpJobDetail{}, err
 	}

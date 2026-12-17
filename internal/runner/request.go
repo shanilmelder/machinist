@@ -266,7 +266,11 @@ type RunRequest struct {
 	// Image, when set, is the image the run's project asks for, which a
 	// Docker runner runs the job in instead of its own. Other runners are
 	// never given such a run, and refuse one.
-	Image      string               `json:"image,omitempty"`
+	Image string `json:"image,omitempty"`
+	// TeamLabel is the label of the team the job belongs to, when teams are
+	// on: machinist file-issues puts it on every issue it files, so the
+	// issues are the team's too.
+	TeamLabel  string               `json:"team_label,omitempty"`
 	Checkpoint *protocol.Checkpoint `json:"checkpoint,omitempty"`
 }
 

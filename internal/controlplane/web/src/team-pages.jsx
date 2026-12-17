@@ -307,8 +307,8 @@ export function TeamPage({ onSignedOut }) {
 
   return <>
     <SettingsHead
-      title="Team"
-      sub="Invite teammates, manage roles, and revoke access without redeploying."
+      title="Members"
+      sub="Invite people, manage roles, and revoke access without redeploying. Put members in teams on the Teams page."
       refreshing={Boolean(data && refreshing)}
     />
 

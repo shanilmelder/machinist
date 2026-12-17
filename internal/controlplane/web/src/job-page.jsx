@@ -13,6 +13,7 @@ import { Source } from "./source-mark.jsx";
 import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
+import { teamName } from "./teams.js";
 
 const pollMillis = 2000;
 const eventPage = 128;
@@ -30,6 +31,21 @@ function useProject(id) {
     return () => { cancelled = true; };
   }, [id]);
   return project.id === id ? project : { id, name: "", gone: false };
+}
+
+// useTeamName names the job's team, once the teams the viewer knows load.
+// Until then, or when the team is gone, it is empty.
+function useTeamName(id) {
+  const [teams, setTeams] = useState([]);
+  useEffect(() => {
+    if (!id) return undefined;
+    let cancelled = false;
+    api("/api/v1/me/teams")
+      .then(found => { if (!cancelled) setTeams(found?.teams || []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [id]);
+  return teamName(id, teams);
 }
 
 // ProjectLink names the project a job belongs to and links to it. It shows the
@@ -874,6 +890,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const project = useProject(ticket.project_id || "");
+  const team = useTeamName(ticket.team_id || "");
   const runsOn = detailRunsOn.length ? detailRunsOn : (ticket.runs_on || []);
   const jobInputs = Object.entries(ticket.vars || {})
     .filter(([name, value]) => name !== "repo" && value !== "" && value != null)
@@ -930,6 +947,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       {parentID && <div><dt>Parent job</dt><dd><a className="job-parent-link" href={jobHref(parentID)}>{parentID}</a></dd></div>}
       {ticket.project_id && <div><dt>Project</dt><dd><ProjectLink project={project} /></dd></div>}
       <div><dt>Repository</dt><dd>{ticket.repo}</dd></div>
+      {team && <div><dt>Team</dt><dd>{team}</dd></div>}
       {ticket.id && <div><dt>Branch</dt><dd><code>{ticket.branch || `machinist/${ticket.id}`}</code>{ticket.kind === "bug" && <span className="pill job-kind">Bug fix</span>}</dd></div>}
       {ticket.base_branch && <div><dt>Base branch</dt><dd><code>{ticket.base_branch}</code></dd></div>}
       <div><dt>Pipeline</dt><dd>{ticket.pipeline || ticket.preset || ticket.agent}</dd></div>

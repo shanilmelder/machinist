@@ -450,7 +450,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 	}
 
 	// Dashboard metrics (Usage & Stats) remain intact over the pruned period.
-	usage, err := store.Usage(ctx, 60)
+	usage, err := store.Usage(ctx, 60, TeamScope{})
 	if err != nil {
 		t.Fatalf("Usage: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestPruneRunBlobsRetentionAndProtections(t *testing.T) {
 	if totalRuns < 7 || totalTokens < 4000 {
 		t.Fatalf("Usage totals after prune = (runs=%d, tokens=%d), expected historical totals intact", totalRuns, totalTokens)
 	}
-	stats, err := store.Stats(ctx, 60, "")
+	stats, err := store.Stats(ctx, 60, "", TeamScope{})
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}

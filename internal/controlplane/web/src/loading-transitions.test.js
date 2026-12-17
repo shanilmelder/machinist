@@ -513,7 +513,7 @@ test("Settings Account and Team show skeletons on cold load, preserve cached dat
 
   // Cold load on Team shows SettingsHead + TeamMembersSkeleton + TeamInvitesSkeleton.
   await go("#/settings/team");
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Team"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Members"));
   assert.ok(document.querySelector(".settings-head"));
   assert.equal(document.querySelectorAll(".team-skeleton[role='status'][aria-busy='true']").length, 2);
   assert.equal(document.querySelectorAll(".skeleton-team-row").length, 3);
@@ -539,10 +539,10 @@ test("Settings Account and Team show skeletons on cold load, preserve cached dat
   // Switch back to Team while requests are held: cached members & invites render immediately with refresh spinner.
   memberName = "Boss v2";
   await go("#/settings/team");
-  assert.equal(document.querySelector("h1")?.textContent, "Team");
+  assert.equal(document.querySelector("h1")?.textContent, "Members");
   assert.equal(document.querySelector(".team-skeleton"), null, "Team renders cached content immediately");
   assert.match(document.querySelector('tr[data-member="boss"]')?.textContent || "", /Boss v1/);
-  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Team"]'));
+  assert.ok(document.querySelector('.settings-refresh[aria-label="Refreshing Members"]'));
   await release("/api/v1/team/members");
   await release("/api/v1/team/invites");
   await eventually(() => assert.match(document.querySelector('tr[data-member="boss"]')?.textContent || "", /Boss v2/));
@@ -558,6 +558,6 @@ test("Settings Account and Team show skeletons on cold load, preserve cached dat
     tokenInput.dispatchEvent(new window.Event("input", { bubbles: true }));
   });
   await act(async () => document.querySelector("form button").click());
-  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Team"));
+  await eventually(() => assert.equal(document.querySelector("h1")?.textContent, "Members"));
   assert.equal(document.querySelectorAll(".team-skeleton").length, 2, "Team cache cleared on sign-out");
 });

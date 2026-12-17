@@ -605,6 +605,31 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS paused_step TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// Teams: who plans and picks up which work, and which jobs each
+		// person sees.
+		version: 27,
+		statements: []string{
+			`CREATE TABLE IF NOT EXISTS teams (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  label TEXT NOT NULL,
+  created_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL)`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS teams_name ON teams(LOWER(name))`,
+			`CREATE UNIQUE INDEX IF NOT EXISTS teams_label ON teams(LOWER(label))`,
+			`CREATE TABLE IF NOT EXISTS team_members (
+  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  added_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (team_id, user_id))`,
+			`CREATE INDEX IF NOT EXISTS team_members_user ON team_members(user_id)`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE INDEX IF NOT EXISTS idx_tickets_team_seq ON tickets(team_id, seq DESC)`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

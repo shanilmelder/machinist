@@ -17,8 +17,14 @@ import (
 // file-issues step filed issues.
 func approvedPlan(t *testing.T, store *tickets.Store, repo, issues string) tickets.Ticket {
 	t.Helper()
+	return approvedPlanFor(t, store, repo, issues, "")
+}
+
+// approvedPlanFor is approvedPlan for a job of team teamID.
+func approvedPlanFor(t *testing.T, store *tickets.Store, repo, issues, teamID string) tickets.Ticket {
+	t.Helper()
 	ctx := t.Context()
-	plan, _, err := store.CreateTicket(ctx, tickets.NewTicket{Source: "api", Repo: repo, Title: "Plan", Body: "A big goal", Agent: "default", CreatedBy: "alice", SourceKey: "api:plan"})
+	plan, _, err := store.CreateTicket(ctx, tickets.NewTicket{Source: "api", Repo: repo, Title: "Plan", Body: "A big goal", Agent: "default", CreatedBy: "alice", SourceKey: "api:plan", TeamID: teamID})
 	if err != nil {
 		t.Fatal(err)
 	}

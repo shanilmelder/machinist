@@ -40,7 +40,7 @@ test("jobs list newest first", () => {
 });
 
 test("a job a runner holds is running", () => {
-  assert.deepEqual([...runningTickets([{ jobs: [{ ticket_id: "t_1" }] }, {}])], ["t_1"]);
+  assert.deepEqual([...runningTickets([{ jobs: [{ ticket_id: "t_1" }, { hidden: true }] }, {}])], ["t_1"]);
 });
 
 test("helpers", () => {

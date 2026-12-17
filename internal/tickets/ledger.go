@@ -114,9 +114,13 @@ func (s *Store) TicketFigures(ctx context.Context, ticketID string) (Figures, er
 
 // Ledger averages the figures of PRs merged since a time. An empty repo means
 // every repository, and a zero time means all history.
-func (s *Store) Ledger(ctx context.Context, repo string, since time.Time) (Ledger, error) {
+func (s *Store) Ledger(ctx context.Context, repo string, since time.Time, teams TeamScope) (Ledger, error) {
 	conditions := []string{`t.merged_at IS NOT NULL`, `t.source NOT LIKE 'schedule:%'`}
 	arguments := []any{}
+	if clause, ids := teamScopeClause(teams); clause != "" {
+		conditions = append(conditions, `t.`+clause)
+		arguments = append(arguments, ids...)
+	}
 	if repo != "" {
 		conditions = append(conditions, `t.repo=?`)
 		arguments = append(arguments, repo)

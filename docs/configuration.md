@@ -93,7 +93,7 @@ github:
 | `auth.microsoft.enabled` | Turn on [Microsoft sign-in](sign-in.md#sign-in-with-microsoft) for people. Needs `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in the environment. People join through an email invite's link |
 | `auth.password.enabled` | Turn on [email and password sign-in](sign-in.md#sign-in-with-an-email-and-password). People choose a password through an email invite's link, or add one on My Account. Reset links go out by email when a mail server is set up, or come from `machinist user reset-password` |
 | `auth.microsoft.tenants` | Optional. The tenant IDs whose accounts may sign in with Microsoft. `9188040d-6c67-4c5b-b112-36a304b66dad` stands for personal Microsoft accounts. Empty lets any account try |
-| `email.smtp_host`, `email.smtp_port`, `email.from`, `email.username` | Optional. The mail server [invite links](sign-in.md#invite-emails) are sent through. Port `587` (the default) needs STARTTLS; `465` speaks TLS. The password goes in `MACHINIST_SMTP_PASSWORD`. Without this, an admin can set up a mail server on Settings → Team |
+| `email.smtp_host`, `email.smtp_port`, `email.from`, `email.username` | Optional. The mail server [invite links](sign-in.md#invite-emails) are sent through. Port `587` (the default) needs STARTTLS; `465` speaks TLS. The password goes in `MACHINIST_SMTP_PASSWORD`. Without this, an admin can set up a mail server on Settings → Members |
 | `github.handle` | The bot's login. Use a dedicated account. With a GitHub App, runs commit as the app's bot account instead |
 | `github.repositories` | Repositories Machinist works on. You can also add them on Settings → Repositories, with no restart. Automations and `linear.projects` / `linear.teams` can use repositories listed here or added on Settings → Repositories. A job also needs a [project](projects.md) for its repository |
 | `github.auto_merge` | Controls auto-merge for pull requests. On (`true`) by default: the control plane merges low-risk pull requests once checks pass, `review` accepted the change, and `merge-gate` approved them as `low` risk. Medium- and high-risk pull requests stay open for a person. Set `false` for **observe mode**: `merge-gate` comments its verdict without merging. Steps see it as `MACHINIST_AUTO_MERGE` |
@@ -221,7 +221,7 @@ machinist token list
 machinist token revoke <name>
 ```
 
-Admins invite people and manage roles on **Settings → Team**, which can email invite links
+Admins invite people and manage roles on **Settings → Members**, which can email invite links
 (see [Signing in, linked accounts and invites](sign-in.md)). When using GitHub or Microsoft
 sign-in, the CLI manages team invites and users too:
 

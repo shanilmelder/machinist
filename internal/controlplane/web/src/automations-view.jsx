@@ -16,6 +16,7 @@ import { jobState, runningJobs } from "./jobs.js";
 import { initialInputValues, pipelineInputs } from "./new-job.js";
 import { jobHref } from "./routes.js";
 import { createStatusLoader } from "./status-loader.js";
+import { TeamField, TeamWarning, useTeamChoice } from "./team-field.jsx";
 
 const pollMillis = 2000;
 
@@ -68,7 +69,7 @@ function AutomationRow({ automation, running, now, canRun, confirmingDelete, del
           </a>
           {last.outcome && <span className="automation-outcome" title={last.outcome}>{last.outcome}</span>}
         </div>
-        : <span className="automation-never">Never</span>}
+        : <span className="automation-never">{automation.last_hidden ? "Outside your teams" : "Never"}</span>}
     </td>
     <td className="automation-action">
       {canRun && <div className="automation-actions">
@@ -477,6 +478,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   const [model, setModel] = useState(automation.model || "");
   const [vars, setVars] = useState(() => (automation.vars ? { ...automation.vars } : {}));
   const [prompt, setPrompt] = useState(automation.prompt || "");
+  const [teamChoice, team, setTeam] = useTeamChoice(onSignedOut);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const mounted = useRef(true);
@@ -532,7 +534,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
   const declaredInputs = pipelineInputs(selectedPipeline);
   const current = declaredInputs.length > 0 ? { repo, base_branch: baseBranch, pipeline, harness, model, prompt, vars } : { repo, base_branch: baseBranch, pipeline, harness, model, prompt };
   const edited = isRunEdited(current, automation, declaredInputs);
-  const ready = canRunAutomation(prompt, vars, declaredInputs) && Boolean(repo && pipeline) && !pending;
+  const ready = canRunAutomation(prompt, vars, declaredInputs) && Boolean(repo && pipeline) && !teamChoice.none && !pending;
   const activeTicket = automation.last_ticket?.state === "working" ? automation.last_ticket : null;
   const activeState = activeTicket ? jobState(activeTicket, running.has(activeTicket.id)) : "";
   const repoOptions = options ? (repo && !options.repositories.includes(repo) ? [repo, ...options.repositories] : options.repositories) : [repo].filter(Boolean);
@@ -545,7 +547,8 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
     setPending(true);
     setError("");
     try {
-      const body = runAutomationBody(current, automation, declaredInputs);
+      let body = runAutomationBody(current, automation, declaredInputs);
+      if (team) body = { ...body, team };
       const ticket = await api(automationRunPath(automation.name), { method: "POST", body });
       if (!mounted.current) return;
       onClose();
@@ -579,6 +582,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
       </header>
       <form className="modal-body" onSubmit={submit}>
         {loadError && <ErrorBanner message={loadError} onRetry={retryOptions} retrying={optionsRetrying} />}
+        <TeamWarning choice={teamChoice} />
         {activeTicket && <p className="page-warning" role="status">
           This automation already has an active run (<a href={jobHref(activeTicket.id)}>{activeState === "running" ? "running" : "queued"}</a>). Starting now will open it instead of queuing a duplicate.
         </p>}
@@ -604,6 +608,7 @@ function RunAutomationDialog({ automation, running, onlineHarnesses, onClose, on
           <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />
           Loading projects and pipelines
         </p>}
+        <TeamField id="automation-run-team" choice={teamChoice} value={team} onChange={setTeam} disabled={pending} />
         <div>
           <label className="field-label" htmlFor="automation-run-base-branch">Base branch <span className="field-optional">(optional)</span></label>
           <input

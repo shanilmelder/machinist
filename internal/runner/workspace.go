@@ -165,6 +165,9 @@ func stepEnvironment(options WorkspaceOptions, control string) ([]string, error)
 	if request.MergeSHA != "" {
 		environment = append(environment, "MACHINIST_MERGE_SHA="+request.MergeSHA)
 	}
+	if request.TeamLabel != "" {
+		environment = append(environment, "MACHINIST_TEAM_LABEL="+request.TeamLabel)
+	}
 	if options.CacheDirectory != "" {
 		if err := os.MkdirAll(options.CacheDirectory, 0o700); err != nil {
 			return nil, err

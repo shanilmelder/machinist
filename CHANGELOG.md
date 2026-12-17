@@ -46,6 +46,18 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- Teams: several groups can share one Machinist without working on each other's issues. An
+  admin makes teams on **Settings → Teams**, each with a label such as `team:video`, and puts
+  people in them; one person can be in several. With teams on, an issue on GitHub or Azure
+  Boards starts only when it carries one team's label, handed over by someone in that team,
+  and its history shows that only that team's members (or admins) put on or took off team
+  labels. A plan's filed issues get its team's label and stay its team's. Members and viewers
+  see only their teams' jobs, everywhere including MCP and the figures; admins see every job,
+  and only admins see jobs with no team. A job started by hand belongs to the person's team,
+  or the one they pick (`"team"` in the API). Teams are off by default, and while off nothing
+  changes. See [Teams](docs/teams.md)
+- Settings → Team is now **Settings → Members**, so it is not mistaken for Teams. Its route is
+  unchanged
 - A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
   a container with the host's Docker socket. No Dockerfile of your own is needed any more. See
   [Running the runner in a container](docs/runners.md#running-the-runner-in-a-container)

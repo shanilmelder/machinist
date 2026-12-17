@@ -6,6 +6,7 @@ import { missingSteps } from "./setup.js";
 import { OverviewPage, RepositoriesPage } from "./setup-page.jsx";
 import { GitHubPage, LinearPage, PipelinesPage, TokensPage } from "./settings-pages.jsx";
 import { AccountPage, TeamPage } from "./team-pages.jsx";
+import { TeamsPage } from "./teams-page.jsx";
 
 const pages = {
   overview: OverviewPage,
@@ -14,6 +15,7 @@ const pages = {
   linear: LinearPage,
   tokens: TokensPage,
   team: TeamPage,
+  teams: TeamsPage,
   pipelines: PipelinesPage,
   account: AccountPage,
 };

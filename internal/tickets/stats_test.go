@@ -51,7 +51,7 @@ func TestStatsSummarisesJobsAndRuns(t *testing.T) {
 	timedRun(t, store, &at, second, RunFailed, StateFailed, 3, 2)
 	createTicket(t, store, "api:waiting")
 
-	stats, err := store.Stats(t.Context(), 7, "")
+	stats, err := store.Stats(t.Context(), 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestStatsSummarisesJobsAndRuns(t *testing.T) {
 }
 
 func TestStatsWithNothingHasNoRates(t *testing.T) {
-	stats, err := openStore(t).Stats(t.Context(), 14, "")
+	stats, err := openStore(t).Stats(t.Context(), 14, "", TeamScope{})
 	if err != nil || stats.SuccessRate != nil || stats.RunMillis.Median != nil || len(stats.Daily) != 14 || stats.Presets == nil || stats.Sources == nil || stats.Models == nil || stats.ModelSteps == nil || stats.Repositories == nil || stats.CostPerMergedPR != nil || stats.MonthSpend.CostPerMergedPR != nil || stats.Steward != (StewardStats{}) || stats.MergeGate != (StatsMergeGate{}) {
 		t.Fatalf("stats = %+v, err = %v", stats, err)
 	}
@@ -165,7 +165,7 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 		protocol.StageResult{Name: "merge", State: RunSucceeded})
 	createTicket(t, store, "api:no-pr")
 
-	stats, err := store.Stats(ctx, 7, "")
+	stats, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +197,7 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 	if _, err := store.Rerun(ctx, merged.ID, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if stats, err = store.Stats(ctx, 7, ""); err != nil || stats.PRs.Opened != 1 || stats.Cycle.Merged != 0 || stats.Touches.PerPR != nil || stats.Cycle.ToMerge.Median != nil {
+	if stats, err = store.Stats(ctx, 7, "", TeamScope{}); err != nil || stats.PRs.Opened != 1 || stats.Cycle.Merged != 0 || stats.Touches.PerPR != nil || stats.Cycle.ToMerge.Median != nil {
 		t.Fatalf("stats = %+v, err = %v", stats, err)
 	}
 	// When the rerun's new pull request merges, only the new generation's
@@ -219,7 +219,7 @@ func TestStatsMeasureTheWayToMergeAndThePeopleItNeeded(t *testing.T) {
 	if _, _, err := store.SetPRState(ctx, rerunTicket, PRUpdate{Number: 9, State: PRMerged, At: clock(16, 0), OpenedAt: opened2, Reviews: &Reviews{}}); err != nil {
 		t.Fatal(err)
 	}
-	if stats, err = store.Stats(ctx, 7, ""); err != nil || stats.Touches.Replies != 0 || stats.Touches.Reruns != 1 || stats.Touches.Reviews != 0 || stats.Touches.PerPR == nil || *stats.Touches.PerPR != 1 {
+	if stats, err = store.Stats(ctx, 7, "", TeamScope{}); err != nil || stats.Touches.Replies != 0 || stats.Touches.Reruns != 1 || stats.Touches.Reviews != 0 || stats.Touches.PerPR == nil || *stats.Touches.PerPR != 1 {
 		t.Fatalf("touches after rerun merge = %+v, err = %v", stats.Touches, err)
 	}
 }
@@ -263,7 +263,7 @@ func TestStatsMonthToDateSpendCostPerMergedPRAndCostUnknown(t *testing.T) {
 		protocol.StageResult{Name: "implement", State: RunSucceeded, Tokens: int64Ptr(40_000), CostUnknown: true, Agents: []protocol.Agent{{Name: "coder", Harness: "agy", Model: "gemini-4-neon-high"}}})
 
 	// 7-day stats on May 20: rolling window is May 14..20, MTD is May 1..20.
-	stats, err := store.Stats(ctx, 7, "")
+	stats, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestStatsMonthToDateSpendCostPerMergedPRAndCostUnknown(t *testing.T) {
 	}
 
 	// Filtering to the purely unmetered repo must NEVER report $0.00 as CostPerMergedPR.
-	unmeteredStats, err := store.Stats(ctx, 7, "owner/unmetered")
+	unmeteredStats, err := store.Stats(ctx, 7, "owner/unmetered", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestStatsComparesModelsAndStepsAndFiltersByRepo(t *testing.T) {
 		protocol.StageResult{Name: "implement", State: RunSucceeded, DurationMillis: 15_000, Tokens: int64Ptr(8_000), Cost: float64Ptr(0.80), Agents: claude})
 
 	// Unfiltered stats: sees both repos.
-	all, err := store.Stats(ctx, 7, "")
+	all, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -443,7 +443,7 @@ func TestStatsComparesModelsAndStepsAndFiltersByRepo(t *testing.T) {
 	}
 
 	// Filtered to owner/app: excludes owner/api everywhere, while keeping Repositories unfiltered.
-	filtered, err := store.Stats(ctx, 7, "owner/app")
+	filtered, err := store.Stats(ctx, 7, "owner/app", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -561,7 +561,7 @@ func TestStatsStewardRetriesAndRescued(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	all, err := store.Stats(ctx, 7, "")
+	all, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestStatsStewardRetriesAndRescued(t *testing.T) {
 		t.Fatalf("all steward = %+v, want {Retries:4 Rescued:2}", all.Steward)
 	}
 
-	app, err := store.Stats(ctx, 7, "owner/app")
+	app, err := store.Stats(ctx, 7, "owner/app", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +577,7 @@ func TestStatsStewardRetriesAndRescued(t *testing.T) {
 		t.Fatalf("app steward = %+v, want {Retries:3 Rescued:1}", app.Steward)
 	}
 
-	apiStats, err := store.Stats(ctx, 7, "owner/api")
+	apiStats, err := store.Stats(ctx, 7, "owner/api", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -712,7 +712,7 @@ func TestStatsMergeGateBreakdown(t *testing.T) {
 	}
 
 	// Unfiltered 7-day window.
-	all7, err := store.Stats(ctx, 7, "")
+	all7, err := store.Stats(ctx, 7, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,7 @@ func TestStatsMergeGateBreakdown(t *testing.T) {
 	}
 
 	// Filtered to owner/app (7d).
-	app7, err := store.Stats(ctx, 7, "owner/app")
+	app7, err := store.Stats(ctx, 7, "owner/app", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestStatsMergeGateBreakdown(t *testing.T) {
 	}
 
 	// Filtered to owner/api (7d).
-	api7, err := store.Stats(ctx, 7, "owner/api")
+	api7, err := store.Stats(ctx, 7, "owner/api", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +769,7 @@ func TestStatsMergeGateBreakdown(t *testing.T) {
 	}
 
 	// Unfiltered 30-day window includes the June 1 ticket.
-	all30, err := store.Stats(ctx, 30, "")
+	all30, err := store.Stats(ctx, 30, "", TeamScope{})
 	if err != nil {
 		t.Fatal(err)
 	}

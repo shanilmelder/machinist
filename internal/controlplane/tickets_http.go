@@ -42,7 +42,7 @@ func writeTicketError(w http.ResponseWriter, err error) {
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
-		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable):
+		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -55,8 +55,18 @@ func (s *Server) createTicket(w http.ResponseWriter, r *http.Request, tokenName 
 		return
 	}
 	request.OwnerUserID = s.requestOwner(r)
+	team, err := s.jobTeam(r, request.Team)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	request.TeamID = team
 	ticket, created, err := s.intake.Assign(r.Context(), request, tokenName)
 	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if err := s.checkReplay(r, ticket, created); err != nil {
 		writeTicketError(w, err)
 		return
 	}
@@ -76,6 +86,12 @@ func (s *Server) listTickets(w http.ResponseWriter, r *http.Request, _ string) {
 		ProjectID: query.Get("project"),
 		Source:    query.Get("source"),
 	}
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	filter.Teams = scope
 	if raw := strings.TrimSpace(query.Get("exclude_source")); raw != "" {
 		filter.ExcludeSources = strings.Split(raw, ",")
 	}
@@ -166,7 +182,12 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		writeTicketError(w, err)
 		return
 	}
-	children, err := s.childJobViews(r.Context(), id, mcpJobState)
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	children, err := s.childJobViews(r.Context(), id, scope, mcpJobState)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -412,11 +433,12 @@ func buildChildSteps(preset []stepView, child tickets.Ticket, runs []tickets.Run
 	return steps
 }
 
-func (s *Server) childJobViews(ctx context.Context, parentID string, stateOf func(tickets.Ticket, []tickets.Run) string) ([]childJobView, error) {
+func (s *Server) childJobViews(ctx context.Context, parentID string, scope tickets.TeamScope, stateOf func(tickets.Ticket, []tickets.Run) string) ([]childJobView, error) {
 	children, err := s.store.ChildTickets(ctx, parentID)
 	if err != nil {
 		return nil, err
 	}
+	children = slices.DeleteFunc(children, func(child tickets.Ticket) bool { return !scope.Allows(child.TeamID) })
 	if len(children) == 0 {
 		return nil, nil
 	}
@@ -864,7 +886,12 @@ func (s *Server) ledger(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 		since = parsed
 	}
-	ledger, err := s.store.Ledger(r.Context(), r.URL.Query().Get("repo"), since)
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	ledger, err := s.store.Ledger(r.Context(), r.URL.Query().Get("repo"), since, scope)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -876,7 +903,12 @@ func (s *Server) ledger(w http.ResponseWriter, r *http.Request, _ string) {
 const usageDays = 14
 
 func (s *Server) usage(w http.ResponseWriter, r *http.Request, _ string) {
-	usage, err := s.store.Usage(r.Context(), usageDays)
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	usage, err := s.store.Usage(r.Context(), usageDays, scope)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -898,7 +930,12 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request, _ string) {
 		days = parsed
 	}
 	repo := strings.TrimSpace(r.URL.Query().Get("repo"))
-	stats, err := s.store.Stats(r.Context(), days, repo)
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	stats, err := s.store.Stats(r.Context(), days, repo, scope)
 	if err != nil {
 		writeTicketError(w, err)
 		return
@@ -923,6 +960,14 @@ func (s *Server) listAutomations(w http.ResponseWriter, r *http.Request, _ strin
 	if err != nil {
 		writeTicketError(w, err)
 		return
+	}
+	scope, err := s.teamScope(r)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	for index := range automations {
+		automations[index].HideLast(scope)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"automations": automations})
 }
@@ -1126,6 +1171,7 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		Model      *string            `json:"model"`
 		RunsOn     *[]string          `json:"runs_on"`
 		Vars       *map[string]string `json:"vars"`
+		Team       string             `json:"team"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -1222,8 +1268,18 @@ func (s *Server) runAutomation(w http.ResponseWriter, r *http.Request, tokenName
 		overrides.OverrideVars = true
 	}
 	overrides.OwnerUserID = s.requestOwner(r)
+	team, err := s.jobTeam(r, request.Team)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	overrides.TeamID = team
 	ticket, created, err := s.schedule.RunNow(r.Context(), r.PathValue("name"), tokenName, overrides)
 	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	if err := s.checkReplay(r, ticket, created); err != nil {
 		writeTicketError(w, err)
 		return
 	}
