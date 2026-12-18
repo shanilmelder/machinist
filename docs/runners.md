@@ -95,9 +95,10 @@ The setup comes two ways:
   `.env.example` and a README, made for this control plane and for how the agents sign in: a
   Claude subscription, an Anthropic API key or an OpenAI API key. The ZIP never holds the
   token: copy `.env.example` to `.env`, put the token and the agents' credential in it, and
-  run `docker compose up -d`. Keep `.env` out of Git. Set
-  [`server.runner_image`](configuration.md) so the files name your images; without it, they
-  hold stand-ins to replace.
+  run `docker compose up -d`. Keep `.env` out of Git. The
+  files use the published images in `nexus.shanilmelder.com/machinist`, at the control
+  plane's version; set [`server.runner_image`](configuration.md) to use others.
+  Sign in to the registry with `docker login` first.
 - **On this machine**: a `runner.yaml` and commands for the `machinist` binary, using the
   logins already on the machine (`login: true`).
 

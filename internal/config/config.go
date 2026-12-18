@@ -120,8 +120,8 @@ type Server struct {
 	TLSKey                  string `yaml:"tls_key"`
 	// RunnerImage is the runner container image people pull to run a runner
 	// in Docker, such as registry.example.com/machinist/runner. Without a tag,
-	// the control plane's own version is used. The Add runner page puts it in
-	// its Docker setup.
+	// the control plane's own version is used. The sample runner uses it, or
+	// the published images when this is empty.
 	RunnerImage string `yaml:"runner_image"`
 	runTimeout  time.Duration
 	configDir   string

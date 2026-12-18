@@ -23,12 +23,6 @@ docker:
   harnesses: [{{.Agent.Harness}}]
   # Images that projects, pipelines, steps and services may ask for. A job that
   # needs any other image waits for another runner.
-{{- if .AllowedImages}}
   allowed_images:
     - {{.AllowedImages}}
     # - postgres:*
-{{- else}}
-  # allowed_images:
-  #   - registry.example.com/machinist/*
-  #   - postgres:*
-{{- end}}
