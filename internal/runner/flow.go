@@ -13,11 +13,13 @@ import (
 	"github.com/owainlewis/machinist/internal/protocol"
 )
 
-// The files a command step finds through MACHINIST_OUTPUT and MACHINIST_STOP.
-// Both are cleared before each step, so a step reads and writes only its own.
+// The files a command step finds through MACHINIST_OUTPUT, MACHINIST_STOP and
+// MACHINIST_ASK. They are cleared before each step, so a step reads and
+// writes only its own.
 const (
 	stepOutputFile = "step-output.env"
 	stepStopFile   = "step-stop.md"
+	stepAskFile    = "step-ask.md"
 )
 
 // stepFlow is what a run's conditions read: the outcome and outputs of each
@@ -82,9 +84,9 @@ func (f *stepFlow) allows(step Step) (bool, error) {
 }
 
 // clearStepFiles removes what the previous step left in MACHINIST_OUTPUT,
-// MACHINIST_STOP and its usage file.
+// MACHINIST_STOP, MACHINIST_ASK and its usage file.
 func clearStepFiles(control string) error {
-	for _, name := range []string{stepOutputFile, stepStopFile, harness.UsageFile} {
+	for _, name := range []string{stepOutputFile, stepStopFile, stepAskFile, harness.UsageFile} {
 		if err := os.Remove(filepath.Join(control, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -118,4 +120,9 @@ func stepOutputs(control string) (map[string]string, error) {
 // stepStop is the reason the step wrote to MACHINIST_STOP, or empty.
 func stepStop(control string) (string, error) {
 	return readControlFile(control, stepStopFile)
+}
+
+// stepAsk is what the step asked a person in MACHINIST_ASK, or empty.
+func stepAsk(control string) (string, error) {
+	return readControlFile(control, stepAskFile)
 }

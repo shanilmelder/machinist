@@ -30,6 +30,9 @@ const (
 	// StatePaused is a job someone paused between two steps. It holds a
 	// checkpoint and no runner until someone resumes it.
 	StatePaused = "paused"
+	// StateNeedsInput is a job a step stopped to ask a person something. It
+	// holds no runner; a reply runs it again with the answer.
+	StateNeedsInput = "needs_input"
 
 	// Gate decisions recorded when a waiting gate resolves.
 	GateDecisionApproved = "approved"
@@ -1635,6 +1638,7 @@ type TicketCounts struct {
 	Paused      int `json:"paused"`
 	Done        int `json:"done"`
 	Failed      int `json:"failed"`
+	NeedsInput  int `json:"needs_input"`
 	NeedsPerson int `json:"needs_person"`
 	Cancelled   int `json:"cancelled"`
 }
@@ -1791,6 +1795,9 @@ func ticketSummary(ctx context.Context, q querier, filter TicketFilter) (TicketC
 			counts.NeedsPerson += n
 		case StateDone:
 			counts.Done += n
+		case StateNeedsInput:
+			counts.NeedsInput += n
+			counts.NeedsPerson += n
 		case StateCancelled:
 			counts.Cancelled += n
 		default:
@@ -1882,8 +1889,8 @@ func (s *Store) ListTicketsPage(ctx context.Context, filter TicketFilter) (Ticke
 	return page, nil
 }
 
-// ListBoardTickets returns every matching active (queued, running, waiting, or
-// in-review) ticket uncapped, plus at most doneLimit of the most recently
+// ListBoardTickets returns every matching active (queued, running, waiting,
+// paused, needing input, or in-review) ticket uncapped, plus at most doneLimit of the most recently
 // updated finished tickets.
 func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneLimit int) (TicketPage, error) {
 	if doneLimit <= 0 {
@@ -1896,7 +1903,7 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 	where, args := ticketWhere(filter)
 	var page TicketPage
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
-		activeRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN ('working','waiting','pr_ready') AND (`+where+`) ORDER BY created_at ASC, id ASC`, args...)
+		activeRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN ('working','waiting','paused','needs_input','pr_ready') AND (`+where+`) ORDER BY created_at ASC, id ASC`, args...)
 		if err != nil {
 			return err
 		}
@@ -1907,12 +1914,12 @@ func (s *Store) ListBoardTickets(ctx context.Context, filter TicketFilter, doneL
 		}
 
 		var doneTotal int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state NOT IN ('working','waiting','pr_ready') AND (`+where+`)`, args...).Scan(&doneTotal); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tickets WHERE state NOT IN ('working','waiting','paused','needs_input','pr_ready') AND (`+where+`)`, args...).Scan(&doneTotal); err != nil {
 			return err
 		}
 
 		doneArgs := append(append([]any{}, args...), doneLimit)
-		doneRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state NOT IN ('working','waiting','pr_ready') AND (`+where+`) ORDER BY updated_at DESC, id DESC LIMIT ?`, doneArgs...)
+		doneRows, err := tx.QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state NOT IN ('working','waiting','paused','needs_input','pr_ready') AND (`+where+`) ORDER BY updated_at DESC, id DESC LIMIT ?`, doneArgs...)
 		if err != nil {
 			return err
 		}
@@ -2598,7 +2605,7 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	// A cancelled ticket keeps its checkpoint, so it can be retried from the
 	// step it stopped in; retention prunes it in time.
-	if transition.State == StateDone {
+	if transition.State == StateDone || transition.State == StateNeedsInput {
 		if err := deleteTicketCheckpoints(ctx, q, ticket.ID, ""); err != nil {
 			return err
 		}

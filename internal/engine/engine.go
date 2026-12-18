@@ -1423,7 +1423,8 @@ func (e *Engine) readReviews(ctx context.Context, runID string, number int, merg
 }
 
 // decide is the state table for the end of a run. A job ends done (with a pull
-// request or without one), waiting at a gate, paused, or failed.
+// request or without one), needing a person's answer, waiting at a gate,
+// paused, or failed.
 func decide(status string, report *protocol.Report, reason string, pr *PR) tickets.Transition {
 	transition := tickets.Transition{}
 	if pr != nil {
@@ -1496,6 +1497,14 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 				at = time.Now()
 			}
 			transition.MergedAt = &at
+		}
+	case protocol.OutcomeNeedsInput:
+		// A step asked a person something. The job waits for the answer,
+		// which runs it again. An open pull request already waits for a
+		// person, so the job stays with it and the question is its message.
+		transition.State, transition.Message = tickets.StateNeedsInput, report.Summary
+		if pr != nil && !pr.Closed && !pr.Merged {
+			transition.State = tickets.StatePRReady
 		}
 	default:
 		transition.State, transition.Message = tickets.StateFailed, report.Summary

@@ -221,7 +221,7 @@ test("ticketsPath builds board and paginated list queries with filters", () => {
   assert.equal(ticketsPath({ view: "list", page: 0 }), `/api/v1/tickets?limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 4, pageSize: 50 }), "/api/v1/tickets?limit=50&offset=200");
   assert.equal(ticketsPath({ view: "list", page: 1, pageSize: 25, source: "api", quick: "done" }), "/api/v1/tickets?source=api&state=done%2Cpr_ready&limit=25&offset=25");
-  assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting%2Cpaused&limit=${listPageSize}&offset=0`);
+  assert.equal(ticketsPath({ view: "list", page: 0, quick: "needs_person" }), `/api/v1/tickets?state=pr_ready%2Cwaiting%2Cpaused%2Cneeds_input&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "list", page: 0, quick: "running" }), `/api/v1/tickets?state=running&limit=${listPageSize}&offset=0`);
   assert.equal(ticketsPath({ view: "board", exclude: ["schedule"] }), "/api/v1/tickets?exclude_source=schedule&view=board&done_limit=20");
 });
@@ -276,4 +276,15 @@ test("a paused job waits on a person: in Review, and in Needs a person", () => {
   const board = boardOf([paused]);
   assert.deepEqual(board.needs_you.map(job => [job.ticket.id, job.state]), [["t_p", "paused"]]);
   assert.deepEqual(filterJobs([paused, { id: "t_r", state: "working" }], { quick: "needs_person" }).map(ticket => ticket.id), ["t_p"]);
+});
+
+test("a job that asks a person waits in Review, and in Needs a person, until someone answers", () => {
+  const asked = { id: "t_a", state: "needs_input", created_at: "2026-12-18T10:00:00Z", updated_at: "2026-12-18T10:05:00Z" };
+  assert.equal(jobState(asked), "needs_input");
+  assert.equal(stateLabels.needs_input, "Needs input");
+  assert.equal(isFinished("needs_input"), true);
+  const board = boardOf([asked]);
+  assert.deepEqual(board.needs_you.map(job => [job.ticket.id, job.state]), [["t_a", "needs_input"]]);
+  assert.equal(board.done.length, 0);
+  assert.deepEqual(filterJobs([asked, { id: "t_d", state: "done" }], { quick: "needs_person" }).map(ticket => ticket.id), ["t_a"]);
 });

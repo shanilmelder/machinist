@@ -50,8 +50,8 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
     OR (t.state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
-    OR (t.state=? AND COALESCE(t.pr_number,0)=0 AND `+unreported+`))
-  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, StatePaused, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, ReportFinished)
+    OR (t.state IN (?,?) AND COALESCE(t.pr_number,0)=0 AND `+unreported+`))
+  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, StatePaused, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, StateNeedsInput, ReportFinished)
 		if err != nil {
 			return err
 		}

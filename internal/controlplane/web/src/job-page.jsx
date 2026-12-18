@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Pause, Play, Repeat, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, MessageCircleQuestion, Minus, Pause, Play, Repeat, RotateCcw, Send, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -732,6 +732,60 @@ export function GateTeams({ teams }) {
   </div>;
 }
 
+// AskPanel shows what a job stopped to ask a person, and takes the answer.
+// The answer goes into the job's log and runs the job again, as a reply on
+// its issue or work item would.
+function AskPanel({ ticket, question, canRun, onDone, onSignedOut }) {
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function reply(event) {
+    event.preventDefault();
+    const message = answer.trim();
+    if (!message) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/rerun`, { method: "POST", body: { message } });
+      setAnswer("");
+      await onDone?.();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel gate-panel ask-panel" aria-labelledby="job-ask">
+    <h2 id="job-ask" className="label"><MessageCircleQuestion className="size-3.5" aria-hidden="true" />Needs your input</h2>
+    <p className="prose"><Linked text={question || "The job stopped to ask a person something."} /></p>
+    {canRun && <form className="ask-panel-form" onSubmit={reply}>
+      <textarea
+        className="field-control ask-panel-answer"
+        rows={4}
+        value={answer}
+        onChange={event => setAnswer(event.target.value)}
+        onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) reply(event); }}
+        placeholder="Your answer. The job runs again with it."
+        aria-label="Your answer"
+        disabled={busy}
+      />
+      <div className="gate-panel-buttons">
+        <Button type="submit" variant="default" size="sm" disabled={busy || !answer.trim()} aria-busy={busy || undefined}>
+          {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Send className="size-3.5" aria-hidden="true" />}
+          {busy ? "Sending" : "Answer and run again"}
+        </Button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </form>}
+  </section>;
+}
+
 // GatePanel shows a waiting job's approval gate, its details in a safe
 // scrollable <pre> block, wait/timeout timing, and Approve/Deny controls.
 function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
@@ -994,13 +1048,14 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
     {state === "paused" && <PausedPanel ticket={ticket} runs={runs} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+    {state === "needs_input" && <AskPanel ticket={ticket} question={result} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {failure && <section className="panel job-failure" aria-labelledby="job-failure">
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
     </section>}
     <MergeGatePanel ticket={ticket} />
-    {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
+    {result && !failure && isFinished(state) && state !== "needs_input" && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
       <Fragment key={execRuns[0].id}>
@@ -1030,12 +1085,12 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
 }
 
 // pollJob says whether a job can still change on its own, so JobPage should
-// keep polling its detail. A job in done, failed or cancelled with no active
+// keep polling its detail. A job in done, needs_input, failed or cancelled with no active
 // run and no open or shipping pull request has reached a terminal state.
 export function pollJob(detail) {
   if (!detail?.ticket) return true;
   const { ticket, runs = [], children = [] } = detail;
-  if (!["done", "failed", "cancelled"].includes(ticket.state)) return true;
+  if (!["done", "needs_input", "failed", "cancelled"].includes(ticket.state)) return true;
   if (runs.some(run => pollEvents(run))) return true;
   if (ticket.pr_state === "open" || Boolean(ticket.shipping)) return true;
   if (children.some(child => !isFinished(stateLabels[child.state] ? child.state : jobState(child)))) return true;

@@ -68,6 +68,8 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 		action = "PR ready"
 	case tickets.StateWaiting:
 		action = "waiting for approval"
+	case tickets.StateNeedsInput:
+		action = "needs your input"
 	case tickets.StateFailed:
 		action = "failed"
 	}
@@ -103,11 +105,12 @@ func notificationText(ticket tickets.Ticket, ticketURL string) string {
 }
 
 // needsPerson reports whether ticket is now waiting on a person: paused at an
-// approval gate, failed, or pr_ready with no control-plane auto-merge / check
+// approval gate, asking a question, failed, or pr_ready with no control-plane auto-merge / check
 // watch still running. A parked pull request waits for a person too: its
 // checks passed and it is watched only for merge conflicts.
 func needsPerson(ticket tickets.Ticket) bool {
 	return ticket.State == tickets.StateWaiting ||
+		ticket.State == tickets.StateNeedsInput ||
 		ticket.State == tickets.StateFailed ||
 		(ticket.State == tickets.StatePRReady && (ticket.Shipping == "" || ship.Parked(ticket.Shipping)))
 }
