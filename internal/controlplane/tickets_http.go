@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime"
 	"net/http"
@@ -31,8 +32,25 @@ const maxGateReasonBytes = 1024
 
 var errGateUnresumable = errors.New("gate cannot be resumed")
 
-func (s *Server) writeTicket(w http.ResponseWriter, _ *http.Request, status int, ticket tickets.Ticket) {
-	writeJSON(w, status, ticket)
+func (s *Server) writeTicket(w http.ResponseWriter, r *http.Request, status int, ticket tickets.Ticket) {
+	writeJSON(w, status, s.withGateTeams(r, ticket))
+}
+
+// withGateTeams fills in which teams a waiting job's gate needs, and who has
+// approved for each so far.
+func (s *Server) withGateTeams(r *http.Request, ticket tickets.Ticket) tickets.Ticket {
+	if r == nil || ticket.Gate == nil || len(ticket.Gate.Teams) == 0 {
+		return ticket
+	}
+	status, err := s.store.GateTeams(r.Context(), ticket)
+	if err != nil {
+		slog.Warn("read a gate's teams", "job", ticket.ID, "err", err)
+		return ticket
+	}
+	gate := *ticket.Gate
+	gate.TeamStatus = status
+	ticket.Gate = &gate
+	return ticket
 }
 
 func writeTicketError(w http.ResponseWriter, err error) {
@@ -41,6 +59,8 @@ func writeTicketError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
+	case errors.As(err, new(tickets.NotGateTeamError)):
+		writeError(w, http.StatusForbidden, err)
 	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
 		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
 		writeError(w, http.StatusConflict, err)
@@ -438,7 +458,7 @@ func (s *Server) childJobViews(ctx context.Context, parentID string, scope ticke
 	if err != nil {
 		return nil, err
 	}
-	children = slices.DeleteFunc(children, func(child tickets.Ticket) bool { return !scope.Allows(child.TeamID) })
+	children = slices.DeleteFunc(children, func(child tickets.Ticket) bool { return !scope.AllowsJob(child) })
 	if len(children) == 0 {
 		return nil, nil
 	}
@@ -609,6 +629,9 @@ func checkResumeStep(preset factory.Preset, name, fromStep, failedStep string) e
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
+		// Message is a person's reply, such as the answer to what the job
+		// asked. The new run sees it in the job's log.
+		Message string `json:"message"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -619,6 +642,19 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	message := strings.TrimSpace(request.Message)
+	if message != "" && fromStep != "" {
+		writeError(w, http.StatusBadRequest, errors.New("a reply runs the whole job again; send message or from_step, not both"))
+		return tickets.Ticket{}, false
+	}
+	if message != "" {
+		ticket, err := s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: message}})
+		if err != nil {
+			writeTicketError(w, err)
+			return tickets.Ticket{}, false
+		}
+		return ticket, true
+	}
 	if fromStep == "" {
 		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
 		if err != nil {
@@ -727,7 +763,8 @@ func decodeGateReason(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return normalizeGateReason(request.Reason), true
 }
 
-func (s *Server) approveGate(ctx context.Context, id, by, reason string) (tickets.Ticket, error) {
+func (s *Server) approveGate(r *http.Request, id, by, reason string) (tickets.Ticket, error) {
+	ctx := r.Context()
 	existing, err := s.store.Ticket(ctx, id)
 	if err != nil {
 		return tickets.Ticket{}, err
@@ -754,9 +791,17 @@ func (s *Server) approveGate(ctx context.Context, id, by, reason string) (ticket
 	if err != nil {
 		return tickets.Ticket{}, fmt.Errorf("%w: %w; cancel this job instead", errGateUnresumable, err)
 	}
-	ticket, err := s.store.ApproveGate(ctx, id, by, reason, nextStep)
+	approver, err := s.gateApprover(r, by)
 	if err != nil {
 		return tickets.Ticket{}, err
+	}
+	ticket, err := s.store.ApproveGateFor(ctx, id, approver, reason, nextStep)
+	if err != nil {
+		return tickets.Ticket{}, err
+	}
+	if ticket.State == tickets.StateWaiting {
+		// Other teams have still to approve.
+		return ticket, nil
 	}
 	if s.engine != nil {
 		s.engine.UnpinBefore(ticket.ID, ticket.UpdatedAt)
@@ -780,7 +825,7 @@ func (s *Server) approveTicket(w http.ResponseWriter, r *http.Request, tokenName
 	if !ok {
 		return
 	}
-	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.approveGate(r, r.PathValue("id"), tokenName, reason)
 	if err != nil {
 		writeTicketError(w, err)
 		return

@@ -213,6 +213,22 @@ func TestABranchCanStopTheRunOnceTheGroupEnds(t *testing.T) {
 	}
 }
 
+func TestABranchCanAskAPersonOnceTheGroupEnds(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "review", Parallel: []Step{
+			{Name: "blind", Run: `echo "Is the new endpoint public?" > "$MACHINIST_ASK"`},
+			{Name: "edge", Run: `sleep 0.3; echo "done=yes" >> "$MACHINIST_OUTPUT"`},
+		}},
+		Step{Name: "triage", Run: `exit 1`},
+	))
+	if result.State != StateSucceeded || result.Report == nil || result.Report.Outcome != protocol.OutcomeNeedsInput || result.Report.Summary != "Is the new endpoint public?" {
+		t.Fatalf("result = %+v", result)
+	}
+	if triage := stage(t, result, "triage"); triage.Outcome != protocol.StageOutcomeStopped {
+		t.Fatalf("triage = %+v", triage)
+	}
+}
+
 func TestAGroupHidesItsPathsFromEveryBranch(t *testing.T) {
 	bare := initBareRemote(t)
 	result, _ := run(t, stepsRequest(

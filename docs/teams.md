@@ -67,16 +67,50 @@ job, even when nobody in Video is online: it waits for them.
 
 ## Plans
 
-A [plan](pipelines.md#plan-then-file-issues) belongs to the team of the job that wrote it.
-When its gate is approved, `file-issues` puts that team's label on every issue or work item it
-files, next to the template's labels. Then Machinist starts them for the plan's team, as it
-does without teams: they belong to the plan's owner and need no one to hand them over.
+A [plan](pipelines.md#plan-then-file-issues) belongs to the team of the job that wrote it, but
+its tasks need not all be that team's. A task for another team says so on the line under its
+`Blocked by:` line:
 
-A filed issue waits, and does not start, while it carries another team's label, or several. An
-issue `file-issues` reused because one with its title was already open is not relabelled.
+```markdown
+## 4. Add the interview room
+Blocked by: 2
+Team: team:video
+...
+```
+
+A task with no `Team:` line is the plan's team's. A `Tags: mod-shared, pipeline:fast` line, there
+too, gives that task's issue more labels, next to the template's. It may not name a team's label,
+or more than one `pipeline:` label, and the label that hands work to Machinist is left off. The runner gets every team's label in
+`$MACHINIST_TEAM_LABELS`, and the planner's brief asks it to give each task the team whose people
+will do it. `plan-summary` fails, before anyone is asked to approve, when a task names a label no
+team has.
+
+**Approving.** The plan's gate says which tasks are each team's, and it opens once a person of
+each of those teams has approved, or one admin has. A person in several of the teams approves for
+all of them at once. Until every team has approved, the job keeps waiting, and its gate panel
+shows who has approved for which team. Someone in none of the teams gets `403`. A token approves
+as the person it belongs to, for that person's teams; a token with the `all` scope approves as an
+admin. A token that belongs to no one, such as one made with the CLI, approves only gates that
+name no team. To let CI approve plans, create its token as a CI user and add that user to each
+team whose plans it may approve. A denial by
+anyone who can see the job, or by an admin, cancels it, as before. In a plan filed in batches,
+each batch's gate needs the teams of that batch's tasks.
+
+**Who sees the plan.** Every team a plan's tasks are for sees the plan's job, from the moment its
+gate first names that team, so its people can read the plan and approve it.
+
+**Filing and starting.** `file-issues` puts each task's team label on its issue or work item, next
+to the template's labels, and tells Machinist which team each one is for. Machinist then starts
+each one for that team, with no one handing it over. Its job belongs to the person of that team
+who approved the plan, or, when an admin approved for the team, to the person who started the
+plan.
+
+A filed issue waits, and does not start, while it carries another team's label than its task's,
+or several. An issue `file-issues` reused because one with its title was already open is not
+relabelled.
 
 Plans from before teams were turned on, and plans an admin made for no team, belong to no team,
-and so do the issues they file.
+and so do the issues they file, unless a task names its team.
 
 ## Who sees what
 

@@ -407,21 +407,26 @@ func TestExecuteStreamsEventsLiveWhileContainerRuns(t *testing.T) {
 	}
 }
 
-func TestExecuteCancellationCallsDockerRmForce(t *testing.T) {
+func TestExecuteCancellationStopsThenRemovesTheContainer(t *testing.T) {
 	for _, rmFails := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rmFails=%v", rmFails), func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			stopped := make(chan struct{})
-			var rmArgs []string
+			var once sync.Once
+			var mu sync.Mutex
+			var calls []string
 
 			c := Connector{
-				Config: fixtureConfig(),
-				getenv: func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
+				Config:    fixtureConfig(),
+				stopGrace: 3 * time.Second,
+				getenv:    func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
 				runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
-					rmArgs = append([]string(nil), args...)
-					close(stopped)
-					if rmFails {
+					mu.Lock()
+					calls = append(calls, strings.Join(args, " "))
+					mu.Unlock()
+					once.Do(func() { close(stopped) })
+					if rmFails && args[0] == "rm" {
 						return nil, errors.New("daemon unreachable")
 					}
 					return nil, nil
@@ -447,14 +452,70 @@ func TestExecuteCancellationCallsDockerRmForce(t *testing.T) {
 			if result.State != runner.StateCancelled {
 				t.Fatalf("result = %+v", result)
 			}
-			wantRm := "rm -f " + ContainerName(fixtureRun)
-			if strings.Join(rmArgs, " ") != wantRm {
-				t.Fatalf("cleanup args = %q, want %q", strings.Join(rmArgs, " "), wantRm)
+			name := ContainerName(fixtureRun)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(calls) < 2 || calls[0] != "stop -t 3 "+name || calls[1] != "rm -f "+name {
+				t.Fatalf("docker calls = %q, want stop then rm -f", calls)
 			}
 			if got := strings.Contains(result.Error, "may still be running"); got != rmFails {
 				t.Fatalf("result.Error = %q, want unconfirmed=%v", result.Error, rmFails)
 			}
 		})
+	}
+}
+
+// A run that stops in time when its container is told to writes result.json,
+// and the cancelled result keeps its stages and checkpoint, so the job can be
+// retried from where it stopped.
+func TestExecuteCancellationKeepsTheResultTheRunWrote(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	stopped := make(chan struct{})
+	var once sync.Once
+	c := Connector{
+		Config: fixtureConfig(),
+		getenv: func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
+		runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
+			if args[0] == "stop" {
+				once.Do(func() { close(stopped) })
+			}
+			return nil, nil
+		},
+		startContainer: func(_ []string, args ...string) (containerProcess, error) {
+			var exchangeDir string
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "-v" && strings.HasSuffix(args[i+1], ":/exchange:rw") {
+					exchangeDir = strings.TrimSuffix(args[i+1], ":/exchange:rw")
+				}
+			}
+			return &fakeProc{
+				waitFn: func() error {
+					<-stopped
+					// SIGTERM cancels the sandbox's run, which saves a checkpoint.
+					res, _ := json.Marshal(runner.RunResult{
+						State:      runner.StateCancelled,
+						FailedStep: "batches",
+						Stages:     []protocol.StageResult{{Name: "batches", Kind: protocol.StageKindLoop, State: "cancelled"}},
+						Checkpoint: &protocol.Checkpoint{FailedStep: "batches"},
+					})
+					return os.WriteFile(filepath.Join(exchangeDir, "result.json"), res, 0o600)
+				},
+			}, nil
+		},
+	}
+	done := make(chan runner.RunResult, 1)
+	go func() {
+		done <- c.Execute(ctx, fixtureRequest(), t.TempDir())
+	}()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	result := <-done
+	if result.State != runner.StateCancelled || result.FailedStep != "batches" || result.Checkpoint == nil || len(result.Stages) != 1 {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Error != "run cancelled" {
+		t.Fatalf("error = %q", result.Error)
 	}
 }
 

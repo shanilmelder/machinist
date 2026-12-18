@@ -28,7 +28,7 @@ func (s *stubGitHubTracker) Assignments(context.Context, time.Time) ([]sources.A
 	s.polls.Add(1)
 	return nil, nil
 }
-func (s *stubGitHubTracker) Start(context.Context, string) error { return nil }
+func (s *stubGitHubTracker) Start(context.Context, string, string) error { return nil }
 func (s *stubGitHubTracker) Replies(context.Context, time.Time, time.Time) ([]sources.Reply, error) {
 	return nil, nil
 }
@@ -627,7 +627,7 @@ func (r *recordingTracker) Assignments(_ context.Context, since time.Time) ([]so
 	}
 	return out, nil
 }
-func (r *recordingTracker) Start(context.Context, string) error { return nil }
+func (r *recordingTracker) Start(context.Context, string, string) error { return nil }
 func (r *recordingTracker) Replies(context.Context, time.Time, time.Time) ([]sources.Reply, error) {
 	return nil, nil
 }

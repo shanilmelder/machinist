@@ -68,13 +68,20 @@ type WorkItemFields struct {
 	AreaPath           string `json:"System.AreaPath"`
 	Tags               string `json:"System.Tags"`
 	ChangedDate        Time   `json:"System.ChangedDate"`
+	// AssignedTo is who the work item is assigned to, if anyone.
+	AssignedTo identity `json:"System.AssignedTo"`
 }
 
 // workItemFields are the reference names of WorkItemFields, for batch reads.
 var workItemFields = []string{
 	"System.Title", "System.Description", "Microsoft.VSTS.TCM.ReproSteps", "Microsoft.VSTS.Common.AcceptanceCriteria",
 	"System.State", "System.WorkItemType", "System.TeamProject", "System.AreaPath", "System.Tags", "System.ChangedDate",
+	"System.AssignedTo",
 }
+
+// Assignee is the sign-in name of whoever the work item is assigned to, or
+// empty when it is assigned to no one.
+func (f WorkItemFields) Assignee() string { return f.AssignedTo.UniqueName }
 
 // TagList is the work item's tags.
 func (f WorkItemFields) TagList() []string { return SplitTags(f.Tags) }

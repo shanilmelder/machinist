@@ -318,7 +318,8 @@ func (g *GitHubIssues) LabelHistory(ctx context.Context, issue string) ([]LabelE
 
 // Start ensures the issue is open, applies the trigger label (and optional
 // in-progress label), and posts a concise comment saying Machinist started a job.
-func (g *GitHubIssues) Start(ctx context.Context, issue string) error {
+// It leaves the issue's assignees to people.
+func (g *GitHubIssues) Start(ctx context.Context, issue, _ string) error {
 	repo, number, err := parseGitHubIssue(issue)
 	if err != nil {
 		return err

@@ -226,6 +226,13 @@ edit work items in the projects it reads. Each repository must be connected.
   to the first *In Progress* state when the job starts, back to the first *Proposed* state
   when it ends with no pull request or fails, and to the first *Completed* state, without the
   tag, when the pull request merges. Its comments end with *Posted by Machinist*.
+- **Assigned To**: as the job starts, a work item assigned to no one is assigned to the
+  member whose job it is, as the Azure DevOps account they linked for that organization on
+  **My Account**, in the same change that moves it to *In Progress*. Otherwise a process that
+  assigns whoever activates a work item, as Agile's does, would assign it to the person whose
+  token Machinist uses. A work item someone already assigned keeps its assignee. When the
+  owner has no linked account, or the organization refuses it, the work item moves anyway and
+  the start comment says why.
 - **Replies**: a comment by an allowed person on a work item with a job runs the job again,
   with the comment.
 - **Stopping**: taking the tag off, or moving the work item to a Resolved, Completed or Removed
@@ -276,6 +283,10 @@ in the repository's project, with the job's own token:
 - **Templates**: a template's `title` prefix applies, and its `labels` become tags, without
   the `machinist` tag, so a task that waits is not started early. Its `assignees` are left off:
   assign work items in Azure Boards.
+- **Teams**: with [teams](teams.md#plans) on, each work item is also tagged with its task's
+  team: the one its `Team:` line names, or the plan's team. It starts for that team. A task's
+  `Tags:` line adds tags to its work item only, such as a module tag; the `machinist` tag is
+  left off.
 - **Again**: a task whose title an open work item of that type already has keeps it, so filing
   again files nothing twice.
 
@@ -283,7 +294,8 @@ Machinist then starts each work item once the work items it waits on are done, a
 GitHub issues: the ones that wait on nothing at once, the rest as their pull requests merge. A
 work item in a *Resolved*, *Completed* or *Removed* state counts as done, whoever moved it, so
 remove one to skip it. Starting one tags it `machinist` and moves it to *In Progress*, and the
-job belongs to the person whose plan filed it. This needs the project's repository among
+job belongs to the person whose plan filed it, or with [teams](teams.md#plans) on, to the
+member of the work item's team who approved it. The work item is assigned to them, as above. This needs the project's repository among
 the routes of its organization's `boards`, so Machinist watches it on Azure Boards; without
 them, the work items are filed and nothing starts them.
 

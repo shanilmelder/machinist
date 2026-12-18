@@ -638,6 +638,26 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE runners ADD COLUMN IF NOT EXISTS stopped_at TEXT`,
 		},
 	},
+	{
+		// The teams a plan's tasks are for: a person of each approves its
+		// gate and sees it, and each issue it filed is its task's team's,
+		// owned by the person who approved for that team.
+		version: 29,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_teams TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS plan_teams TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE planned_issues ADD COLUMN IF NOT EXISTS team_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE planned_issues ADD COLUMN IF NOT EXISTS owner_user_id TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE IF NOT EXISTS gate_approvals (
+  ticket_id TEXT NOT NULL,
+  gate_round TEXT NOT NULL,
+  team_id TEXT NOT NULL,
+  user_id TEXT NOT NULL DEFAULT '',
+  approved_by TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (ticket_id, gate_round, team_id))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

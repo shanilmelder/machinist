@@ -45,8 +45,12 @@ type FileWorkItemsOptions struct {
 	// the work items.
 	Label string
 	// TeamLabel, when set, is the tag of the job's team, which every work
-	// item filed gets, so the work items are the team's too.
+	// item filed for no other team gets, so the work items are the team's
+	// too.
 	TeamLabel string
+	// TeamLabels are every team's label, while teams are on. A task whose
+	// "Team:" line names one is tagged with that label instead.
+	TeamLabels []string
 	// Type is the work item type to file. Empty picks the project process's
 	// type for product work.
 	Type string
@@ -79,6 +83,9 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
+	if err := (PlanTeams{Labels: options.TeamLabels, Default: options.TeamLabel}).resolve(tasks); err != nil {
+		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
 	filed, batch, err := batchOf(options.Control, options.Batch, tasks)
 	if err != nil {
 		return err
@@ -88,7 +95,6 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
-	options.Template = withTeamLabel(options.Template, options.TeamLabel)
 	if options.Template != nil && len(options.Template.Assignees) > 0 {
 		fmt.Fprintf(options.Log, "Leaving %s's assignees off: assign the work items in Azure Boards\n", options.Template.Path)
 	}
@@ -122,6 +128,9 @@ func FileWorkItems(ctx context.Context, options FileWorkItemsOptions) error {
 	}
 
 	if err := writeFiledIssues(options.Output, filed, from); err != nil {
+		return err
+	}
+	if err := writeFiledIssueTeams(options.Output, filed, from); err != nil {
 		return err
 	}
 	if options.Batch {
@@ -215,8 +224,8 @@ func createWorkItem(ctx context.Context, options FileWorkItemsOptions, workItemT
 		if format {
 			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/multilineFieldsFormat/System.Description", Value: "Markdown"})
 		}
-		if options.Template != nil && len(options.Template.Labels) > 0 {
-			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.Tags", Value: azdo.JoinTags(options.Template.Labels)})
+		if template := taskTemplate(options.Template, task); template != nil && len(template.Labels) > 0 {
+			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.Tags", Value: azdo.JoinTags(template.Labels)})
 		}
 		for _, blocker := range task.BlockedBy {
 			patch = append(patch, options.Client.AddRelation(organization, azdo.LinkPredecessor, filed[blocker-1].Number))

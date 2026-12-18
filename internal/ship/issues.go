@@ -35,16 +35,30 @@ type Task struct {
 	Title     string
 	Body      string
 	BlockedBy []int
+	// Team is the label of the team the task is for, from its "Team:"
+	// line, or empty: then it is the team's whose job filed the plan.
+	Team string
+	// Tags are labels for this task's issue only, from its "Tags:" line,
+	// next to the template's: a module tag such as mod-shared, or a
+	// pipeline:<name> label.
+	Tags []string
 }
 
 var (
 	taskHeading = regexp.MustCompile(`^## (\d+)\.\s+(.+?)\s*$`)
 	blockedLine = regexp.MustCompile(`(?i)^blocked by:\s*(.*?)\s*$`)
+	teamLine    = regexp.MustCompile(`(?i)^team:\s*(.*?)\s*$`)
+	tagsLine    = regexp.MustCompile(`(?i)^tags:\s*(.*?)\s*$`)
 )
+
+// maxTaskTags bounds the tags one task's "Tags:" line gives.
+const maxTaskTags = 10
 
 // ParsePlan reads a plan's tasks. Each task is a "## <n>. <title>" heading,
 // numbered from 1 in order, then a "Blocked by: none" or "Blocked by: 1, 2"
-// line naming earlier tasks, then the task's text.
+// line naming earlier tasks, then, if the task is for a team other than the
+// plan's, a "Team: <label>" line, and, for labels of its issue only, a
+// "Tags: a, b" line, in either order, then the task's text.
 func ParsePlan(plan string) ([]Task, error) {
 	return parsePlan(plan, maxPlanTasks)
 }
@@ -53,7 +67,7 @@ func ParsePlan(plan string) ([]Task, error) {
 func parsePlan(plan string, limit int) ([]Task, error) {
 	var tasks []Task
 	var current *Task
-	expectBlocked := false
+	expectBlocked, expectTeam := false, false
 	finish := func() error {
 		if current == nil {
 			return nil
@@ -81,7 +95,7 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 			if len(match[2]) > 256 {
 				return nil, fmt.Errorf("task %d's title is longer than 256 characters", number)
 			}
-			current, expectBlocked = &Task{Number: number, Title: match[2]}, true
+			current, expectBlocked, expectTeam = &Task{Number: number, Title: match[2]}, true, false
 			continue
 		}
 		if current == nil {
@@ -99,8 +113,32 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 			if err != nil {
 				return nil, err
 			}
-			current.BlockedBy, expectBlocked = blockers, false
+			current.BlockedBy, expectBlocked, expectTeam = blockers, false, true
 			continue
+		}
+		if expectTeam {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if match := teamLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+				if match[1] == "" || current.Team != "" {
+					return nil, fmt.Errorf("task %d: give it one \"Team:\" line, naming one team", current.Number)
+				}
+				current.Team = match[1]
+				continue
+			}
+			if match := tagsLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+				tags, err := parseTags(current.Number, match[1])
+				if err != nil {
+					return nil, err
+				}
+				if len(current.Tags) > 0 {
+					return nil, fmt.Errorf("task %d: give it one \"Tags:\" line", current.Number)
+				}
+				current.Tags = tags
+				continue
+			}
+			expectTeam = false
 		}
 		current.Body += line + "\n"
 	}
@@ -116,6 +154,39 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), limit)
 	}
 	return tasks, nil
+}
+
+// parseTags reads a "Tags:" line's labels, separated by commas, each once.
+func parseTags(task int, text string) ([]string, error) {
+	var tags []string
+	for _, tag := range strings.Split(text, ",") {
+		tag = strings.TrimSpace(tag)
+		switch {
+		case tag == "":
+			continue
+		case len(tag) > 100 || strings.ContainsAny(tag, ";") || strings.ContainsFunc(tag, func(r rune) bool { return r < ' ' }):
+			return nil, fmt.Errorf("task %d: tag %q is longer than 100 characters or holds a semicolon or a control character", task, tag)
+		case slices.ContainsFunc(tags, func(have string) bool { return strings.EqualFold(have, tag) }):
+			continue
+		}
+		tags = append(tags, tag)
+	}
+	if len(tags) == 0 {
+		return nil, fmt.Errorf("task %d: its \"Tags:\" line names no tag", task)
+	}
+	if len(tags) > maxTaskTags {
+		return nil, fmt.Errorf("task %d has %d tags; give it at most %d", task, len(tags), maxTaskTags)
+	}
+	var pipelines int
+	for _, tag := range tags {
+		if strings.HasPrefix(strings.ToLower(tag), "pipeline:") {
+			pipelines++
+		}
+	}
+	if pipelines > 1 {
+		return nil, fmt.Errorf("task %d: its tags name %d pipelines; name at most one", task, pipelines)
+	}
+	return tags, nil
 }
 
 func parseBlockers(task int, text string) ([]int, error) {
@@ -159,8 +230,11 @@ type FileIssuesOptions struct {
 	// stays off issues filed from a template that carries it.
 	Label string
 	// TeamLabel, when set, is the label of the job's team, which every
-	// issue filed gets, so the issues are the team's too.
+	// issue filed for no other team gets, so the issues are the team's too.
 	TeamLabel string
+	// TeamLabels are every team's label, while teams are on. A task whose
+	// "Team:" line names one is filed with that label instead.
+	TeamLabels []string
 	// Batch files only the batch machinist plan-batch chose, after the
 	// tasks earlier batches filed, and hands the pipeline the remaining
 	// output: how many tasks are left.
@@ -215,6 +289,9 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", PlanFile, err)
 	}
+	if err := (PlanTeams{Labels: options.TeamLabels, Default: options.TeamLabel}).resolve(tasks); err != nil {
+		return fmt.Errorf("%s: %w", PlanFile, err)
+	}
 	filed, batch, err := batchOf(options.Control, options.Batch, tasks)
 	if err != nil {
 		return err
@@ -230,14 +307,13 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if options.Template, err = applyTemplate(options.Template, options.Label, batch, options.Log); err != nil {
 		return err
 	}
-	options.Template = withTeamLabel(options.Template, options.TeamLabel)
 	for at, task := range batch {
 		issue := filedIssue{Task: task, PlanTitle: planTitles[at]}
 		if existing, ok := open[task.Title]; ok {
 			issue.Number, issue.ID, issue.URL, issue.Existed = existing.Number, existing.ID, existing.URL, true
 			fmt.Fprintf(options.Log, "Task %d is already #%d: %s\n", task.Number, existing.Number, existing.URL)
 		} else {
-			created, err := createIssue(ctx, options, task, issueBody(task, filed, parent, options.JobID))
+			created, err := createIssue(ctx, options, taskTemplate(options.Template, task), task, issueBody(task, filed, parent, options.JobID))
 			if err != nil {
 				return fmt.Errorf("file task %d (%s): %w", task.Number, task.Title, err)
 			}
@@ -257,6 +333,9 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	if err := writeFiledIssues(options.Output, filed, from); err != nil {
 		return err
 	}
+	if err := writeFiledIssueTeams(options.Output, filed, from); err != nil {
+		return err
+	}
 	if options.Batch {
 		if err := finishBatch(options.Control, options.Output, filed, len(tasks)); err != nil {
 			return err
@@ -266,6 +345,15 @@ func FileIssues(ctx context.Context, options FileIssuesOptions) error {
 	fmt.Fprintln(options.Log)
 	fmt.Fprint(options.Log, summary)
 	return writeResult(options.Control, summary)
+}
+
+// taskTemplate is the template a task's issue is filed from: the template's
+// labels, then the task's own tags, then its team's label.
+func taskTemplate(template *IssueTemplate, task Task) *IssueTemplate {
+	for _, tag := range task.Tags {
+		template = withTeamLabel(template, tag)
+	}
+	return withTeamLabel(template, task.Team)
 }
 
 // withTeamLabel adds the team's label to the labels each issue is filed
@@ -291,14 +379,17 @@ func withTeamLabel(template *IssueTemplate, label string) *IssueTemplate {
 // label taken off: that label starts a job when the token's owner may start
 // jobs, so it would start blocked tasks before what they wait on is done.
 func applyTemplate(template *IssueTemplate, label string, tasks []Task, log io.Writer) (*IssueTemplate, error) {
-	if template == nil {
-		return nil, nil
-	}
-	if label != "" && slices.ContainsFunc(template.Labels, func(have string) bool { return strings.EqualFold(have, label) }) {
+	if template != nil && label != "" && slices.ContainsFunc(template.Labels, func(have string) bool { return strings.EqualFold(have, label) }) {
 		kept := *template
 		kept.Labels = slices.DeleteFunc(slices.Clone(template.Labels), func(have string) bool { return strings.EqualFold(have, label) })
 		fmt.Fprintf(log, "Leaving %s's label %q off: it would start blocked tasks early, and Machinist starts each one itself once what it waits on is done\n", template.Path, label)
 		template = &kept
+	}
+	for index := range tasks {
+		tasks[index].Tags = withoutTrigger(tasks[index], label, log)
+	}
+	if template == nil {
+		return nil, nil
 	}
 	for index := range tasks {
 		tasks[index].Title = template.IssueTitle(tasks[index].Title)
@@ -310,6 +401,16 @@ func applyTemplate(template *IssueTemplate, label string, tasks []Task, log io.W
 		}
 	}
 	return template, nil
+}
+
+// withoutTrigger is a task's tags without the label that starts a job,
+// which would start it before what it waits on is done.
+func withoutTrigger(task Task, label string, log io.Writer) []string {
+	if label == "" || !slices.ContainsFunc(task.Tags, func(have string) bool { return strings.EqualFold(have, label) }) {
+		return task.Tags
+	}
+	fmt.Fprintf(log, "Leaving task %d's tag %q off: Machinist starts it itself once what it waits on is done\n", task.Number, label)
+	return slices.DeleteFunc(slices.Clone(task.Tags), func(have string) bool { return strings.EqualFold(have, label) })
 }
 
 // taskTitles are the tasks' titles, in order.
@@ -364,6 +465,27 @@ func writeFiledIssues(output string, filed []filedIssue, from int) error {
 	return nil
 }
 
+// writeFiledIssueTeams adds the filed_issue_teams output to the step's output
+// file: the team each issue filed from the task at index from on is for, so
+// Machinist starts it for that team. An issue of no team is left out.
+func writeFiledIssueTeams(output string, filed []filedIssue, from int) error {
+	teams := map[int]string{}
+	for _, issue := range filed[from:] {
+		if issue.Task.Team != "" {
+			if _, seen := teams[issue.Number]; !seen {
+				teams[issue.Number] = issue.Task.Team
+			}
+		}
+	}
+	outputs := protocol.FiledIssueTeamsOutputs(teams)
+	for _, name := range slices.Sorted(maps.Keys(outputs)) {
+		if err := appendOutput(output, name, outputs[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // openIssues are the repository's open issues, by title.
 func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]githubIssue, error) {
 	stdout, stderr, err := options.GH(ctx, "api", "--paginate", "--jq", ".[]", fmt.Sprintf("repos/%s/issues?state=open&per_page=100", options.Repo))
@@ -387,13 +509,13 @@ func openIssues(ctx context.Context, options FileIssuesOptions) (map[string]gith
 	return issues, nil
 }
 
-func createIssue(ctx context.Context, options FileIssuesOptions, task Task, body string) (githubIssue, error) {
+func createIssue(ctx context.Context, options FileIssuesOptions, template *IssueTemplate, task Task, body string) (githubIssue, error) {
 	args := []string{"api", "--method", "POST", fmt.Sprintf("repos/%s/issues", options.Repo), "-f", "title=" + task.Title, "-f", "body=" + body}
-	if options.Template != nil {
-		for _, label := range options.Template.Labels {
+	if template != nil {
+		for _, label := range template.Labels {
 			args = append(args, "-f", "labels[]="+label)
 		}
-		for _, assignee := range options.Template.Assignees {
+		for _, assignee := range template.Assignees {
 			args = append(args, "-f", "assignees[]="+assignee)
 		}
 	}

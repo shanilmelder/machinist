@@ -12,13 +12,15 @@ import (
 
 // Job states of the run API.
 const (
-	JobQueued    = "queued"
-	JobRunning   = "running"
-	JobWaiting   = "waiting"
-	JobPaused    = "paused"
-	JobDone      = "done"
-	JobFailed    = "failed"
-	JobCancelled = "cancelled"
+	JobQueued  = "queued"
+	JobRunning = "running"
+	JobWaiting = "waiting"
+	JobPaused  = "paused"
+	// JobNeedsInput is a job that stopped to ask a person something.
+	JobNeedsInput = "needs_input"
+	JobDone       = "done"
+	JobFailed     = "failed"
+	JobCancelled  = "cancelled"
 )
 
 // job is what the run API returns. It hides the ticket model behind it.
@@ -89,6 +91,8 @@ func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 		return JobWaiting
 	case tickets.StatePaused:
 		return JobPaused
+	case tickets.StateNeedsInput:
+		return JobNeedsInput
 	case tickets.StatePRReady, tickets.StateDone:
 		return JobDone
 	case tickets.StateCancelled:
@@ -131,7 +135,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		RunsOn:            effectiveRunsOnFrom(s.factoryForTicket(ticket), ticket),
 		Title:             ticket.Title,
 		State:             jobState(ticket, runs),
-		Gate:              ticket.Gate,
+		Gate:              s.withGateTeams(r, ticket).Gate,
 		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
@@ -295,7 +299,7 @@ func (s *Server) approveJob(w http.ResponseWriter, r *http.Request, tokenName st
 	if !ok {
 		return
 	}
-	ticket, err := s.approveGate(r.Context(), r.PathValue("id"), tokenName, reason)
+	ticket, err := s.approveGate(r, r.PathValue("id"), tokenName, reason)
 	if err != nil {
 		writeTicketError(w, err)
 		return

@@ -56,6 +56,15 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   and only admins see jobs with no team. A job started by hand belongs to the person's team,
   or the one they pick (`"team"` in the API). Teams are off by default, and while off nothing
   changes. See [Teams](docs/teams.md)
+- A plan's tasks can be for different teams. A task's `Team: <label>` line, under its
+  `Blocked by:` line, names its team; a task without one is the plan's team's. The plan's gate
+  opens once a person of each team its tasks are for has approved, or one admin has, and shows
+  who has approved for which team. Those teams see the plan's job. `file-issues` labels each
+  issue or work item with its task's team, and Machinist starts it for that team, owned by the
+  person who approved for the team, or the plan's starter when an admin approved. The runner
+  gets every team's label in `$MACHINIST_TEAM_LABELS`. A task's `Tags: a, b` line labels its
+  own issue or work item, next to the template's, such as a module tag or `pipeline:<name>`.
+  See [Teams](docs/teams.md#plans)
 - Settings → Team is now **Settings → Members**, so it is not mistaken for Teams. Its route is
   unchanged
 - A new `runner-docker` image, the runner with the Docker CLI, for a Docker runner that runs in
@@ -258,6 +267,13 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- Cancelling a job no longer throws away what it did. A run cancelled after checkout saves a
+  checkpoint as it stops, and the job keeps it, so its page offers **Retry from `<step>`**
+  (in a loop, **Retry round N**) as a failed job's does. A job cancelled at a gate or while
+  paused keeps the checkpoint it had. A Docker runner now stops a cancelled run's container with
+  `docker stop` (30 seconds' grace) instead of removing it at once, so the run can save its
+  checkpoint. Checkpoints of cancelled jobs are pruned after `checkpoint_retention_days`. See
+  [Keeping control files across a resume](docs/factory.md#keeping-control-files-across-a-resume)
 - A runner that shuts down cleanly, such as on `docker compose stop` or Ctrl-C, tells the control
   plane, and shows as **Stopped** at once instead of online for up to 90 seconds. A stopped
   runner can be removed straight away. A runner that dies without saying so still shows as not

@@ -1,5 +1,5 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, Minus, Pause, Play, Repeat, RotateCcw, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, MessageCircleQuestion, Minus, Pause, Play, Repeat, RotateCcw, Send, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
@@ -495,12 +495,23 @@ function History({ entries }) {
   </section>;
 }
 
-// resumableStep returns the failed step name when a failed job's latest run
-// failed past checkout and persisted a workspace checkpoint.
+// stoppedStates are the states a run's stage stops in that it can be retried
+// from: it failed, ran out of time, was cancelled, or waited at a gate.
+const stoppedStates = new Set(["failed", "timed_out", "cancelled", "waiting"]);
+
+// checkpointRun is the run a retry would resume from: the latest one, unless
+// it was cancelled before it started, when it is the one before.
+export function checkpointRun(runs = []) {
+  return runs.findLast(run => !(run.status === "cancelled" && !run.started_at));
+}
+
+// resumableStep returns the step a failed or cancelled job can be retried
+// from, when its latest run stopped past checkout and saved a workspace
+// checkpoint.
 export function resumableStep(state, latestRun, presetSteps = []) {
-  if (state !== "failed" || !latestRun || !latestRun.checkpoint) return "";
+  if ((state !== "failed" && state !== "cancelled") || !latestRun || !latestRun.checkpoint) return "";
   const stages = latestRun.stages || [];
-  const step = latestRun.failed_step || stages.find(stage => stage.state === "failed" || stage.state === "timed_out")?.name || "";
+  const step = latestRun.failed_step || latestRun.paused_step || stages.find(stage => stoppedStates.has(stage.state))?.name || "";
   if (!step || step === "checkout") return "";
   const ordered = presetSteps.length
     ? presetSteps.map(entry => typeof entry === "string" ? entry : entry.name)
@@ -514,10 +525,10 @@ export function resumableStep(state, latestRun, presetSteps = []) {
   return step;
 }
 
-// retryOptions lists where a failed job can be retried from its saved
-// checkpoint, each as { step, label }. A job that failed in a loop goes on
-// the time round it failed in: from that round's first step, or from the
-// step that failed. Otherwise it is the failed step, if any.
+// retryOptions lists where a failed or cancelled job can be retried from its
+// saved checkpoint, each as { step, label }. A job that stopped in a loop goes
+// on the time round it stopped in: from that round's first step, or from the
+// step it stopped in. Otherwise it is the step it stopped in, if any.
 export function retryOptions(state, latestRun, presetSteps = []) {
   const step = resumableStep(state, latestRun, presetSteps);
   if (!step) return [];
@@ -525,7 +536,7 @@ export function retryOptions(state, latestRun, presetSteps = []) {
     .filter(entry => typeof entry === "object" && entry.group === step)
     .map(entry => entry.name);
   const failed = (latestRun.stages || [])
-    .filter(stage => stage.group === step && (stage.state === "failed" || stage.state === "timed_out") && stage.iteration > 0)
+    .filter(stage => stage.group === step && stoppedStates.has(stage.state) && stage.iteration > 0)
     .at(-1);
   if (loopSteps.length === 0 || !failed || !loopSteps.includes(failed.name)) {
     return [{ step, label: `Retry from ${step}` }];
@@ -700,6 +711,81 @@ export function formatCountdown(value, now = Date.now()) {
   return remHours ? `${days}d ${remHours}h` : `${days}d`;
 }
 
+// GateTeams lists the teams a plan's gate waits for: a person of each, or an
+// admin, approves it. Each shows who approved for it so far.
+export function GateTeams({ teams }) {
+  if (!Array.isArray(teams) || teams.length === 0) return null;
+  const waiting = teams.filter(team => !team.approved_by).map(team => team.name);
+  return <div className="gate-teams">
+    <p className="gate-teams-note">
+      {waiting.length
+        ? `Waits for a person of ${waiting.join(", ")}, or an admin.`
+        : "Every team has approved."}
+    </p>
+    <ul className="gate-teams-list" aria-label="Teams that approve">
+      {teams.map(team => <li key={team.team_id} className={team.approved_by ? "gate-team gate-team-approved" : "gate-team"}>
+        {team.approved_by ? <Check className="size-3.5 text-success" aria-hidden="true" /> : <CirclePause className="size-3.5" aria-hidden="true" />}
+        <span className="gate-team-name">{team.name}</span>
+        <span className="gate-team-state">{team.approved_by ? `approved by ${team.approved_by}` : "waiting"}</span>
+      </li>)}
+    </ul>
+  </div>;
+}
+
+// AskPanel shows what a job stopped to ask a person, and takes the answer.
+// The answer goes into the job's log and runs the job again, as a reply on
+// its issue or work item would.
+function AskPanel({ ticket, question, canRun, onDone, onSignedOut }) {
+  const [answer, setAnswer] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function reply(event) {
+    event.preventDefault();
+    const message = answer.trim();
+    if (!message) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/rerun`, { method: "POST", body: { message } });
+      setAnswer("");
+      await onDone?.();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="panel gate-panel ask-panel" aria-labelledby="job-ask">
+    <h2 id="job-ask" className="label"><MessageCircleQuestion className="size-3.5" aria-hidden="true" />Needs your input</h2>
+    <p className="prose"><Linked text={question || "The job stopped to ask a person something."} /></p>
+    {canRun && <form className="ask-panel-form" onSubmit={reply}>
+      <textarea
+        className="field-control ask-panel-answer"
+        rows={4}
+        value={answer}
+        onChange={event => setAnswer(event.target.value)}
+        onKeyDown={event => { if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) reply(event); }}
+        placeholder="Your answer. The job runs again with it."
+        aria-label="Your answer"
+        disabled={busy}
+      />
+      <div className="gate-panel-buttons">
+        <Button type="submit" variant="default" size="sm" disabled={busy || !answer.trim()} aria-busy={busy || undefined}>
+          {busy ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Send className="size-3.5" aria-hidden="true" />}
+          {busy ? "Sending" : "Answer and run again"}
+        </Button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </form>}
+  </section>;
+}
+
 // GatePanel shows a waiting job's approval gate, its details in a safe
 // scrollable <pre> block, wait/timeout timing, and Approve/Deny controls.
 function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
@@ -742,6 +828,7 @@ function GatePanel({ ticket, canRun, onDone, onSignedOut }) {
       </div>}
     </div>
     {gate.message && <p className="prose gate-panel-message">{gate.message}</p>}
+    <GateTeams teams={gate.team_status} />
     {gate.details && <pre className="gate-details">{gate.details}</pre>}
     {canRun && <div className="gate-panel-controls">
       <input
@@ -912,7 +999,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
     }))
     .reverse();
-  const retries = retryOptions(state, runs[runs.length - 1], presetSteps);
+  const retries = retryOptions(state, checkpointRun(runs), presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
@@ -961,13 +1048,14 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
     </dl>
     {waitingWarning && <p className="page-warning" role="status">{waitingWarning}</p>}
     {state === "paused" && <PausedPanel ticket={ticket} runs={runs} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
+    {state === "needs_input" && <AskPanel ticket={ticket} question={result} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {state === "waiting" && <GatePanel key={`${ticket.id}:${ticket.gate?.step || ""}`} ticket={ticket} canRun={canRun} onDone={onChange} onSignedOut={onSignedOut} />}
     {failure && <section className="panel job-failure" aria-labelledby="job-failure">
       <h2 id="job-failure" className="label"><CircleAlert className="size-3.5" aria-hidden="true" />Why it failed</h2>
       <p className="prose"><Linked text={failure} /></p>
     </section>}
     <MergeGatePanel ticket={ticket} />
-    {result && !failure && isFinished(state) && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
+    {result && !failure && isFinished(state) && state !== "needs_input" && <section className="panel" aria-labelledby="job-result"><h2 id="job-result" className="label">Result</h2><p className="prose"><Linked text={result} /></p></section>}
     {prompt && <details className="panel prompt"><summary className="label">Prompt</summary><p className="prose">{prompt}</p></details>}
     {executions.length ? executions.map(({ runs: execRuns, number, nextExecutionStartedAt }, index) => (
       <Fragment key={execRuns[0].id}>
@@ -997,12 +1085,12 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
 }
 
 // pollJob says whether a job can still change on its own, so JobPage should
-// keep polling its detail. A job in done, failed or cancelled with no active
+// keep polling its detail. A job in done, needs_input, failed or cancelled with no active
 // run and no open or shipping pull request has reached a terminal state.
 export function pollJob(detail) {
   if (!detail?.ticket) return true;
   const { ticket, runs = [], children = [] } = detail;
-  if (!["done", "failed", "cancelled"].includes(ticket.state)) return true;
+  if (!["done", "needs_input", "failed", "cancelled"].includes(ticket.state)) return true;
   if (runs.some(run => pollEvents(run))) return true;
   if (ticket.pr_state === "open" || Boolean(ticket.shipping)) return true;
   if (children.some(child => !isFinished(stateLabels[child.state] ? child.state : jobState(child)))) return true;

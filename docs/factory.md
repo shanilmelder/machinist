@@ -269,8 +269,29 @@ succeeds after writing a reason to it ends the run there, successfully. The step
 skipped, and the job's result is `result.md` if a step wrote one, or the reason:
 
 ```sh
-echo "The request needs a product decision; the questions are in the result." > "$MACHINIST_STOP"
+echo "Nothing to review: the change only touches docs." > "$MACHINIST_STOP"
 ```
+
+A stopped job is done. Use it when there is nothing left to do, not when the job needs a person.
+
+**Asking a person.** When a step cannot go on without a person's answer, such as a product
+decision or a story that waits on another, it writes the question to `MACHINIST_ASK`, which
+every `run` and `agent` step also gets. The run ends there like a stop. The job does not count
+as done, though. It shows as **Needs input** in the Review column, with the question and a box for
+the answer. On a job from GitHub issues, Linear or Azure Boards, the question is posted on the
+issue or work item too, which moves out of In Progress. A reply in Machinist or on the issue
+runs the job again from the start, and the new run sees the answer in the job's log:
+
+```sh
+cat > "$MACHINIST_ASK" <<'EOF'
+Should this story wait until the Platform foundations skeleton story is merged, or should it
+build the skeleton itself?
+EOF
+```
+
+The question is the job's result, even if a step wrote `result.md`, so put what the person
+needs to answer it in the question. If the job has an open pull request, it stays with the pull
+request, in Review, and the question is its result.
 
 **Reading state from a script.** The runner keeps each step's outcome and outputs in
 `$MACHINIST_DIR/steps.json`, as `{"steps": {"plan": {"outcome": "success", "outputs":
@@ -441,9 +462,10 @@ differ from every other step's and branch's in the pipeline.
 - **Failures.** A branch that fails without `continue_on_error` stops the others, which show
   as cancelled and say why, and the job fails at the group. Retrying it runs every branch
   again. Otherwise the group waits for every branch.
-- **Outputs, stops and usage.** Each branch has its own `MACHINIST_OUTPUT` and `MACHINIST_STOP`,
-  and its own output, tokens and cost on the job page. A branch that succeeds after writing
-  `MACHINIST_STOP` ends the run once the group finishes.
+- **Outputs, stops and usage.** Each branch has its own `MACHINIST_OUTPUT`, `MACHINIST_STOP`
+  and `MACHINIST_ASK`, and its own output, tokens and cost on the job page. A branch that
+  succeeds after writing `MACHINIST_STOP` or `MACHINIST_ASK` ends the run once the group
+  finishes.
 - **After the group.** A later step reads each branch as a step, as in
   `steps.edge.outputs.verdict`, and the group by its outcome: `failure` if any branch failed,
   even one that went on; `skipped` if every branch was; `success` otherwise.
@@ -492,7 +514,8 @@ once: put `if` on the loop to skip it.
   that runs `max` times without it holding fails, and so does the job, unless the loop has
   `continue_on_error`; then the job goes on with the loop's outcome `failure`.
 - **Failures and stops.** A step that fails without `continue_on_error` ends the loop and the
-  job. A step that writes `MACHINIST_STOP` and succeeds ends both, successfully.
+  job. A step that writes `MACHINIST_STOP` and succeeds ends both, successfully. One that
+  writes `MACHINIST_ASK` ends both and waits for a person's answer.
 - **Conditions.** A loop step's `if`, and `until`, read the steps before the loop and any of
   the loop's steps, itself included, as they last ran: the second time round, `fix` reads what
   `rereview` wrote the first time. `steps.<loop>.outputs.iteration` is the time round, from 1,
@@ -507,7 +530,8 @@ once: put `if` on the loop to skip it.
   steps are listed once for each time, numbered `#1`, `#2` and so on, each with its own output.
   A job that fails in a loop fails at the loop. **Retry round 2** (for the time round it failed in)
   goes on that time round from the loop's first step, and **Retry from `<step>`, round 2** from
-  the step that failed, each with what the earlier time rounds did and `keep` saved. Through the
+  the step that failed, each with what the earlier time rounds did and `keep` saved. A job
+  cancelled in a loop offers the same buttons for the time round it stopped in. Through the
   API, `from_step` may name any of the loop's steps, and the loop itself starts again from the
   first time round. Retrying from one of a loop's steps needs a runner of the version that added
   gates to loops.
@@ -536,6 +560,12 @@ A pipeline with a loop or a budget runs only on runners from this release on.
 ### Keeping control files across a resume
 
 A job that is retried from a failed step, or goes on after a gate, starts in a new workspace.
+So does a cancelled job: a run that is cancelled after checkout saves a checkpoint as it stops,
+as a failed run does, and its job page offers **Retry from `<step>`** for the step it stopped
+in. A job cancelled while waiting at a gate, or paused, can be retried from the checkpoint it
+already had. A run from an older runner, or one cancelled during checkout, saves none, so its
+job can only run again from the start. On a Docker runner, the run's container gets 30 seconds
+to stop and save before it is killed.
 Its checkout runs again, and Machinist puts back what the earlier steps left: the commits and
 changes in the working tree, `steps.json`, and the [control files](#control-files) such as
 `review.json` and `assumptions.md`. Anything else a step wrote to `$MACHINIST_DIR` is gone,
@@ -1295,6 +1325,7 @@ that is not Claude Code's stream passes through unchanged.
 | `MACHINIST_AUTO_MERGE` | `"true"` or `"false"`, from `github.auto_merge` in `config.yaml` |
 | `MACHINIST_OUTPUT` | A file the step appends `name=value` outputs to. See [Conditions, outputs and early stops](#conditions-outputs-and-early-stops) |
 | `MACHINIST_STOP` | A file the step writes a reason to, to end the run early and successfully |
+| `MACHINIST_ASK` | A file the step writes a question to, to end the run and wait for a person's answer |
 | `MACHINIST_ITERATION` | In a [loop](#loops)'s steps only: the time round, from 1 |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |
