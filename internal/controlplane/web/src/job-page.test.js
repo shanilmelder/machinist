@@ -485,13 +485,78 @@ test("a job that failed in a loop offers to retry the round it failed in, or its
   assert.deepEqual(retryOptions("failed", failedIn("next-batch", 3), presetSteps), [{ step: "next-batch", label: "Retry round 3" }]);
   // A loop that failed outside its steps, or a step outside any loop, retries from that step.
   assert.deepEqual(retryOptions("failed", { failed_step: "batches", checkpoint: true, stages: [] }, presetSteps), [{ step: "batches", label: "Retry from batches" }]);
-  assert.deepEqual(retryOptions("cancelled", failedIn("plan"), presetSteps), []);
+  assert.deepEqual(retryOptions("done", failedIn("plan"), presetSteps), []);
 
   const html = renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "failed" }, steps: presetSteps, runs: [failedIn("plan-summary")] } }));
   assert.match(html, />Retry round 2<\/button>/);
   assert.match(html, />Retry from plan-summary, round 2<\/button>/);
   assert.doesNotMatch(html, /Retry from batches/);
   assert.match(html, />Run again<\/button>/);
+});
+
+test("a cancelled job offers to retry from where it stopped", { timeout: 30000 }, async context => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
+  context.after(() => server.close());
+  const { JobView, retryOptions, checkpointRun } = await server.ssrLoadModule("/src/job-page.jsx");
+  const presetSteps = [
+    { name: "checkout", agents: [] },
+    { name: "batches", kind: "loop", agents: [] },
+    { name: "next-batch", group: "batches", agents: [] },
+    { name: "plan", group: "batches", agents: [] },
+    { name: "approve-plan", group: "batches", agents: [] },
+    { name: "file-issues", group: "batches", agents: [] },
+  ];
+  // Cancelled in the plan step of the second time round.
+  const cancelled = {
+    id: "run_2",
+    status: "cancelled",
+    failed_step: "batches",
+    checkpoint: true,
+    started_at: now,
+    ended_at: now,
+    stages: [
+      { name: "checkout", state: "succeeded" },
+      { name: "batches", kind: "loop", state: "cancelled" },
+      { name: "file-issues", group: "batches", iteration: 1, state: "succeeded" },
+      { name: "next-batch", group: "batches", iteration: 2, state: "succeeded" },
+      { name: "plan", group: "batches", iteration: 2, state: "cancelled" },
+    ],
+  };
+  assert.deepEqual(retryOptions("cancelled", cancelled, presetSteps), [
+    { step: "next-batch", label: "Retry round 2" },
+    { step: "plan", label: "Retry from plan, round 2" },
+  ]);
+  const html = renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "cancelled" }, steps: presetSteps, runs: [cancelled] } }));
+  assert.match(html, />Retry from plan, round 2<\/button>/);
+  assert.match(html, />Run again<\/button>/);
+
+  // Cancelled while waiting at a gate: the gate's run holds the checkpoint,
+  // and a run queued after it that never started is passed over.
+  const waiting = {
+    id: "run_1",
+    status: "waiting",
+    checkpoint: true,
+    started_at: now,
+    ended_at: now,
+    stages: [
+      { name: "checkout", state: "succeeded" },
+      { name: "batches", kind: "loop", state: "waiting" },
+      { name: "next-batch", group: "batches", iteration: 1, state: "succeeded" },
+      { name: "plan", group: "batches", iteration: 1, state: "succeeded" },
+      { name: "approve-plan", group: "batches", iteration: 1, state: "waiting" },
+    ],
+  };
+  const neverStarted = { id: "run_2", status: "cancelled", stages: [] };
+  assert.equal(checkpointRun([waiting, neverStarted]), waiting);
+  assert.deepEqual(retryOptions("cancelled", checkpointRun([waiting, neverStarted]), presetSteps), [
+    { step: "next-batch", label: "Retry round 1" },
+    { step: "approve-plan", label: "Retry from approve-plan, round 1" },
+  ]);
+
+  // A cancelled run that saved no checkpoint offers only Run again.
+  const none = renderToStaticMarkup(React.createElement(JobView, { detail: { ticket: { ...ticket, state: "cancelled" }, steps: presetSteps, runs: [{ ...cancelled, checkpoint: false }] } }));
+  assert.doesNotMatch(none, /Retry/);
+  assert.match(none, />Run again<\/button>/);
 });
 
 test("clicking Retry from <step> posts from_step to /rerun and refreshes",{ timeout: 30000 }, async context => {
