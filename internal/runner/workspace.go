@@ -552,6 +552,15 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			_ = log.append("run.stopped", "", "name="+done.by)
 		}
 	}
+	if output.State == StateCancelled && output.Checkpoint == nil {
+		// A cancelled run keeps what it did, as a failed one does, so the job
+		// can be retried from the step it stopped in rather than from scratch.
+		if index := TopStep(request.Steps, output.FailedStep); canCheckpointStep(request.Steps, index) {
+			if cp, cpErr := captureCheckpoint(workspace, request.Branch, request.BaseBranch, output.FailedStep, request.Keep); cpErr == nil {
+				output.Checkpoint = cp
+			}
+		}
+	}
 	if output.State == StateSucceeded && output.Report == nil {
 		output.Report, err = finalReport(workspace.Control)
 		if err != nil {

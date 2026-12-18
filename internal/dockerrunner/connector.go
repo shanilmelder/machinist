@@ -34,6 +34,7 @@ import (
 const (
 	defaultSetupAllowance = 2 * time.Minute
 	defaultCancelGrace    = 5 * time.Second
+	defaultStopGrace      = 30 * time.Second
 	cleanupTimeout        = 30 * time.Second
 	runtimeCheckTimeout   = 30 * time.Second
 	probeTimeout          = 30 * time.Second
@@ -101,6 +102,7 @@ type Connector struct {
 	tailInterval       time.Duration
 	setupAllowance     time.Duration
 	cancelGrace        time.Duration
+	stopGrace          time.Duration
 }
 
 func (c Connector) getEnv(name string) string {
@@ -575,6 +577,10 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	if cancelGrace <= 0 {
 		cancelGrace = defaultCancelGrace
 	}
+	stopGrace := c.stopGrace
+	if stopGrace <= 0 {
+		stopGrace = defaultStopGrace
+	}
 	runCtx, cancel := context.WithTimeout(ctx, timeout+allowance)
 	defer cancel()
 
@@ -633,6 +639,10 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 	select {
 	case waitErr = <-waitDone:
 	case <-runCtx.Done():
+		// Ask the run to stop first, so it can save a checkpoint and write its
+		// result, as a run on a local runner does. docker stop kills the
+		// container if it has not stopped within the grace period.
+		c.stopContainer(containerName, stopGrace)
 		removed, rmErr := c.removeContainer(containerName)
 		killed := false
 		select {
@@ -658,6 +668,15 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		}
 		if rmErr != nil {
 			errText = strings.TrimSpace(errText + " " + rmErr.Error())
+		}
+		if result, readErr := readResultFile(exchangeRoot, "result.json"); readErr == nil {
+			// The run stopped in time and said what it did: keep its stages
+			// and checkpoint, but it ended because it was told to.
+			result.State = stateFor(runCtx)
+			if result.Error == "" || rmErr != nil {
+				result.Error = errText
+			}
+			return result
 		}
 		return runner.RunResult{State: stateFor(runCtx), Error: errText}
 	}
@@ -778,6 +797,16 @@ func (c Connector) SweepOrphans(ctx context.Context, log io.Writer) ([]string, e
 		}
 	}
 	return removed, errors.Join(errs...)
+}
+
+// stopContainer sends the container SIGTERM, and SIGKILL once grace has
+// passed. A container that is already gone, or a daemon that does not answer,
+// is left to removeContainer.
+func (c Connector) stopContainer(name string, grace time.Duration) {
+	seconds := max(int(grace.Round(time.Second)/time.Second), 1)
+	ctx, cancel := context.WithTimeout(context.Background(), grace+cleanupTimeout)
+	defer cancel()
+	_, _ = c.command(ctx, nil, 64<<10, "stop", "-t", strconv.Itoa(seconds), name)
 }
 
 func (c Connector) removeContainer(name string) (bool, error) {

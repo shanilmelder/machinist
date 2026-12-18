@@ -267,6 +267,13 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- Cancelling a job no longer throws away what it did. A run cancelled after checkout saves a
+  checkpoint as it stops, and the job keeps it, so its page offers **Retry from `<step>`**
+  (in a loop, **Retry round N**) as a failed job's does. A job cancelled at a gate or while
+  paused keeps the checkpoint it had. A Docker runner now stops a cancelled run's container with
+  `docker stop` (30 seconds' grace) instead of removing it at once, so the run can save its
+  checkpoint. Checkpoints of cancelled jobs are pruned after `checkpoint_retention_days`. See
+  [Keeping control files across a resume](docs/factory.md#keeping-control-files-across-a-resume)
 - A runner that shuts down cleanly, such as on `docker compose stop` or Ctrl-C, tells the control
   plane, and shows as **Stopped** at once instead of online for up to 90 seconds. A stopped
   runner can be removed straight away. A runner that dies without saying so still shows as not

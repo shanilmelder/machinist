@@ -1275,14 +1275,16 @@ func (s *Store) RunCheckpoint(ctx context.Context, runID string) (*protocol.Chec
 
 func latestCheckpoint(ctx context.Context, q querier, ticketID string) (string, *protocol.Checkpoint, error) {
 	var runID, status string
-	err := q.QueryRowContext(ctx, `SELECT id,status FROM runs WHERE ticket_id=? ORDER BY seq DESC, id DESC LIMIT 1`, ticketID).Scan(&runID, &status)
+	// A run cancelled before it started did nothing, so the checkpoint is the
+	// one before it.
+	err := q.QueryRowContext(ctx, `SELECT id,status FROM runs WHERE ticket_id=? AND NOT (status=? AND started_at IS NULL) ORDER BY seq DESC, id DESC LIMIT 1`, ticketID, RunCancelled).Scan(&runID, &status)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, ErrNoCheckpoint
 	}
 	if err != nil {
 		return "", nil, err
 	}
-	if status != RunFailed && status != RunTimedOut && status != RunWaiting && status != RunPaused {
+	if status != RunFailed && status != RunTimedOut && status != RunWaiting && status != RunPaused && status != RunCancelled {
 		return "", nil, ErrNoCheckpoint
 	}
 	cp, err := loadRunCheckpoint(ctx, q, runID)
@@ -2594,7 +2596,9 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 			return err
 		}
 	}
-	if transition.State == StateDone || transition.State == StateCancelled {
+	// A cancelled ticket keeps its checkpoint, so it can be retried from the
+	// step it stopped in; retention prunes it in time.
+	if transition.State == StateDone {
 		if err := deleteTicketCheckpoints(ctx, q, ticket.ID, ""); err != nil {
 			return err
 		}
@@ -2962,7 +2966,17 @@ func (s *Store) CompleteRun(ctx context.Context, completion RunCompletion, decid
 				return err
 			}
 		}
-		if completion.Checkpoint != nil && !run.CancelRequested {
+		// A cancelled run's checkpoint is kept while its ticket stays
+		// cancelled, so the job can be retried from where it stopped, and any
+		// older one goes, since it lacks what this run did. Once the ticket runs
+		// again, an old run's checkpoint is never wanted.
+		keepCancelled := run.CancelRequested && ticket.State == StateCancelled
+		if keepCancelled {
+			if err = deleteTicketCheckpoints(ctx, tx, ticket.ID, ""); err != nil {
+				return err
+			}
+		}
+		if completion.Checkpoint != nil && (!run.CancelRequested || keepCancelled) {
 			controlJSON := ""
 			if len(completion.Checkpoint.ControlFiles) > 0 {
 				body, err := json.Marshal(completion.Checkpoint.ControlFiles)

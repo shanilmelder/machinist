@@ -495,12 +495,23 @@ function History({ entries }) {
   </section>;
 }
 
-// resumableStep returns the failed step name when a failed job's latest run
-// failed past checkout and persisted a workspace checkpoint.
+// stoppedStates are the states a run's stage stops in that it can be retried
+// from: it failed, ran out of time, was cancelled, or waited at a gate.
+const stoppedStates = new Set(["failed", "timed_out", "cancelled", "waiting"]);
+
+// checkpointRun is the run a retry would resume from: the latest one, unless
+// it was cancelled before it started, when it is the one before.
+export function checkpointRun(runs = []) {
+  return runs.findLast(run => !(run.status === "cancelled" && !run.started_at));
+}
+
+// resumableStep returns the step a failed or cancelled job can be retried
+// from, when its latest run stopped past checkout and saved a workspace
+// checkpoint.
 export function resumableStep(state, latestRun, presetSteps = []) {
-  if (state !== "failed" || !latestRun || !latestRun.checkpoint) return "";
+  if ((state !== "failed" && state !== "cancelled") || !latestRun || !latestRun.checkpoint) return "";
   const stages = latestRun.stages || [];
-  const step = latestRun.failed_step || stages.find(stage => stage.state === "failed" || stage.state === "timed_out")?.name || "";
+  const step = latestRun.failed_step || latestRun.paused_step || stages.find(stage => stoppedStates.has(stage.state))?.name || "";
   if (!step || step === "checkout") return "";
   const ordered = presetSteps.length
     ? presetSteps.map(entry => typeof entry === "string" ? entry : entry.name)
@@ -514,10 +525,10 @@ export function resumableStep(state, latestRun, presetSteps = []) {
   return step;
 }
 
-// retryOptions lists where a failed job can be retried from its saved
-// checkpoint, each as { step, label }. A job that failed in a loop goes on
-// the time round it failed in: from that round's first step, or from the
-// step that failed. Otherwise it is the failed step, if any.
+// retryOptions lists where a failed or cancelled job can be retried from its
+// saved checkpoint, each as { step, label }. A job that stopped in a loop goes
+// on the time round it stopped in: from that round's first step, or from the
+// step it stopped in. Otherwise it is the step it stopped in, if any.
 export function retryOptions(state, latestRun, presetSteps = []) {
   const step = resumableStep(state, latestRun, presetSteps);
   if (!step) return [];
@@ -525,7 +536,7 @@ export function retryOptions(state, latestRun, presetSteps = []) {
     .filter(entry => typeof entry === "object" && entry.group === step)
     .map(entry => entry.name);
   const failed = (latestRun.stages || [])
-    .filter(stage => stage.group === step && (stage.state === "failed" || stage.state === "timed_out") && stage.iteration > 0)
+    .filter(stage => stage.group === step && stoppedStates.has(stage.state) && stage.iteration > 0)
     .at(-1);
   if (loopSteps.length === 0 || !failed || !loopSteps.includes(failed.name)) {
     return [{ step, label: `Retry from ${step}` }];
@@ -934,7 +945,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       nextExecutionStartedAt: grouped[idx + 1]?.runs[0]?.started_at || "",
     }))
     .reverse();
-  const retries = retryOptions(state, runs[runs.length - 1], presetSteps);
+  const retries = retryOptions(state, checkpointRun(runs), presetSteps);
   const elapsedMillis = typeof figures?.elapsed === "number" && figures.elapsed > 0 ? figures.elapsed / 1e6 : 0;
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));

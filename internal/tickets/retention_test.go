@@ -178,7 +178,9 @@ func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 		}
 	})
 
-	t.Run("cancel, deny gate, expire gate, apply done/cancelled, and PR merge delete checkpoints", func(t *testing.T) {
+	// A job that ends without being done keeps its checkpoint, so it can be
+	// retried from where it stopped; retention prunes it in time.
+	t.Run("cancel, deny gate and expire gate keep the checkpoint", func(t *testing.T) {
 		t.Run("cancel waiting ticket", func(t *testing.T) {
 			store := openStore(t)
 			ticket := createTicket(t, store, "api:cancel-wait")
@@ -186,7 +188,7 @@ func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 			if _, err := store.Cancel(ctx, ticket.ID, "alice"); err != nil {
 				t.Fatal(err)
 			}
-			assertCheckpointExists(t, store, gateRun.ID, false)
+			assertCheckpointExists(t, store, gateRun.ID, true)
 		})
 
 		t.Run("deny gate", func(t *testing.T) {
@@ -196,7 +198,7 @@ func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 			if _, err := store.DenyGate(ctx, ticket.ID, "alice", "no"); err != nil {
 				t.Fatal(err)
 			}
-			assertCheckpointExists(t, store, gateRun.ID, false)
+			assertCheckpointExists(t, store, gateRun.ID, true)
 		})
 
 		t.Run("expire gate", func(t *testing.T) {
@@ -210,9 +212,11 @@ func TestSupersededCheckpointsCleanedUpImmediately(t *testing.T) {
 			if err != nil || len(expired) != 1 {
 				t.Fatalf("ExpireGates = (%d, %v)", len(expired), err)
 			}
-			assertCheckpointExists(t, store, gateRun.ID, false)
+			assertCheckpointExists(t, store, gateRun.ID, true)
 		})
+	})
 
+	t.Run("apply done and PR merge delete checkpoints", func(t *testing.T) {
 		t.Run("Apply to done", func(t *testing.T) {
 			store := openStore(t)
 			ticket := createTicket(t, store, "api:apply-done")
