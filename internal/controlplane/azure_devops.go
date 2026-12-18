@@ -420,6 +420,7 @@ func azureBoardsPoller(machinistConfig config.Config, loaded *factory.Factory, i
 			Tag:           boards.Tag,
 			InProgressTag: boards.InProgressTag,
 			Source:        map[bool]string{true: "", false: source}[organization.Home],
+			People:        store,
 		},
 		Rules: sources.TrackerRules{
 			AllowedUsers:         boards.AllowedUsers,

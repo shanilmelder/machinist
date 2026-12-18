@@ -30,6 +30,8 @@ type TrackerJob struct {
 	// Gate details are never exposed to external trackers.
 	GateMessage string
 	SourceKey   string
+	// OwnerUserID is the member whose job it is, or empty.
+	OwnerUserID string
 	// Reported holds what the tracker has been told already.
 	Reported map[string]bool
 }
@@ -41,7 +43,7 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 	unreported := `NOT EXISTS (SELECT 1 FROM tracker_reports r WHERE r.ticket_id=t.id AND r.kind=?)`
 	var jobs []TrackerJob
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
-		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.repo,t.state,COALESCE(t.pr_number,0),COALESCE(t.pr_state,''),COALESCE(t.gate_message,''),e.source_key
+		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.repo,t.state,COALESCE(t.pr_number,0),COALESCE(t.pr_state,''),COALESCE(t.gate_message,''),e.source_key,t.owner_user_id
   FROM tickets t JOIN ticket_entries e ON e.ticket_id=t.id AND e.kind=? AND e.source_key IS NOT NULL
   WHERE t.source=? AND (t.state IN (?,?,?)
     OR (COALESCE(t.pr_number,0)>0 AND `+unreported+`)
@@ -56,7 +58,7 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 		jobs = []TrackerJob{}
 		for rows.Next() {
 			var job TrackerJob
-			if err := rows.Scan(&job.TicketID, &job.Repo, &job.State, &job.PRNumber, &job.PRState, &job.GateMessage, &job.SourceKey); err != nil {
+			if err := rows.Scan(&job.TicketID, &job.Repo, &job.State, &job.PRNumber, &job.PRState, &job.GateMessage, &job.SourceKey, &job.OwnerUserID); err != nil {
 				rows.Close()
 				return err
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/owainlewis/machinist/internal/azdo"
+	"github.com/owainlewis/machinist/internal/tickets"
 )
 
 const (
@@ -36,7 +38,9 @@ const (
 // Projects, by an allowed person, starts a job. Machinist moves the work item
 // along its process's states as the job goes: to the first In Progress state
 // when it starts, back to the first Proposed state when it returns, and to
-// the first Completed state when the pull request merges. It implements
+// the first Completed state when the pull request merges. As it starts a
+// work item no one is assigned, it assigns the job's owner, so the process
+// does not assign the person whose token Machinist uses. It implements
 // Tracker.
 type AzureBoards struct {
 	Client       *azdo.Client
@@ -53,12 +57,22 @@ type AzureBoards struct {
 	// AzureBoardsName. Each organization's Boards needs its own: see
 	// AzureBoardsSource.
 	Source string
+	// People finds the Azure DevOps account each member linked, to assign
+	// them their jobs' work items. Without it, Machinist assigns no one.
+	People BoardsPeople
 
 	mu     sync.Mutex
 	states map[string][]azdo.WorkItemState
 }
 
 var _ Tracker = (*AzureBoards)(nil)
+
+// BoardsPeople are Machinist's members, as Azure Boards knows them.
+type BoardsPeople interface {
+	// LinkedAzureDevOps is the Azure DevOps account a member linked for an
+	// organization, or tickets.ErrNotFound.
+	LinkedAzureDevOps(ctx context.Context, userID, organization string) (tickets.LinkedAccount, error)
+}
 
 // BoardsRoutes map work items to repositories: by area path, the deepest
 // listed one that holds the work item, and else by project.
@@ -399,7 +413,7 @@ func (b *AzureBoards) firstState(ctx context.Context, item azdo.WorkItem, catego
 // move changes a work item's tags and, when to is a category, moves it to
 // that category's first state if it is in a state of one of from. It reads
 // the work item again and retries once if someone changed it meanwhile.
-func (b *AzureBoards) move(ctx context.Context, issue string, add, remove []string, from []string, to string) error {
+func (b *AzureBoards) move(ctx context.Context, issue string, add, remove []string, from []string, to, assign string) error {
 	_, id, err := parseBoardsIssue(issue)
 	if err != nil {
 		return err
@@ -409,7 +423,7 @@ func (b *AzureBoards) move(ctx context.Context, issue string, add, remove []stri
 		if err != nil {
 			return err
 		}
-		patch, err := b.change(ctx, item, add, remove, from, to)
+		patch, err := b.change(ctx, item, add, remove, from, to, assign)
 		if err != nil || len(patch) == 0 {
 			return err
 		}
@@ -422,7 +436,7 @@ func (b *AzureBoards) move(ctx context.Context, issue string, add, remove []stri
 	}
 }
 
-func (b *AzureBoards) change(ctx context.Context, item azdo.WorkItem, add, remove []string, from []string, to string) (azdo.JSONPatch, error) {
+func (b *AzureBoards) change(ctx context.Context, item azdo.WorkItem, add, remove []string, from []string, to, assign string) (azdo.JSONPatch, error) {
 	var patch azdo.JSONPatch
 	tags := item.Fields.TagList()
 	kept := make([]string, 0, len(tags)+len(add))
@@ -454,6 +468,11 @@ func (b *AzureBoards) change(ctx context.Context, item azdo.WorkItem, add, remov
 			}
 		}
 	}
+	// Only someone no one is assigned to gets an assignee: a person's choice
+	// stands.
+	if assign != "" && item.Fields.Assignee() == "" {
+		patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.AssignedTo", Value: assign})
+	}
 	return patch, nil
 }
 
@@ -467,18 +486,61 @@ func (b *AzureBoards) inProgressTags() []string {
 // Start moves a work item to In Progress and says Machinist is on it. It tags
 // the work item for Machinist too, which a work item an approved plan filed
 // does not carry yet: a job goes on only while its work item has the tag.
-func (b *AzureBoards) Start(ctx context.Context, issue string) error {
+//
+// A work item no one is assigned goes to owner, the job's, in the same
+// change. Otherwise a process that assigns whoever moves a work item to its
+// In Progress state, as Agile's does, would give it to the person whose token
+// Machinist uses. When owner cannot be assigned, the work item moves anyway
+// and the start comment says why.
+func (b *AzureBoards) Start(ctx context.Context, issue, owner string) error {
 	add := append([]string{b.tag()}, b.inProgressTags()...)
-	if err := b.move(ctx, issue, add, nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress); err != nil {
+	assignee, note, err := b.assignee(ctx, owner)
+	if err != nil {
 		return err
 	}
-	return b.Comment(ctx, issue, boardsStart)
+	err = b.move(ctx, issue, add, nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress, assignee)
+	var failure *azdo.Error
+	if assignee != "" && errors.As(err, &failure) && refusedAssignee(failure) {
+		note = fmt.Sprintf("Machinist could not assign this work item to %s, who owns the job: %s", assignee, failure.Message)
+		err = b.move(ctx, issue, add, nil, []string{azdo.CategoryProposed}, azdo.CategoryInProgress, "")
+	}
+	if err != nil {
+		return err
+	}
+	comment := boardsStart
+	if note != "" {
+		comment += "\n\n" + note
+	}
+	return b.Comment(ctx, issue, comment)
+}
+
+// assignee is the sign-in name a job's work item goes to: the Azure DevOps
+// account its owner linked for this organization. With none, it is empty,
+// with a note saying why when there is an owner to name.
+func (b *AzureBoards) assignee(ctx context.Context, owner string) (string, string, error) {
+	if owner == "" || b.People == nil {
+		return "", "", nil
+	}
+	account, err := b.People.LinkedAzureDevOps(ctx, owner, b.Organization)
+	if errors.Is(err, tickets.ErrNotFound) || (err == nil && strings.TrimSpace(account.Email) == "") {
+		return "", fmt.Sprintf("Machinist could not assign this work item to the job's owner: they have not linked an Azure DevOps account for %s on My Account in Machinist.", b.Organization), nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("find the Azure DevOps account of the job's owner: %w", err)
+	}
+	return strings.TrimSpace(account.Email), "", nil
+}
+
+// refusedAssignee says whether Azure DevOps turned a change down for its
+// Assigned To, as it does for someone who is not in the organization.
+func refusedAssignee(failure *azdo.Error) bool {
+	return failure.Status == http.StatusBadRequest && strings.Contains(strings.ToLower(failure.Message), "assigned to")
 }
 
 // Return moves a work item back out of In Progress, with a comment. The tag
 // stays, so a reply runs the job again.
 func (b *AzureBoards) Return(ctx context.Context, issue, comment string) error {
-	if err := b.move(ctx, issue, nil, b.inProgressTags(), []string{azdo.CategoryInProgress}, azdo.CategoryProposed); err != nil {
+	if err := b.move(ctx, issue, nil, b.inProgressTags(), []string{azdo.CategoryInProgress}, azdo.CategoryProposed, ""); err != nil {
 		return err
 	}
 	return b.Comment(ctx, issue, comment)
@@ -494,7 +556,7 @@ func (b *AzureBoards) Fail(ctx context.Context, issue, reason string) error {
 func (b *AzureBoards) Finish(ctx context.Context, issue string) error {
 	remove := append([]string{b.tag()}, b.inProgressTags()...)
 	from := []string{azdo.CategoryProposed, azdo.CategoryInProgress, azdo.CategoryResolved}
-	if err := b.move(ctx, issue, nil, remove, from, azdo.CategoryCompleted); err != nil {
+	if err := b.move(ctx, issue, nil, remove, from, azdo.CategoryCompleted, ""); err != nil {
 		return err
 	}
 	return b.Comment(ctx, issue, boardsFinish)

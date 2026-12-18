@@ -92,8 +92,10 @@ type Tracker interface {
 	// Assignments returns issues assigned to Machinist and updated after
 	// since, oldest first.
 	Assignments(ctx context.Context, since time.Time) ([]Assignment, error)
-	// Start moves an issue to In Progress and says Machinist is on it.
-	Start(ctx context.Context, issue string) error
+	// Start moves an issue to In Progress and says Machinist is on it. owner
+	// is the ID of the Machinist member whose job it is, or empty: a tracker
+	// that assigns work gives the issue to them.
+	Start(ctx context.Context, issue, owner string) error
 	// Replies returns every comment left by people, not Machinist, on issues
 	// assigned to Machinist, created after since and, unless until is zero,
 	// no later than until, oldest first. It fails with ErrTooManyReplies
@@ -774,7 +776,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		return p.Store.MarkReported(ctx, job.TicketID, kind)
 	}
 	if job.State == tickets.StateWorking || job.State == tickets.StateWaiting || job.State == tickets.StatePaused {
-		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue) }); err != nil {
+		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue, job.OwnerUserID) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
 		}
 	}

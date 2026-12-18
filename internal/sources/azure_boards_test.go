@@ -2,12 +2,14 @@ package sources
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +30,9 @@ type fakeBoards struct {
 	comments map[int][]map[string]any
 	patches  [][]azdo.PatchOperation
 	queries  []string
+	// strangers are sign-in names the organization does not know, which it
+	// refuses as a work item's Assigned To.
+	strangers []string
 }
 
 var (
@@ -85,6 +90,13 @@ func (f *fakeBoards) serve(t *testing.T) *azdo.Client {
 			f.patches = append(f.patches, patch)
 			item := f.items[id]
 			for _, op := range patch {
+				if op.Path == "/fields/System.AssignedTo" && slices.Contains(f.strangers, op.Value.(string)) {
+					w.WriteHeader(http.StatusBadRequest)
+					reply(map[string]string{"message": "TF401320: Rule Error for field Assigned To. Error code: Required, HasValues, LimitedToValues, AllowsOldValue, InvalidEmpty."})
+					return
+				}
+			}
+			for _, op := range patch {
 				switch op.Path {
 				case "/rev":
 					if int(op.Value.(float64)) != item.Rev {
@@ -95,6 +107,8 @@ func (f *fakeBoards) serve(t *testing.T) *azdo.Client {
 					item.Fields.Tags = op.Value.(string)
 				case "/fields/System.State":
 					item.Fields.State = op.Value.(string)
+				case "/fields/System.AssignedTo":
+					item.Fields.AssignedTo.UniqueName = op.Value.(string)
 				}
 			}
 			item.Rev++
@@ -220,7 +234,7 @@ func TestBoardsIgnoresATagSomeoneTookOff(t *testing.T) {
 
 func TestBoardsMovesAWorkItemAlongItsProcess(t *testing.T) {
 	boards, fake := newBoards(t)
-	if err := boards.Start(t.Context(), "Platform/7"); err != nil {
+	if err := boards.Start(t.Context(), "Platform/7", ""); err != nil {
 		t.Fatal(err)
 	}
 	item := fake.items[7]
@@ -259,11 +273,101 @@ func TestBoardsRetriesAChangeSomeoneMadeMeanwhile(t *testing.T) {
 		}
 		return http.DefaultTransport.RoundTrip(r)
 	})}
-	if err := boards.Start(t.Context(), "Platform/7"); err != nil {
+	if err := boards.Start(t.Context(), "Platform/7", ""); err != nil {
 		t.Fatal(err)
 	}
 	if len(fake.patches) != 2 || fake.items[7].Fields.State != "Active" {
 		t.Fatalf("patches = %d, state = %q", len(fake.patches), fake.items[7].Fields.State)
+	}
+}
+
+// people are members' linked Azure DevOps accounts, by user ID.
+type people map[string]tickets.LinkedAccount
+
+func (p people) LinkedAzureDevOps(_ context.Context, userID, organization string) (tickets.LinkedAccount, error) {
+	account, ok := p[userID]
+	if !ok || !strings.EqualFold(account.Organization, organization) {
+		return tickets.LinkedAccount{}, tickets.ErrNotFound
+	}
+	return account, nil
+}
+
+func TestBoardsAssignsAStartedWorkItemToTheJobsOwner(t *testing.T) {
+	boards, fake := newBoards(t)
+	boards.People = people{"usr_bob": {Organization: "contoso", Email: "bob@contoso.com"}}
+	if err := boards.Start(t.Context(), "Platform/7", "usr_bob"); err != nil {
+		t.Fatal(err)
+	}
+	item := fake.items[7]
+	if item.Fields.State != "Active" || item.Fields.Assignee() != "bob@contoso.com" {
+		t.Fatalf("state %q, assigned to %q; want Active and bob", item.Fields.State, item.Fields.Assignee())
+	}
+	// One change moves and assigns it, so the process never assigns the
+	// person whose token Machinist uses in between.
+	if len(fake.patches) != 1 {
+		t.Fatalf("patches = %+v, want one", fake.patches)
+	}
+	if text := fake.comments[7][0]["text"].(string); strings.Contains(text, "could not assign") {
+		t.Fatalf("comment = %q", text)
+	}
+}
+
+func TestBoardsKeepsTheAssigneeAPersonChose(t *testing.T) {
+	boards, fake := newBoards(t)
+	boards.People = people{"usr_bob": {Organization: "contoso", Email: "bob@contoso.com"}}
+	fake.items[7].Fields.AssignedTo.UniqueName = "carol@contoso.com"
+	if err := boards.Start(t.Context(), "Platform/7", "usr_bob"); err != nil {
+		t.Fatal(err)
+	}
+	if got := fake.items[7].Fields.Assignee(); got != "carol@contoso.com" {
+		t.Fatalf("assigned to %q, want carol still", got)
+	}
+	for _, op := range fake.patches[0] {
+		if op.Path == "/fields/System.AssignedTo" {
+			t.Fatalf("patch = %+v, want Assigned To left alone", fake.patches[0])
+		}
+	}
+}
+
+func TestBoardsSaysWhyItAssignedNoOne(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		people  people
+		refused bool
+		want    string
+	}{
+		{name: "no linked account", people: people{}, want: "have not linked an Azure DevOps account for contoso"},
+		{name: "a linked account for another organization", people: people{"usr_bob": {Organization: "fabrikam", Email: "bob@fabrikam.com"}}, want: "have not linked an Azure DevOps account for contoso"},
+		{name: "someone the organization refuses", people: people{"usr_bob": {Organization: "contoso", Email: "bob@contoso.com"}}, refused: true, want: "could not assign this work item to bob@contoso.com, who owns the job: TF401320"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			boards, fake := newBoards(t)
+			boards.People = test.people
+			if test.refused {
+				fake.strangers = []string{"bob@contoso.com"}
+			}
+			if err := boards.Start(t.Context(), "Platform/7", "usr_bob"); err != nil {
+				t.Fatal(err)
+			}
+			item := fake.items[7]
+			if item.Fields.State != "Active" || item.Fields.Assignee() != "" {
+				t.Fatalf("state %q, assigned to %q; want Active and no one", item.Fields.State, item.Fields.Assignee())
+			}
+			if text := fake.comments[7][0]["text"].(string); !strings.Contains(text, "Machinist started a job") || !strings.Contains(text, test.want) {
+				t.Fatalf("comment = %q, want it to say %q", text, test.want)
+			}
+		})
+	}
+}
+
+func TestBoardsAssignsNoOneForAJobWithNoOwner(t *testing.T) {
+	boards, fake := newBoards(t)
+	boards.People = people{}
+	if err := boards.Start(t.Context(), "Platform/7", ""); err != nil {
+		t.Fatal(err)
+	}
+	if text := fake.comments[7][0]["text"].(string); strings.Contains(text, "could not assign") || fake.items[7].Fields.Assignee() != "" {
+		t.Fatalf("comment = %q, assigned to %q", text, fake.items[7].Fields.Assignee())
 	}
 }
 
@@ -351,6 +455,7 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 	if err := store.LinkAccount(t.Context(), tickets.LinkedAccount{UserID: alice.User.ID, Provider: tickets.ProviderAzureDevOps, Organization: "contoso", Subject: "vsid-alice", Email: "Alice@Contoso.com"}); err != nil {
 		t.Fatal(err)
 	}
+	boards.People = store
 	var log bytes.Buffer
 	poller := &Poller{
 		Tracker: boards,
@@ -391,6 +496,9 @@ func TestATaggedWorkItemStartsAJobAndMovesToInProgress(t *testing.T) {
 	}
 	if fake.items[7].Fields.State != "Active" || len(fake.comments[7]) != 1 {
 		t.Fatalf("work item state %q with %d comments, want Active and the start comment", fake.items[7].Fields.State, len(fake.comments[7]))
+	}
+	if got := fake.items[7].Fields.Assignee(); got != "alice@contoso.com" {
+		t.Fatalf("assigned to %q, want alice, whose job it is", got)
 	}
 }
 

@@ -227,7 +227,7 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		return plannedStarted, err
 	}
 	if created {
-		p.reportStarted(ctx, ticket.ID, assignment.Key)
+		p.reportStarted(ctx, ticket.ID, ticket.OwnerUserID, assignment.Key)
 	}
 	return plannedStarted, nil
 }
@@ -254,13 +254,13 @@ func plannedOwner(issue tickets.PlannedIssue, plan tickets.Ticket) string {
 // poll has already told the tracker about its jobs, so without it the issue
 // would show nothing until the next poll. A tracker that does not answer is
 // left to that poll, which tries again: the job has started either way.
-func (p *Poller) reportStarted(ctx context.Context, ticketID, sourceKey string) {
+func (p *Poller) reportStarted(ctx context.Context, ticketID, owner, sourceKey string) {
 	name := p.Tracker.Name()
 	issue, ok := strings.CutPrefix(sourceKey, name+":")
 	if !ok {
 		return
 	}
-	if err := p.Tracker.Start(ctx, issue); err != nil {
+	if err := p.Tracker.Start(ctx, issue, owner); err != nil {
 		fmt.Fprintf(p.log(), "machinist: %s: %s: move to In Progress: %v; the next poll tries again\n", name, sourceKey, err)
 		return
 	}

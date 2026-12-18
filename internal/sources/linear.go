@@ -201,8 +201,9 @@ func (l *Linear) Comment(ctx context.Context, issue, body string) error {
 }
 
 // Start moves an issue to its team's In Progress state, or the first started
-// state if the team has none by that name, and says Machinist is on it.
-func (l *Linear) Start(ctx context.Context, issue string) error {
+// state if the team has none by that name, and says Machinist is on it. It
+// leaves the issue's assignee alone: Machinist is assigned already.
+func (l *Linear) Start(ctx context.Context, issue, _ string) error {
 	states, err := l.teamStates(ctx, issue)
 	if err != nil {
 		return err
