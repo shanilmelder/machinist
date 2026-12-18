@@ -319,9 +319,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	// so it stops trying.
 	pauseRefused := false
 	steps := newStepFlow(workspace.Control, request.Inputs)
-	// stoppedBy names the step that wrote MACHINIST_STOP, and stopReason is
-	// what it wrote. Every step after it is skipped.
+	// stoppedBy names the step that wrote MACHINIST_STOP or MACHINIST_ASK,
+	// and stopReason is what it wrote. Every step after it is skipped. asked
+	// says it was MACHINIST_ASK: the run waits for a person's answer.
 	var stoppedBy, stopReason string
+	var asked bool
 	// fail ends the run at a step for a reason of the runner's own, not the
 	// step's command.
 	fail := func(index int, message string) {
@@ -495,7 +497,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			if done.state == StateSucceeded {
 				done.state = StateFailed
 			}
-			done.continued, done.stop = false, ""
+			done.continued, done.stop, done.ask = false, "", false
 			entry.State, entry.Outcome, entry.Detail = string(done.state), "", ""
 			entry.Error = done.err.Error()
 		}
@@ -548,7 +550,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			}
 		}
 		if done.stop != "" {
-			stoppedBy, stopReason = done.by, done.stop
+			stoppedBy, stopReason, asked = done.by, done.stop, done.ask
 			_ = log.append("run.stopped", "", "name="+done.by)
 		}
 	}
@@ -560,6 +562,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			// A run a step stopped early reports why, unless a step left
 			// result.md to say more.
 			output.Report.Summary = stopReason
+		}
+		if output.Report != nil && asked {
+			// A question is what the person must answer, so it is the
+			// summary even when a step left result.md.
+			output.Report.Outcome, output.Report.Summary = protocol.OutcomeNeedsInput, stopReason
 		}
 	}
 	if err := log.close(); err != nil && output.Error == "" {
@@ -757,9 +764,11 @@ type stepDone struct {
 	continued bool
 	// outputs are what a command step wrote to MACHINIST_OUTPUT.
 	outputs map[string]string
-	// stop is what a step that succeeded wrote to MACHINIST_STOP, and by is
-	// the step that wrote it: the step itself, or a group's branch.
+	// stop is what a step that succeeded wrote to MACHINIST_STOP or
+	// MACHINIST_ASK, and by is the step that wrote it: the step itself, or a
+	// group's branch. ask says it was MACHINIST_ASK, a question for a person.
 	stop, by string
+	ask      bool
 	// skipped is a group none of whose branches ran.
 	skipped bool
 	// gate is where a loop paused the run, at one of its gates.
@@ -841,6 +850,15 @@ func runCommand(ctx context.Context, request RunRequest, step Step, workspace Wo
 			done.state, done.err = StateFailed, fmt.Errorf("read MACHINIST_STOP: %w", stopErr)
 		}
 		done.stop = reason
+		// A question for a person stops the run too, and says more than a
+		// stop reason the same step wrote.
+		question, askErr := stepAsk(dir)
+		if askErr != nil {
+			done.state, done.err = StateFailed, fmt.Errorf("read MACHINIST_ASK: %w", askErr)
+		}
+		if question != "" {
+			done.stop, done.ask = question, true
+		}
 	}
 	entry.State = string(done.state)
 	if done.state == StateSucceeded {
@@ -940,7 +958,7 @@ func runGroup(ctx context.Context, request RunRequest, group Step, workspace Wor
 			groupDone.skipped = false
 			outcome = flow.OutcomeSuccess
 			if done[index].stop != "" && groupDone.stop == "" {
-				groupDone.stop, groupDone.by = done[index].stop, branch.Name
+				groupDone.stop, groupDone.by, groupDone.ask = done[index].stop, branch.Name, done[index].ask
 			}
 		default:
 			outcome = flow.OutcomeFailure
@@ -1098,7 +1116,7 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 			done := runCommand(ctx, request, step, round, dataDirectory, view, deadline, workspace.Control, stage())
 			if restoreErr := restoreHidden(); restoreErr != nil {
 				done.err = errors.Join(done.err, restoreErr)
-				done.state, done.continued, done.stop = StateFailed, false, ""
+				done.state, done.continued, done.stop, done.ask = StateFailed, false, "", false
 				stage().State, stage().Outcome, stage().Detail, stage().Error = string(StateFailed), "", "", done.err.Error()
 			}
 			outcome := flow.OutcomeSuccess
@@ -1118,7 +1136,7 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 			}
 			if done.stop != "" {
 				// The run ends here, so the loop does too, having done its work.
-				return finish(stepDone{outputs: outputs(), stop: done.stop, by: step.Name}, StateSucceeded, fmt.Sprintf("Stopped by %s the %s time round.", step.Name, ordinal(iteration)))
+				return finish(stepDone{outputs: outputs(), stop: done.stop, by: step.Name, ask: done.ask}, StateSucceeded, fmt.Sprintf("Stopped by %s the %s time round.", step.Name, ordinal(iteration)))
 			}
 		}
 		if until.Eval(steps.state) {
@@ -1174,6 +1192,7 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 	environment := append(stepOverrideEnvironment(workspace.Environment, step),
 		"MACHINIST_OUTPUT="+filepath.Join(dir, stepOutputFile),
 		"MACHINIST_STOP="+filepath.Join(dir, stepStopFile),
+		"MACHINIST_ASK="+filepath.Join(dir, stepAskFile),
 		"MACHINIST_USAGE="+filepath.Join(dir, harness.UsageFile),
 	)
 	args, err := stepArgs(step, workspace)

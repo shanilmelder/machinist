@@ -99,7 +99,7 @@ var mcpTools = []mcpTool{
 			"type": "object",
 			"properties": map[string]any{
 				"repo":   map[string]any{"type": "string", "description": "Filter by repository in owner/name format."},
-				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, paused, waiting_for_ci, needs_you, done, failed, or cancelled."},
+				"state":  map[string]any{"type": "string", "description": "Filter by job state: queued, running, waiting, paused, needs_input, waiting_for_ci, needs_you, done, failed, or cancelled."},
 				"source": map[string]any{"type": "string", "description": "Filter by job source (e.g. web, api, mcp, schedule, trigger, linear)."},
 				"limit":  map[string]any{"type": "integer", "description": "Maximum number of jobs to return (1-200, default 50).", "minimum": 1, "maximum": tickets.MaxTicketLimit},
 			},
@@ -730,13 +730,13 @@ func (s *Server) mcpListJobs(ctx context.Context, raw []byte) (any, error) {
 	var prReadySubstate string
 	if state := strings.TrimSpace(args.State); state != "" {
 		switch state {
-		case JobQueued, JobRunning, JobWaiting, JobPaused, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
+		case JobQueued, JobRunning, JobWaiting, JobPaused, JobNeedsInput, JobDone, JobFailed, JobCancelled, tickets.StateWorking, tickets.StatePRReady:
 			filter.States = []string{state}
 		case mcpJobWaitingForCI, mcpJobNeedsYou:
 			filter.States = []string{tickets.StatePRReady}
 			prReadySubstate = state
 		default:
-			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, paused, waiting_for_ci, needs_you, done, failed, or cancelled", state)
+			return nil, fmt.Errorf("unknown state %q; must be queued, running, waiting, paused, needs_input, waiting_for_ci, needs_you, done, failed, or cancelled", state)
 		}
 	}
 

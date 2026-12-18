@@ -12,13 +12,15 @@ import (
 
 // Job states of the run API.
 const (
-	JobQueued    = "queued"
-	JobRunning   = "running"
-	JobWaiting   = "waiting"
-	JobPaused    = "paused"
-	JobDone      = "done"
-	JobFailed    = "failed"
-	JobCancelled = "cancelled"
+	JobQueued  = "queued"
+	JobRunning = "running"
+	JobWaiting = "waiting"
+	JobPaused  = "paused"
+	// JobNeedsInput is a job that stopped to ask a person something.
+	JobNeedsInput = "needs_input"
+	JobDone       = "done"
+	JobFailed     = "failed"
+	JobCancelled  = "cancelled"
 )
 
 // job is what the run API returns. It hides the ticket model behind it.
@@ -89,6 +91,8 @@ func jobState(ticket tickets.Ticket, runs []tickets.Run) string {
 		return JobWaiting
 	case tickets.StatePaused:
 		return JobPaused
+	case tickets.StateNeedsInput:
+		return JobNeedsInput
 	case tickets.StatePRReady, tickets.StateDone:
 		return JobDone
 	case tickets.StateCancelled:

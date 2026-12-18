@@ -873,6 +873,30 @@ func TestAJobWithNoPullRequestHandsItsIssueBackWithTheResult(t *testing.T) {
 	}
 }
 
+func TestAJobThatAsksHandsItsIssueBackWithTheQuestion(t *testing.T) {
+	p := newPolling(t)
+	job := p.started(t)
+	if _, _, err := p.store.Apply(t.Context(), job.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateNeedsInput, Message: "Should this wait for the skeleton story?"}); err != nil {
+		t.Fatal(err)
+	}
+	p.poll(t)
+	p.poll(t)
+	if got := p.linear.stateOf("a1"); got != "s-todo" {
+		t.Fatalf("state = %q", got)
+	}
+	got := p.linear.news("a1")
+	if len(got) != 1 || !strings.HasPrefix(got[0], "Machinist needs your input before it goes on.\n\nShould this wait for the skeleton story?\n\nReply here with your answer, and it will run again.") {
+		t.Fatalf("comments = %q", got)
+	}
+	// The answer runs the job again.
+	p.now = p.now.Add(time.Minute)
+	p.linear.reply("a1", "owain", "Wait for it.", p.now)
+	p.poll(t)
+	if got := p.state(t, job.ID); got != tickets.StateWorking {
+		t.Fatalf("job state = %q", got)
+	}
+}
+
 func TestAReplyRunsTheJobAgainWithTheComment(t *testing.T) {
 	p := newPolling(t)
 	job := p.started(t)

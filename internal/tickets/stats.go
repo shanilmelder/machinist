@@ -14,13 +14,15 @@ import (
 
 // JobCounts counts jobs by where they are now.
 type JobCounts struct {
-	Total     int `json:"total"`
-	Active    int `json:"active"`
-	Waiting   int `json:"waiting"`
-	Paused    int `json:"paused"`
-	Done      int `json:"done"`
-	Failed    int `json:"failed"`
-	Cancelled int `json:"cancelled"`
+	Total   int `json:"total"`
+	Active  int `json:"active"`
+	Waiting int `json:"waiting"`
+	Paused  int `json:"paused"`
+	// NeedsInput counts jobs that stopped to ask a person something.
+	NeedsInput int `json:"needs_input"`
+	Done       int `json:"done"`
+	Failed     int `json:"failed"`
+	Cancelled  int `json:"cancelled"`
 }
 
 // RunCounts counts the runs that ended. Timed-out and lost runs are failed.
@@ -222,6 +224,8 @@ func countJob(counts *JobCounts, state string) {
 		counts.Waiting++
 	case StatePaused:
 		counts.Paused++
+	case StateNeedsInput:
+		counts.NeedsInput++
 	case StatePRReady, StateDone:
 		counts.Done++
 	case StateCancelled:

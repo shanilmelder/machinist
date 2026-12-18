@@ -167,6 +167,46 @@ func TestAStoppedRunReportsResultFileWhenAStepWroteOne(t *testing.T) {
 	}
 }
 
+func TestAStepCanAskAPersonAndStopTheRun(t *testing.T) {
+	result, workspace := run(t, stepsRequest(
+		Step{Name: "plan", Run: `echo "A long account of the repository." > "$MACHINIST_DIR/result.md"; echo "Should this wait for the skeleton story?" > "$MACHINIST_ASK"`},
+		Step{Name: "implement", Run: `echo ran > "$MACHINIST_DIR/implement-ran"`},
+	))
+	if result.State != StateSucceeded {
+		t.Fatalf("result = %+v", result)
+	}
+	want := []string{"plan:succeeded", "implement:skipped/stopped"}
+	if got := stageStates(result.Stages); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Fatalf("stages = %v, want %v", got, want)
+	}
+	// The question is the summary, even over result.md: it is what the
+	// person must answer.
+	if result.Report == nil || result.Report.Outcome != protocol.OutcomeNeedsInput || result.Report.Summary != "Should this wait for the skeleton story?" {
+		t.Fatalf("report = %+v", result.Report)
+	}
+	if _, err := os.Stat(filepath.Join(workspace.Control, "implement-ran")); !os.IsNotExist(err) {
+		t.Fatalf("implement ran: %v", err)
+	}
+}
+
+func TestAQuestionSaysMoreThanAStopFromTheSameStep(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "plan", Run: `echo "Stopped." > "$MACHINIST_STOP"; echo "Which API?" > "$MACHINIST_ASK"`},
+	))
+	if result.Report == nil || result.Report.Outcome != protocol.OutcomeNeedsInput || result.Report.Summary != "Which API?" {
+		t.Fatalf("report = %+v", result.Report)
+	}
+}
+
+func TestAFailedStepsQuestionIsNotAsked(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "plan", Run: `echo "Which API?" > "$MACHINIST_ASK"; exit 1`},
+	))
+	if result.State != StateFailed || (result.Report != nil && result.Report.Outcome == protocol.OutcomeNeedsInput) {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
 func TestAConditionThatCannotBeReadFailsItsStep(t *testing.T) {
 	result, _ := run(t, stepsRequest(
 		Step{Name: "plan", Run: `true`},

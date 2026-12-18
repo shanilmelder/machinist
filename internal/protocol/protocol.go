@@ -74,10 +74,13 @@ const (
 	// FeatureLoopGates is a runner that pauses at a gate among a loop's
 	// steps, and resumes the loop at the step after it, the same time round.
 	FeatureLoopGates = "loop-gates"
+	// FeatureAsk is a runner that gives steps MACHINIST_ASK, and ends a run
+	// whose step wrote a question there with OutcomeNeedsInput.
+	FeatureAsk = "ask"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates, FeatureAsk}
 
 // ContainerFeatures are the features only a runner that starts a container
 // for each job has.
