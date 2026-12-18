@@ -629,6 +629,9 @@ func checkResumeStep(preset factory.Preset, name, fromStep, failedStep string) e
 func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id, tokenName string) (tickets.Ticket, bool) {
 	var request struct {
 		FromStep string `json:"from_step"`
+		// Message is a person's reply, such as the answer to what the job
+		// asked. The new run sees it in the job's log.
+		Message string `json:"message"`
 	}
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
@@ -639,6 +642,19 @@ func (s *Server) rerunTicketWithBody(w http.ResponseWriter, r *http.Request, id,
 		}
 	}
 	fromStep := strings.TrimSpace(request.FromStep)
+	message := strings.TrimSpace(request.Message)
+	if message != "" && fromStep != "" {
+		writeError(w, http.StatusBadRequest, errors.New("a reply runs the whole job again; send message or from_step, not both"))
+		return tickets.Ticket{}, false
+	}
+	if message != "" {
+		ticket, err := s.store.Reply(r.Context(), id, tokenName, []tickets.Comment{{Body: message}})
+		if err != nil {
+			writeTicketError(w, err)
+			return tickets.Ticket{}, false
+		}
+		return ticket, true
+	}
 	if fromStep == "" {
 		ticket, err := s.store.Rerun(r.Context(), id, tokenName)
 		if err != nil {

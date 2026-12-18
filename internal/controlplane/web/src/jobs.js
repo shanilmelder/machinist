@@ -5,6 +5,7 @@ export const stateLabels = {
   running: "Running",
   waiting: "Waiting",
   paused: "Paused",
+  needs_input: "Needs input",
   waiting_for_ci: "Waiting for CI",
   needs_you: "Needs you",
   done: "Done",
@@ -28,13 +29,15 @@ export function isWaitingForCI(ticket) {
 
 // jobState maps a ticket to its UI state. A working job is running once a
 // runner holds it, and queued until then. A waiting job is paused at a human
-// approval gate, and a paused one was paused by someone between two steps. A pr_ready job waiting on CI checks to auto-merge shows as
+// approval gate, and a paused one was paused by someone between two steps. A
+// needs_input job stopped to ask a person something, and a reply runs it again. A pr_ready job waiting on CI checks to auto-merge shows as
 // waiting_for_ci; one waiting on a person shows as needs_you rather than green done.
 export function jobState(ticket, running = false) {
   switch (ticket?.state) {
     case "working": return running ? "running" : "queued";
     case "waiting": return "waiting";
     case "paused": return "paused";
+    case "needs_input": return "needs_input";
     case "pr_ready": return isWaitingForCI(ticket) ? "waiting_for_ci" : "needs_you";
     case "done": return "done";
     case "cancelled": return "cancelled";
@@ -43,7 +46,7 @@ export function jobState(ticket, running = false) {
 }
 
 export function isFinished(state) {
-  return ["needs_you", "done", "failed", "cancelled"].includes(state);
+  return ["needs_you", "needs_input", "done", "failed", "cancelled"].includes(state);
 }
 
 const prStateLabels = { open: "Open", merged: "Merged", closed: "Closed" };
@@ -115,7 +118,7 @@ export function boardOf(tickets = [], running = new Set(), { doneLimit = boardDo
     const state = jobState(ticket, running.has(ticket.id));
     const bucket = state === "waiting_for_ci"
       ? "running"
-      : state === "waiting" || state === "paused" || state === "needs_you"
+      : state === "waiting" || state === "paused" || state === "needs_input" || state === "needs_you"
         ? "needs_you"
         : state === "queued" || state === "running"
           ? state
@@ -211,7 +214,8 @@ export function sourcesOf(tickets = []) {
 }
 
 // The quick filters above the jobs. "Needs a person" covers jobs waiting at a
-// human approval gate as well as jobs whose pull request waits for review.
+// human approval gate, paused or asking a question, as well as jobs whose pull
+// request waits for review.
 export const quickFilters = [
   { key: "running", label: "Running" },
   { key: "done", label: "Done" },
@@ -224,7 +228,7 @@ const quickFilterStates = {
   running: "running",
   done: "done,pr_ready",
   failed: "failed",
-  needs_person: "pr_ready,waiting,paused",
+  needs_person: "pr_ready,waiting,paused,needs_input",
   cancelled: "cancelled",
 };
 
@@ -262,7 +266,7 @@ export function paginationOf({ total = 0, offset = 0, count = 0, pageSize = list
 
 export function matchesQuick(ticket, running, quick) {
   if (!quick) return true;
-  if (quick === "needs_person") return ["pr_ready", "waiting", "paused"].includes(ticket.state);
+  if (quick === "needs_person") return ["pr_ready", "waiting", "paused", "needs_input"].includes(ticket.state);
   if (quick === "done") return ticket.state === "done" || ticket.state === "pr_ready";
   return jobState(ticket, running) === quick;
 }

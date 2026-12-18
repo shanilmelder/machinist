@@ -732,7 +732,8 @@ const maxReason = 500
 
 // sync tells the tracker what happened to each job, once: In Progress when it
 // starts, the pull request when there is one, Done when it merges, a comment
-// when it closes, and the reason when the job fails.
+// when it closes, the question when the job asks a person something, and the
+// reason when the job fails.
 // A job whose issue has left In Progress or Machinist is cancelled.
 func (p *Poller) sync(ctx context.Context) error {
 	name := p.Tracker.Name()
@@ -813,6 +814,16 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 			return fmt.Errorf("report the result: %w", err)
 		}
 	}
+	if job.State == tickets.StateNeedsInput && job.PRNumber == 0 {
+		question, err := p.Store.LatestMessage(ctx, job.TicketID)
+		if err != nil {
+			return err
+		}
+		comment := questionComment(job.TicketID, question, p.PublicURL)
+		if err := report(tickets.ReportFinished, func() error { return p.Tracker.Return(ctx, issue, comment) }); err != nil {
+			return fmt.Errorf("ask for input: %w", err)
+		}
+	}
 	if job.State == tickets.StateFailed {
 		reason, err := p.Store.LatestMessage(ctx, job.TicketID)
 		if err != nil {
@@ -836,6 +847,27 @@ func clip(text, fallback string) string {
 		return string(runes[:maxReason-1]) + "…"
 	}
 	return text
+}
+
+// maxQuestion bounds the question Machinist writes on an issue: longer than a
+// failure reason, because the person answers it there.
+const maxQuestion = 4000
+
+// questionComment builds the comment posted to a tracker when a job stops to
+// ask a person something. A reply to it runs the job again.
+func questionComment(ticketID, question, publicURL string) string {
+	question = strings.TrimSpace(question)
+	if question == "" {
+		question = "The job stopped to ask a person something."
+	}
+	if runes := []rune(question); len(runes) > maxQuestion {
+		question = string(runes[:maxQuestion-1]) + "…"
+	}
+	comment := "Machinist needs your input before it goes on.\n\n" + question + "\n\nReply here with your answer, and it will run again."
+	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
+		comment += " Or answer in Machinist: " + base + "/#/jobs/" + url.PathEscape(ticketID)
+	}
+	return comment
 }
 
 // gateComment builds the comment posted to a tracker when a job pauses at an

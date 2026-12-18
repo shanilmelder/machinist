@@ -294,6 +294,8 @@ func TestReportRows(t *testing.T) {
 		{"no change with an open PR", succeed("no_change", "Left open: needs a decision"), found, tickets.StatePRReady, "Left open: needs a decision"},
 		{"no change with a merged PR", succeed("no_change", "Merged"), &PR{Number: 42, Merged: true}, tickets.StateDone, "Merged"},
 		{"no change with a closed PR", succeed("no_change", "Closed"), &PR{Number: 42, Closed: true}, tickets.StateDone, "Closed"},
+		{"needs input", succeed("needs_input", "Which API?"), nil, tickets.StateNeedsInput, "Which API?"},
+		{"needs input with an open PR", succeed("needs_input", "Which API?"), found, tickets.StatePRReady, "Which API?"},
 		{"failed report", succeed("failed", "Tests cannot run"), nil, tickets.StateFailed, "Tests cannot run"},
 		{"no report", protocol.Completion{State: tickets.RunSucceeded}, nil, tickets.StateFailed, "The run ended without a report: succeeded"},
 		{"malformed report", succeed("complete", "old"), nil, tickets.StateFailed, "The run ended without a report: report outcome"},
@@ -454,7 +456,7 @@ func TestALostRunnerIsRetriedAtMostThreeTimes(t *testing.T) {
 }
 
 func TestEveryJobEndsDoneOrFailed(t *testing.T) {
-	for _, outcome := range []string{"pr_ready", "no_change", "failed"} {
+	for _, outcome := range []string{"pr_ready", "no_change", "needs_input", "failed"} {
 		e := newEngine(t)
 		e.FindPR = func(context.Context, string, string) (*PR, error) { return &PR{Number: 1}, nil }
 		ticket := newTicket(t, e, "api")
@@ -469,10 +471,10 @@ func TestEveryJobEndsDoneOrFailed(t *testing.T) {
 	e := newEngine(t)
 	newTicket(t, e, "api")
 	request := assignRun(t, e)
-	if err := e.Complete(t.Context(), request.RunID, succeed("needs_input", "Which API?")); err != nil {
+	if err := e.Complete(t.Context(), request.RunID, succeed("needs_you", "Which API?")); err != nil {
 		t.Fatal(err)
 	}
-	if message := lastMessage(t, e, request.TicketID); !strings.Contains(message, "report outcome \"needs_input\" is not one of") {
+	if message := lastMessage(t, e, request.TicketID); !strings.Contains(message, "report outcome \"needs_you\" is not one of") {
 		t.Fatalf("message = %q", message)
 	}
 }
