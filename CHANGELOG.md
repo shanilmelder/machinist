@@ -46,6 +46,12 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- Sign in through Auth0. With `auth.auth0` on, Auth0 is the only way people sign in, and it
+  gives each person their Machinist role from their Auth0 roles, and with `teams_claim` their
+  teams, again at every sign-in. Invites are by email and still needed; existing members are
+  matched by their verified email at their first Auth0 sign-in; signing out of Machinist signs
+  out of Auth0 too. `auth.bootstrap_admin` takes `email:<address>`. See
+  [Sign in with Auth0](docs/sign-in.md#sign-in-with-auth0)
 - Teams: several groups can share one Machinist without working on each other's issues. An
   admin makes teams on **Settings → Teams**, each with a label such as `team:video`, and puts
   people in them; one person can be in several. With teams on, an issue on GitHub or Azure

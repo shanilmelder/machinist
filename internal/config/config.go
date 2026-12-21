@@ -389,6 +389,9 @@ const (
 	// Microsoft sign-in, through an app registration in Microsoft Entra ID.
 	MicrosoftOAuthClientIDEnv     = "MICROSOFT_OAUTH_CLIENT_ID"
 	MicrosoftOAuthClientSecretEnv = "MICROSOFT_OAUTH_CLIENT_SECRET"
+	// Auth0 sign-in, through a Regular Web Application in an Auth0 tenant.
+	Auth0ClientIDEnv     = "AUTH0_CLIENT_ID"
+	Auth0ClientSecretEnv = "AUTH0_CLIENT_SECRET"
 	// SecretKeyEnv holds the key that seals the tokens people link to their
 	// accounts; see the secretbox package.
 	SecretKeyEnv = "MACHINIST_SECRET_KEY"
@@ -423,6 +426,59 @@ func (m AuthMicrosoft) AllowsTenant(tenant string) bool {
 	return false
 }
 
+// DefaultAuth0RolesClaim is the ID token claim Machinist reads a person's
+// Auth0 roles from, unless auth.auth0.roles_claim names another. An Auth0
+// Action adds it; Auth0 keeps unnamespaced custom claims out of ID tokens.
+const DefaultAuth0RolesClaim = "https://machinist/roles"
+
+// machinistRoles ranks Machinist's roles: a person with several gets the most.
+var machinistRoles = map[string]int{"viewer": 1, "member": 2, "admin": 3}
+
+// AuthAuth0 configures signing in through Auth0. It is then the only way
+// people sign in, and Auth0 decides their role, and their teams when
+// TeamsClaim is set, again at every sign-in. Machinist still lets in only
+// people an admin invited.
+type AuthAuth0 struct {
+	Enabled bool `yaml:"enabled"`
+	// Domain is the tenant's domain, such as acme.eu.auth0.com, or its custom
+	// domain when it has one.
+	Domain string `yaml:"domain"`
+	// RolesClaim is the ID token claim that lists the person's Auth0 roles.
+	RolesClaim string `yaml:"roles_claim"`
+	// Roles maps Auth0 role names to Machinist roles: admin, member or
+	// viewer. Empty, the Auth0 roles named admin, member and viewer count.
+	Roles map[string]string `yaml:"roles"`
+	// TeamsClaim, when set, is the ID token claim that lists the Machinist
+	// teams, by name or label, the person is in. Machinist's teams then take
+	// their members from Auth0 alone.
+	TeamsClaim   string `yaml:"teams_claim"`
+	ClientID     string `yaml:"-"`
+	ClientSecret string `yaml:"-"`
+}
+
+// Role is the Machinist role the person's Auth0 roles give them, the
+// greatest if several do, or "" if none does.
+func (a AuthAuth0) Role(auth0Roles []string) string {
+	best := ""
+	for _, name := range auth0Roles {
+		name = strings.ToLower(strings.TrimSpace(name))
+		role := name
+		if len(a.Roles) > 0 {
+			role = a.Roles[name]
+		}
+		if machinistRoles[role] > machinistRoles[best] {
+			best = role
+		}
+	}
+	return best
+}
+
+// ManagesRoles reports whether Auth0 decides people's roles.
+func (a AuthAuth0) ManagesRoles() bool { return a.Enabled }
+
+// ManagesTeams reports whether Auth0 decides who is in which team.
+func (a AuthAuth0) ManagesTeams() bool { return a.Enabled && a.TeamsClaim != "" }
+
 // AuthPassword configures signing in with an email address and a password.
 // People get a password through an email invite, or set one on My Account.
 type AuthPassword struct {
@@ -443,21 +499,24 @@ type Auth struct {
 	DisableTokenSignin *bool `yaml:"disable_token_signin"`
 	// AllowTokenOnlyPublic explicitly permits token-only auth on a non-loopback public_url.
 	AllowTokenOnlyPublic bool `yaml:"allow_token_only_public"`
-	// BootstrapAdmin names the one-time initial admin in "github:<login>" format.
+	// BootstrapAdmin names the one-time initial admin: "github:<login>", or
+	// "email:<address>" for the first Auth0 sign-in with that verified email.
 	// MACHINIST_BOOTSTRAP_ADMIN overrides the YAML value when set.
 	BootstrapAdmin string        `yaml:"bootstrap_admin"`
 	GitHub         AuthGitHub    `yaml:"github"`
 	Microsoft      AuthMicrosoft `yaml:"microsoft"`
 	Password       AuthPassword  `yaml:"password"`
+	Auth0          AuthAuth0     `yaml:"auth0"`
 	// SecretKey seals the tokens people link to their accounts, read from
 	// MACHINIST_SECRET_KEY. Empty turns linking tokens off.
 	SecretKey string `yaml:"-"`
 }
 
 // PeopleSignIn reports whether people sign in with an account of their own,
-// GitHub, Microsoft or an email and password, rather than only with tokens.
+// GitHub, Microsoft, Auth0 or an email and password, rather than only with
+// tokens.
 func (a Auth) PeopleSignIn() bool {
-	return a.GitHub.Enabled || a.Microsoft.Enabled || a.Password.Enabled
+	return a.GitHub.Enabled || a.Microsoft.Enabled || a.Password.Enabled || a.Auth0.Enabled
 }
 
 // TokenSigninEnabled reports whether POST /api/v1/session accepts operator tokens.
@@ -476,6 +535,9 @@ func (a Auth) CheckCredentials() error {
 	}
 	if a.Microsoft.Enabled && (a.Microsoft.ClientID == "" || a.Microsoft.ClientSecret == "") {
 		return fmt.Errorf("auth.microsoft: set both %s and %s when auth.microsoft.enabled is true", MicrosoftOAuthClientIDEnv, MicrosoftOAuthClientSecretEnv)
+	}
+	if a.Auth0.Enabled && (a.Auth0.ClientID == "" || a.Auth0.ClientSecret == "") {
+		return fmt.Errorf("auth.auth0: set both %s and %s when auth.auth0.enabled is true", Auth0ClientIDEnv, Auth0ClientSecretEnv)
 	}
 	return nil
 }
@@ -716,7 +778,14 @@ func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 	auth.GitHub.ClientSecret = strings.TrimSpace(getenv(GitHubOAuthClientSecretEnv))
 	auth.Microsoft.ClientID = strings.TrimSpace(getenv(MicrosoftOAuthClientIDEnv))
 	auth.Microsoft.ClientSecret = strings.TrimSpace(getenv(MicrosoftOAuthClientSecretEnv))
+	auth.Auth0.ClientID = strings.TrimSpace(getenv(Auth0ClientIDEnv))
+	auth.Auth0.ClientSecret = strings.TrimSpace(getenv(Auth0ClientSecretEnv))
 	auth.SecretKey = strings.TrimSpace(getenv(SecretKeyEnv))
+	auth0, err := applyAuth0Defaults(auth)
+	if err != nil {
+		return Auth{}, err
+	}
+	auth.Auth0 = auth0
 	for i, tenant := range auth.Microsoft.Tenants {
 		tenant = strings.ToLower(strings.TrimSpace(tenant))
 		if !tenantID.MatchString(tenant) {
@@ -732,14 +801,65 @@ func applyAuthDefaults(auth Auth, getenv func(string) string) (Auth, error) {
 	}
 	if auth.BootstrapAdmin != "" {
 		lower := strings.ToLower(auth.BootstrapAdmin)
+		if address, ok := strings.CutPrefix(lower, "email:"); ok {
+			address = strings.TrimSpace(address)
+			if !strings.Contains(address, "@") || strings.ContainsAny(address, " \t\r\n/") {
+				return Auth{}, errors.New(`auth.bootstrap_admin must be in "github:<login>" or "email:<address>" format`)
+			}
+			auth.BootstrapAdmin = "email:" + address
+			return auth, nil
+		}
 		login, ok := strings.CutPrefix(lower, "github:")
 		login = strings.TrimSpace(login)
 		if !ok || login == "" || strings.ContainsAny(login, " \t\r\n/") {
-			return Auth{}, errors.New(`auth.bootstrap_admin must be in "github:<login>" format`)
+			return Auth{}, errors.New(`auth.bootstrap_admin must be in "github:<login>" or "email:<address>" format`)
 		}
 		auth.BootstrapAdmin = "github:" + login
 	}
 	return auth, nil
+}
+
+// auth0Domain is an Auth0 tenant's host name, with a port for tests.
+var auth0Domain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]+)?$`)
+
+// applyAuth0Defaults checks auth.auth0 and fills in its defaults.
+func applyAuth0Defaults(auth Auth) (AuthAuth0, error) {
+	a := auth.Auth0
+	if !a.Enabled {
+		return a, nil
+	}
+	if auth.GitHub.Enabled || auth.Microsoft.Enabled || auth.Password.Enabled {
+		return AuthAuth0{}, errors.New("auth.auth0: with Auth0 on, people sign in only through Auth0; turn off auth.github, auth.microsoft and auth.password (add those connections in Auth0 instead)")
+	}
+	domain := strings.ToLower(strings.TrimSpace(a.Domain))
+	domain = strings.TrimPrefix(domain, "https://")
+	domain = strings.TrimRight(domain, "/")
+	if !auth0Domain.MatchString(domain) {
+		return AuthAuth0{}, fmt.Errorf("auth.auth0.domain: %q is not a domain; give the tenant's, such as acme.eu.auth0.com, or its custom domain", a.Domain)
+	}
+	a.Domain = domain
+	a.RolesClaim = strings.TrimSpace(a.RolesClaim)
+	if a.RolesClaim == "" {
+		a.RolesClaim = DefaultAuth0RolesClaim
+	}
+	a.TeamsClaim = strings.TrimSpace(a.TeamsClaim)
+	if a.TeamsClaim != "" && a.TeamsClaim == a.RolesClaim {
+		return AuthAuth0{}, errors.New("auth.auth0: roles_claim and teams_claim must be different claims")
+	}
+	roles := make(map[string]string, len(a.Roles))
+	for name, role := range a.Roles {
+		key := strings.ToLower(strings.TrimSpace(name))
+		role = strings.ToLower(strings.TrimSpace(role))
+		if key == "" {
+			return AuthAuth0{}, errors.New("auth.auth0.roles: an Auth0 role name is empty")
+		}
+		if machinistRoles[role] == 0 {
+			return AuthAuth0{}, fmt.Errorf("auth.auth0.roles: %q maps to %q; use admin, member or viewer", name, role)
+		}
+		roles[key] = role
+	}
+	a.Roles = roles
+	return a, nil
 }
 
 func applyGitHubIssuesDefaults(ghIssues GitHubIssues, getenv func(string) string) (GitHubIssues, error) {

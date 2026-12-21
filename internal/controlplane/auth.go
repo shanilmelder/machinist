@@ -329,9 +329,16 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request, _ string) {
-	if p, ok := principalFromRequest(r); ok && p.SessionID != "" {
+	p, ok := principalFromRequest(r)
+	if ok && p.SessionID != "" {
 		_ = s.store.RevokeSession(r.Context(), p.SessionID)
 	}
 	s.setSessionCookie(w, r, "", -time.Second)
+	// A member who came in through Auth0 is signed out of it too: the browser
+	// goes on to logout_url.
+	if cfg := s.state().config; cfg.Auth.Auth0.Enabled && ok && p.UserID != "" {
+		writeJSON(w, http.StatusOK, map[string]string{"logout_url": s.auth0LogoutURL(cfg)})
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

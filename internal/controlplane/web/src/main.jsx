@@ -210,7 +210,13 @@ function App() {
     if (signingOut) return;
     setSigningOut(true);
     try {
-      await api("/api/v1/session", { method: "DELETE" }).catch(() => {});
+      const reply = await api("/api/v1/session", { method: "DELETE" }).catch(() => null);
+      // Signed in through Auth0, the browser signs out of Auth0 too, which
+      // brings it back here signed out.
+      if (reply?.logout_url) {
+        window.location.assign(reply.logout_url);
+        return;
+      }
       signedOut();
     } finally {
       setSigningOut(false);

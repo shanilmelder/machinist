@@ -1,16 +1,18 @@
 // What My Account and the sign-in page say about the accounts people sign in
-// and work with: GitHub, Microsoft and Azure DevOps.
+// and work with: GitHub, Microsoft, Auth0 and Azure DevOps.
 
 export const providerNames = {
   password: "Email and password",
   github: "GitHub",
   microsoft: "Microsoft",
+  auth0: "Auth0",
   azure_devops: "Azure DevOps",
 };
 
 const linkedMessages = {
   github: "GitHub is linked. You can sign in with it too.",
   microsoft: "Your Microsoft account is linked. You can sign in with it too.",
+  auth0: "Your Auth0 account is linked. You can sign in with it too.",
 };
 
 const linkErrors = {
@@ -52,7 +54,7 @@ export function memberHandle(user) {
 export function signInMethods(authStatus, invite) {
   const methods = Array.isArray(authStatus?.methods) ? authStatus.methods : [];
   const starts = invite?.start_urls;
-  return ["github", "microsoft"]
+  return ["github", "microsoft", "auth0"]
     .filter(method => methods.includes(method))
     .filter(method => !starts || Boolean(starts[method]))
     .map(method => ({ method, label: `Continue with ${providerNames[method]}`, start: starts?.[method] || `/auth/${method}/start` }));

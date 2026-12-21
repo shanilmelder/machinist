@@ -206,7 +206,7 @@ func (s *Server) listTeams(w http.ResponseWriter, r *http.Request, _ string) {
 		views[i] = teamView{Team: team, ActiveJobs: active[team.ID]}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": on, "teams": views})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": on, "teams": views, "members_managed": s.state().config.Auth.Auth0.ManagesTeams()})
 }
 
 // listMyTeams lists the teams the caller is in, which any member may read
@@ -324,7 +324,19 @@ func (s *Server) deleteTeam(w http.ResponseWriter, r *http.Request, tokenName st
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// teamsFromAuth0 refuses to change a team's members when Auth0 decides them.
+func (s *Server) teamsFromAuth0(w http.ResponseWriter) bool {
+	if !s.state().config.Auth.Auth0.ManagesTeams() {
+		return false
+	}
+	writeError(w, http.StatusConflict, errors.New("team members come from Auth0 on this Machinist; change them there, and they apply at each person's next sign-in"))
+	return true
+}
+
 func (s *Server) addTeamMember(w http.ResponseWriter, r *http.Request, tokenName string) {
+	if s.teamsFromAuth0(w) {
+		return
+	}
 	var req struct {
 		UserID string `json:"user_id"`
 	}
@@ -347,6 +359,9 @@ func (s *Server) addTeamMember(w http.ResponseWriter, r *http.Request, tokenName
 }
 
 func (s *Server) removeTeamMember(w http.ResponseWriter, r *http.Request, tokenName string) {
+	if s.teamsFromAuth0(w) {
+		return
+	}
 	userID := r.PathValue("user")
 	team, err := s.store.RemoveTeamMember(r.Context(), r.PathValue("id"), userID)
 	if err != nil {

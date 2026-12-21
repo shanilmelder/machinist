@@ -97,6 +97,14 @@ github:
 #   microsoft:
 #     enabled: true
 #     tenants: [<your company's tenant ID>]   # optional
+#   # Or through Auth0 alone, which then gives people their roles, and teams if
+#   # teams_claim is set. Turn GitHub, Microsoft and passwords off with it. Needs
+#   # AUTH0_CLIENT_ID and AUTH0_CLIENT_SECRET.
+#   auth0:
+#     enabled: true
+#     domain: <tenant>.auth0.com
+#     roles: { machinist-admin: admin, machinist-member: member, machinist-viewer: viewer }
+#     teams_claim: https://machinist/teams   # optional
 #   # Or with an email address and a password chosen through an email invite.
 #   # People link GitHub and Azure DevOps tokens on My Account, which needs
 #   # MACHINIST_SECRET_KEY.

@@ -141,7 +141,7 @@ func (s *Store) RemovePassword(ctx context.Context, userID string) error {
 		if err != nil {
 			return err
 		}
-		if user.GitHubID == "" && !hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) {
+		if !signInBesides(ctx, tx, user, "password") {
 			return ErrLastSignIn
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM password_resets WHERE user_id = ?`, userID); err != nil {

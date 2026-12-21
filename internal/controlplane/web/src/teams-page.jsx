@@ -32,6 +32,8 @@ export function TeamsPage({ onSignedOut }) {
   );
   const enabled = Boolean(data?.[0]?.enabled);
   const teams = data ? (data[0]?.teams || []) : null;
+  // With Auth0 naming people's teams, membership is not changed here.
+  const membersManaged = Boolean(data?.[0]?.members_managed);
   const people = data ? (data[1]?.members || []).filter(person => !person.disabled_at) : [];
   const [busy, setBusy] = useState("");
   const [actionError, setActionError] = useState("");
@@ -66,6 +68,7 @@ export function TeamsPage({ onSignedOut }) {
     {loadError && <ErrorBanner message={loadError} onRetry={retry} retrying={retrying} />}
     {actionError && <ErrorBanner message={actionError} />}
     {!data && !loadError && <TeamsSkeleton />}
+    {membersManaged && <p className="page-note">Who is in each team comes from Auth0, again every time someone signs in. Make a team here, then name it, or its label, in Auth0.</p>}
 
     {teams && <>
       <section className="panel teams-switch" aria-labelledby="teams-switch-heading">
@@ -93,6 +96,7 @@ export function TeamsPage({ onSignedOut }) {
         team={team}
         people={people}
         busy={busy}
+        membersManaged={membersManaged}
         onUpdate={change => act(`update:${team.id}`, `/api/v1/teams/${encodeURIComponent(team.id)}`, { method: "PATCH", body: change })}
         onDelete={() => act(`delete:${team.id}`, `/api/v1/teams/${encodeURIComponent(team.id)}`, { method: "DELETE" })}
         onAdd={userID => act(`add:${team.id}`, `/api/v1/teams/${encodeURIComponent(team.id)}/members`, { method: "POST", body: { user_id: userID } })}
@@ -140,7 +144,7 @@ function NewTeamForm({ busy, onCreate }) {
   </section>;
 }
 
-function TeamCard({ team, people, busy, onUpdate, onDelete, onAdd, onRemove }) {
+function TeamCard({ team, people, busy, membersManaged, onUpdate, onDelete, onAdd, onRemove }) {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(team.name);
   const [label, setLabel] = useState(team.label);
@@ -216,7 +220,9 @@ function TeamCard({ team, people, busy, onUpdate, onDelete, onAdd, onRemove }) {
     {confirmDelete && !editing && <p className="field-hint">Its ended jobs stay, and only admins see them from then on.</p>}
 
     <h3 className="label team-card-members-label"><UsersRound className="size-3.5" aria-hidden="true" /> Members</h3>
-    {members.length === 0 && <p className="page-note">Nobody yet. Only admins can start or see this team's work until you add people.</p>}
+    {members.length === 0 && <p className="page-note">{membersManaged
+      ? <>Nobody yet. People join when Auth0 names this team, by its name or <code>{team.label}</code>, at their sign-in.</>
+      : "Nobody yet. Only admins can start or see this team's work until you add people."}</p>}
     {members.length > 0 && <ul className="team-card-members">
       {members.map(person => {
         const removing = busy === `remove:${team.id}:${person.id}`;
@@ -226,13 +232,13 @@ function TeamCard({ team, people, busy, onUpdate, onDelete, onAdd, onRemove }) {
             <strong>{memberName(person)}</strong>
             <span className="ticket-meta">{memberHandle(person)}{person.role === "admin" ? " · Admin" : person.role === "viewer" ? " · Viewer" : ""}</span>
           </div>
-          <Button size="sm" variant="ghost" disabled={Boolean(busy)} aria-busy={removing || undefined} aria-label={`Remove ${memberName(person)} from ${team.name}`} onClick={() => onRemove(person.id)}>
+          {!membersManaged && <Button size="sm" variant="ghost" disabled={Boolean(busy)} aria-busy={removing || undefined} aria-label={`Remove ${memberName(person)} from ${team.name}`} onClick={() => onRemove(person.id)}>
             {removing ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <X className="size-3.5" aria-hidden="true" />}
-          </Button>
+          </Button>}
         </li>;
       })}
     </ul>}
-    {others.length > 0 && <form className="team-card-add" onSubmit={add}>
+    {!membersManaged && others.length > 0 && <form className="team-card-add" onSubmit={add}>
       <label className="sr-only" htmlFor={`${team.id}-add`}>Add a member to {team.name}</label>
       <Select id={`${team.id}-add`} value={adding} onChange={setAdding} disabled={busyTeam}>
         <option value="">Add a member…</option>

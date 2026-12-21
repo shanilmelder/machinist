@@ -188,6 +188,8 @@ export function TeamPage({ onSignedOut }) {
   );
   const members = data ? (data[0]?.members || []) : null;
   const invites = data ? (data[1]?.invites || []) : null;
+  // With Auth0 on, roles come from it, and people are invited by email.
+  const rolesManaged = Boolean(data?.[0]?.roles_managed);
   const loading = !data && !loadError;
   const [actionError, setActionError] = useState("");
   const [busyAction, setBusyAction] = useState(null);
@@ -202,6 +204,7 @@ export function TeamPage({ onSignedOut }) {
 
   useEffect(() => () => { window.clearTimeout(copyTimer.current); }, []);
 
+  const byGitHub = !rolesManaged && targetType === "github";
   const activeAdminCount = (members || []).filter(m => m.role === "admin" && !m.disabled_at).length;
   const anyRowBusy = Boolean(busyAction);
 
@@ -230,9 +233,9 @@ export function TeamPage({ onSignedOut }) {
     setCopied(false);
     setCopyError("");
     try {
-      const body = targetType === "github"
-        ? { role: inviteRole, github_login: val }
-        : { role: inviteRole, email: val };
+      const body = rolesManaged
+        ? { email: val }
+        : targetType === "github" ? { role: inviteRole, github_login: val } : { role: inviteRole, email: val };
       const created = await api("/api/v1/team/invites", { method: "POST", body });
       setInviteBanner(inviteResult(created));
       setTargetValue("");
@@ -308,7 +311,9 @@ export function TeamPage({ onSignedOut }) {
   return <>
     <SettingsHead
       title="Members"
-      sub="Invite people, manage roles, and revoke access without redeploying. Put members in teams on the Teams page."
+      sub={rolesManaged
+        ? "Invite people and revoke access without redeploying. Their roles come from Auth0. Put members in teams on the Teams page."
+        : "Invite people, manage roles, and revoke access without redeploying. Put members in teams on the Teams page."}
       refreshing={Boolean(data && refreshing)}
     />
 
@@ -319,27 +324,31 @@ export function TeamPage({ onSignedOut }) {
       <h2 id="team-invite-heading" className="label"><UserPlus className="size-3.5" aria-hidden="true" /> Invite member</h2>
       <form className="team-invite-form" onSubmit={createInvite}>
         <div className="team-invite-fields">
-          <label className="sr-only" htmlFor="invite-target-type">Target type</label>
-          <Select id="invite-target-type" value={targetType} onChange={setTargetType} disabled={creating}>
-            <option value="github">GitHub username</option>
-            <option value="email">Email</option>
-          </Select>
-          <label className="sr-only" htmlFor="invite-target-value">{targetType === "github" ? "GitHub username" : "Email address"}</label>
+          {!rolesManaged && <>
+            <label className="sr-only" htmlFor="invite-target-type">Target type</label>
+            <Select id="invite-target-type" value={targetType} onChange={setTargetType} disabled={creating}>
+              <option value="github">GitHub username</option>
+              <option value="email">Email</option>
+            </Select>
+          </>}
+          <label className="sr-only" htmlFor="invite-target-value">{byGitHub ? "GitHub username" : "Email address"}</label>
           <input
             id="invite-target-value"
             className="field-control"
-            type={targetType === "email" ? "email" : "text"}
-            placeholder={targetType === "github" ? "octocat" : "alice@company.com"}
+            type={byGitHub ? "text" : "email"}
+            placeholder={byGitHub ? "octocat" : "alice@company.com"}
             value={targetValue}
             onChange={e => setTargetValue(e.target.value)}
             disabled={creating}
           />
-          <label className="sr-only" htmlFor="invite-role">Role</label>
-          <Select id="invite-role" value={inviteRole} onChange={setInviteRole} disabled={creating}>
-            <option value="member">Member</option>
-            <option value="viewer">Viewer</option>
-            <option value="admin">Admin</option>
-          </Select>
+          {!rolesManaged && <>
+            <label className="sr-only" htmlFor="invite-role">Role</label>
+            <Select id="invite-role" value={inviteRole} onChange={setInviteRole} disabled={creating}>
+              <option value="member">Member</option>
+              <option value="viewer">Viewer</option>
+              <option value="admin">Admin</option>
+            </Select>
+          </>}
           <Button type="submit" disabled={creating || !targetValue.trim()} aria-busy={creating || undefined}>
             {creating && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
             {creating ? "Creating" : "Create invite"}
@@ -370,6 +379,7 @@ export function TeamPage({ onSignedOut }) {
     <section className="panel" aria-labelledby="team-members-heading">
       <h2 id="team-members-heading" className="label"><Shield className="size-3.5" aria-hidden="true" /> Members</h2>
       {loading && <TeamMembersSkeleton />}
+      {rolesManaged && members && members.length > 0 && <p className="page-note">Each person's role comes from their Auth0 roles, again every time they sign in. To change a role, change it in Auth0.</p>}
       {members && members.length === 0 && <p className="page-note">No GitHub team members yet. Create an invite above or configure <code>auth.bootstrap_admin</code>.</p>}
       {members && members.length > 0 && <div className="table-scroll">
         <table className="data-table">
@@ -394,22 +404,24 @@ export function TeamPage({ onSignedOut }) {
                   </div>
                 </td>
                 <td>
-                  <div className="team-role-cell">
-                    <Select
-                      aria-label={`Role for ${member.github_login || member.email || member.id}`}
-                      aria-busy={updatingRole || undefined}
-                      className="role-select"
-                      value={member.role}
-                      disabled={anyRowBusy || isSoleAdmin}
-                      title={isSoleAdmin ? "At least one active admin is required" : undefined}
-                      onChange={role => updateMember(member.id, { role }, "role")}
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="member">Member</option>
-                      <option value="viewer">Viewer</option>
-                    </Select>
-                    {updatingRole && <LoaderCircle className="size-3.5 state-working text-muted-foreground" aria-hidden="true" />}
-                  </div>
+                  {rolesManaged
+                    ? <span className={roleBadgeClass(member.role)}>{displayRole(member.role)}</span>
+                    : <div className="team-role-cell">
+                      <Select
+                        aria-label={`Role for ${member.github_login || member.email || member.id}`}
+                        aria-busy={updatingRole || undefined}
+                        className="role-select"
+                        value={member.role}
+                        disabled={anyRowBusy || isSoleAdmin}
+                        title={isSoleAdmin ? "At least one active admin is required" : undefined}
+                        onChange={role => updateMember(member.id, { role }, "role")}
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="member">Member</option>
+                        <option value="viewer">Viewer</option>
+                      </Select>
+                      {updatingRole && <LoaderCircle className="size-3.5 state-working text-muted-foreground" aria-hidden="true" />}
+                    </div>}
                 </td>
                 <td><span className={isDisabled ? "pill pill-warning" : "pill pill-success"}>{isDisabled ? "Disabled" : "Active"}</span></td>
                 <td className="ticket-meta">{member.last_seen_at ? relativeTime(member.last_seen_at) : "Never"}</td>
@@ -450,7 +462,9 @@ export function TeamPage({ onSignedOut }) {
               const revoking = rowBusy && busyAction.kind === "revoke";
               return <tr key={inv.id} data-invite={inv.id}>
                 <td><code>{target}</code></td>
-                <td><span className={roleBadgeClass(inv.role)}>{displayRole(inv.role)}</span></td>
+                <td>{rolesManaged
+                  ? <span className="ticket-meta">From Auth0</span>
+                  : <span className={roleBadgeClass(inv.role)}>{displayRole(inv.role)}</span>}</td>
                 <td className="ticket-meta">{dayLabel(inv.expires_at)}</td>
                 <td className="team-actions-cell">
                   <div className="team-actions">

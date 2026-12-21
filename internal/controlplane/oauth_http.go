@@ -96,6 +96,9 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 	if cfg.Auth.Microsoft.Enabled {
 		methods = append(methods, "microsoft")
 	}
+	if cfg.Auth.Auth0.Enabled {
+		methods = append(methods, "auth0")
+	}
 	resetByEmail := false
 	if cfg.Auth.Password.Enabled {
 		methods = append(methods, "password")
@@ -249,9 +252,12 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 	if cfg.Auth.GitHub.Enabled {
 		starts["github"] = "/auth/github/start"
 	}
-	// Only an email invite takes a Microsoft account.
+	// Only an email invite takes a Microsoft or Auth0 account.
 	if cfg.Auth.Microsoft.Enabled && inv.GitHubLogin == "" {
 		starts["microsoft"] = "/auth/microsoft/start"
+	}
+	if cfg.Auth.Auth0.Enabled && inv.GitHubLogin == "" {
+		starts["auth0"] = "/auth/auth0/start"
 	}
 	// Only an email invite takes a password: following its link proves the
 	// person holds the address they will sign in with.
@@ -262,6 +268,8 @@ func (s *Server) prepareInvite(w http.ResponseWriter, r *http.Request) {
 		"start_url":   starts["github"],
 		"start_urls":  starts,
 		"password":    cfg.Auth.Password.Enabled && inv.GitHubLogin == "",
+		// Auth0 gives the role at sign-in, whatever the invite said.
+		"roles_managed": cfg.Auth.Auth0.ManagesRoles(),
 	}
 	if inv.GitHubLogin == "" {
 		reply["email"] = inv.Email

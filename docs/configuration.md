@@ -89,7 +89,12 @@ github:
 | `auth.github.enabled` | Turn on GitHub OAuth sign-in for people. Needs `GITHUB_OAUTH_CLIENT_ID` and `GITHUB_OAUTH_CLIENT_SECRET` in the environment |
 | `auth.disable_token_signin` | Turn off token sign-in at `POST /api/v1/session`. Defaults to `true` when people sign in with GitHub, Microsoft or a password, and `false` otherwise |
 | `auth.allow_token_only_public` | Allow token-only sign-in when `public_url` is not loopback. Defaults to `false` |
-| `auth.bootstrap_admin` | First admin account in `github:<login>` format. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
+| `auth.bootstrap_admin` | First admin account: `github:<login>`, or `email:<address>` for the first Auth0 sign-in with that verified email. Overridden by `MACHINIST_BOOTSTRAP_ADMIN`. Inert after the first admin signs in |
+| `auth.auth0.enabled` | Turn on [Auth0 sign-in](sign-in.md#sign-in-with-auth0), as the only way people sign in: `auth.github`, `auth.microsoft` and `auth.password` must be off. Needs `AUTH0_CLIENT_ID` and `AUTH0_CLIENT_SECRET` in the environment |
+| `auth.auth0.domain` | The Auth0 tenant's domain, such as `acme.eu.auth0.com`, or its custom domain |
+| `auth.auth0.roles_claim` | The ID token claim listing the person's Auth0 roles. Default `https://machinist/roles` |
+| `auth.auth0.roles` | Map of Auth0 role names to Machinist roles (`admin`, `member`, `viewer`). Empty: Auth0 roles named `admin`, `member` and `viewer` count. A person with several gets the greatest; one with none cannot sign in |
+| `auth.auth0.teams_claim` | Optional. The ID token claim listing the person's Machinist teams, by name or label. Set, teams take their members from Auth0 alone, at each sign-in |
 | `auth.microsoft.enabled` | Turn on [Microsoft sign-in](sign-in.md#sign-in-with-microsoft) for people. Needs `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in the environment. People join through an email invite's link |
 | `auth.password.enabled` | Turn on [email and password sign-in](sign-in.md#sign-in-with-an-email-and-password). People choose a password through an email invite's link, or add one on My Account. Reset links go out by email when a mail server is set up, or come from `machinist user reset-password` |
 | `auth.microsoft.tenants` | Optional. The tenant IDs whose accounts may sign in with Microsoft. `9188040d-6c67-4c5b-b112-36a304b66dad` stands for personal Microsoft accounts. Empty lets any account try |
@@ -249,7 +254,8 @@ and can do both; replace it with one of each.
 
 Every route needs `Authorization: Bearer <token>` or the sign-in cookie, except `GET /healthz`,
 `GET /api/v1/auth/status`, `GET /auth/github/start`, `GET /auth/github/callback`,
-`GET /auth/microsoft/start`, `GET /auth/microsoft/callback`, `POST /api/v1/invites/prepare`,
+`GET /auth/microsoft/start`, `GET /auth/microsoft/callback`, `GET /auth/auth0/start`,
+`GET /auth/auth0/callback`, `POST /api/v1/invites/prepare`,
 `POST /api/v1/session`, the password routes below, and static assets. See the [design](designs/machinist-redesign.md#access)
 for the routes.
 
@@ -264,10 +270,14 @@ token with `POST /api/v1/me/linked-accounts/{github|azure-devops}` and `{"token"
 "email": "..."}` (the email is optional, and must be the account's; an Azure DevOps token also
 takes `"organization"`, which defaults to `azure_devops.organization`), sets or changes their
 password with `PUT /api/v1/me/password` and `{"email", "current_password", "password"}`, and
-removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-token|microsoft|azure-devops}`
+removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-token|microsoft|auth0|azure-devops}`
 (`azure-devops?organization=<name>` removes one organization's token; without it, all).
-`GET /auth/github/start?link=1` and `GET /auth/microsoft/start?link=1` link a GitHub or
-Microsoft account to the signed-in person.
+`GET /auth/github/start?link=1`, `GET /auth/microsoft/start?link=1` and
+`GET /auth/auth0/start?link=1` link a GitHub, Microsoft or Auth0 account to the signed-in
+person. With Auth0 on, `DELETE /api/v1/session` answers `{"logout_url"}` for a signed-in member:
+the browser goes there to sign out of Auth0 too. Changing a role with
+`PATCH /api/v1/team/members/{id}`, and a team's members with `POST /api/v1/teams/{id}/members`
+and `DELETE /api/v1/teams/{id}/members/{user}`, answer `409` when Auth0 decides them.
 
 An admin reads the mail server invites go through at `GET /api/v1/settings/email`, sets it
 with `PUT /api/v1/settings/email` and `{"smtp_host", "smtp_port", "from", "username",

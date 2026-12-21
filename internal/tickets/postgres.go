@@ -658,6 +658,16 @@ var postgresMigrations = []postgresMigration{
   PRIMARY KEY (ticket_id, gate_round, team_id))`,
 		},
 	},
+	{
+		// Signing in through Auth0.
+		version: 30,
+		statements: []string{
+			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
+			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft', 'mcp', 'auth0'))`,
+			`ALTER TABLE linked_accounts DROP CONSTRAINT IF EXISTS linked_accounts_provider_check`,
+			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_check CHECK (provider IN ('github', 'microsoft', 'azure_devops', 'auth0'))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

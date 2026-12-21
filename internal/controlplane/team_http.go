@@ -35,8 +35,11 @@ func (s *Server) listTeamMembers(w http.ResponseWriter, r *http.Request, _ strin
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"members": members})
+	writeJSON(w, http.StatusOK, map[string]any{"members": members, "roles_managed": s.state().config.Auth.Auth0.ManagesRoles()})
 }
+
+// errRolesFromAuth0 refuses a change Auth0 owns.
+var errRolesFromAuth0 = errors.New("roles come from Auth0 on this Machinist; change the person's roles in Auth0, and the new role applies at their next sign-in")
 
 func (s *Server) updateTeamMember(w http.ResponseWriter, r *http.Request, tokenName string) {
 	id := r.PathValue("id")
@@ -53,6 +56,10 @@ func (s *Server) updateTeamMember(w http.ResponseWriter, r *http.Request, tokenN
 	}
 	if req.Role != nil && !tickets.ValidUserRole(*req.Role) {
 		writeError(w, http.StatusBadRequest, errors.New("role must be admin, member, or viewer"))
+		return
+	}
+	if req.Role != nil && s.state().config.Auth.Auth0.ManagesRoles() {
+		writeError(w, http.StatusConflict, errRolesFromAuth0)
 		return
 	}
 
@@ -110,6 +117,17 @@ func (s *Server) createTeamInvite(w http.ResponseWriter, r *http.Request, tokenN
 	if createdBy == "" {
 		createdBy = actorName
 	}
+	if auth0 := s.state().config.Auth.Auth0; auth0.Enabled {
+		if strings.TrimSpace(req.GitHubLogin) != "" {
+			writeError(w, http.StatusBadRequest, errors.New("people sign in through Auth0 here; invite them by email address"))
+			return
+		}
+		// The role is Auth0's to give at sign-in; until then the invite
+		// promises the least.
+		if auth0.ManagesRoles() {
+			req.Role = tickets.UserRoleViewer
+		}
+	}
 
 	inv, secret, err := s.store.CreateInvite(r.Context(), strings.TrimSpace(req.Role), req.GitHubLogin, req.Email, createdBy)
 	if errors.Is(err, tickets.ErrInviteConflict) {
@@ -157,7 +175,11 @@ func (s *Server) inviteReply(r *http.Request, inv tickets.Invite, secret, actorI
 	if parsed, err := url.Parse(s.state().config.Server.PublicURL); err == nil {
 		instance = parsed.Host
 	}
-	subject, body := inviteEmail(instance, inv.Role, link, inv.ExpiresAt)
+	role := inv.Role
+	if s.state().config.Auth.Auth0.ManagesRoles() {
+		role = ""
+	}
+	subject, body := inviteEmail(instance, role, s.signInChoices(), link, inv.ExpiresAt)
 	if err := sender.Send(r.Context(), inv.Email, subject, body); err != nil {
 		s.audit(r, "invite.email_failed", actorID, actorName, inv.ID, "failed", slog.String("error", err.Error()))
 		reply["emailed"] = false

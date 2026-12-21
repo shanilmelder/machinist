@@ -171,3 +171,53 @@ test("Member UI passes role through App to Day-1 empty states on Dashboard, Jobs
   assert.equal(document.querySelector('a[href="#/settings/repositories"]'), null, "member must not see admin-only Repositories link");
   assert.equal(document.querySelector('[role="dialog"] button[type="submit"]').disabled, true);
 });
+
+test("With Auth0, Members shows each role as Auth0's and invites by email alone", { timeout: 30000 }, async context => {
+  const members = [
+    { id: "usr_1", role: "admin", github_login: "", name: "Boss", email: "boss@team.example", avatar_url: "", disabled_at: null, last_seen_at: "2026-11-26T12:00:00Z", created_at: "2026-11-01T00:00:00Z" },
+    { id: "usr_2", role: "member", github_login: "", name: "Dev", email: "dev@team.example", avatar_url: "", disabled_at: null, last_seen_at: "2026-11-26T11:00:00Z", created_at: "2026-11-02T00:00:00Z" },
+  ];
+  let invites = [];
+  let sent = null;
+
+  await mountApp(context, {
+    url: "http://localhost/#/settings/team",
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/auth/status") return reply(200, { authenticated: true, methods: ["auth0"], token_signin_enabled: false });
+      if (url === "/api/v1/me") return reply(200, { auth_method: "github", role: "admin", version: "v1.0.0", user: { id: "usr_1", github_login: "", name: "Boss", email: "boss@team.example", avatar_url: "" } });
+      if (url === "/api/v1/setup") return reply(200, { ready: true, checks: [], projects: [] });
+      if (url === "/api/v1/runners") return reply(200, { runners: [], queue: { waiting: 0 } });
+      if (url === "/api/v1/team/members") return reply(200, { members, roles_managed: true });
+      if (url === "/api/v1/team/invites" && (!options.method || options.method === "GET")) return reply(200, { invites });
+      if (url === "/api/v1/team/invites" && options.method === "POST") {
+        sent = JSON.parse(options.body);
+        const inv = { id: "inv_1", role: "viewer", github_login: "", email: sent.email, created_by: "usr_1", expires_at: "2026-12-03T00:00:00Z", created_at: "2026-11-26T12:00:00Z" };
+        invites = [inv];
+        return reply(201, { invite: inv, invite_url: "https://machinist.example.com/#/invite#minv_onetime" });
+      }
+      return reply(404, { error: `unexpected ${url}` });
+    },
+  });
+
+  await eventually(() => assert.ok(document.querySelector('tr[data-member="usr_2"]')));
+  // Roles are shown, not chosen, and the invite form asks for an email only.
+  assert.equal(document.querySelector('select[aria-label^="Role for"]'), null);
+  assert.equal(document.querySelector('tr[data-member="usr_2"] .pill')?.textContent, "Member");
+  assert.equal(document.querySelector("#invite-role"), null);
+  assert.equal(document.querySelector("#invite-target-type"), null);
+  const input = document.querySelector("#invite-target-value");
+  assert.equal(input.type, "email");
+  assert.match(document.body.textContent, /role comes from their Auth0 roles/);
+
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set;
+  await act(async () => {
+    setter.call(input, "new@team.example");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await act(async () => {
+    document.querySelector(".team-invite-form button[type='submit']").click();
+  });
+  await eventually(() => assert.ok(document.querySelector('tr[data-invite="inv_1"]')));
+  assert.deepEqual(sent, { email: "new@team.example" });
+  assert.equal(document.querySelector('tr[data-invite="inv_1"]').textContent.includes("From Auth0"), true);
+});

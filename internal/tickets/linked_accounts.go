@@ -21,6 +21,9 @@ const (
 	// account, which Machinist keeps sealed and their jobs use. The account
 	// itself is the users row's.
 	ProviderGitHub = "github"
+	// ProviderAuth0 is an Auth0 user the person signs in as. Its subject is
+	// Auth0's user ID, such as auth0|65f… or google-oauth2|10….
+	ProviderAuth0 = "auth0"
 )
 
 var (
@@ -255,7 +258,7 @@ func (s *Store) UnlinkGitHub(ctx context.Context, userID string) error {
 		if user.GitHubID == "" {
 			return ErrNotFound
 		}
-		if !hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) && !hasPassword(ctx, tx, userID) {
+		if !signInBesides(ctx, tx, user, ProviderGitHub) {
 			return ErrLastSignIn
 		}
 		// The token was for the account going away.
@@ -273,7 +276,7 @@ func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 	if account.UserID == "" || strings.TrimSpace(account.Subject) == "" {
 		return errors.New("a linked account needs a member and a subject")
 	}
-	if account.Provider != ProviderMicrosoft && account.Provider != ProviderAzureDevOps {
+	if account.Provider != ProviderMicrosoft && account.Provider != ProviderAzureDevOps && account.Provider != ProviderAuth0 {
 		return errors.New("unknown account provider " + account.Provider)
 	}
 	account.Organization = strings.TrimSpace(account.Organization)
@@ -303,16 +306,16 @@ func (s *Store) LinkAccount(ctx context.Context, account LinkedAccount) error {
 }
 
 // UnlinkAccount takes a member's account of provider off theirs. A Microsoft
-// account they sign in with stays unless they can sign in with GitHub or a
-// password.
+// or Auth0 account they sign in with stays unless they have another way to
+// sign in.
 func (s *Store) UnlinkAccount(ctx context.Context, userID, provider string) error {
 	return s.inTx(ctx, func(tx querier) error {
-		if provider == ProviderMicrosoft {
+		if provider == ProviderMicrosoft || provider == ProviderAuth0 {
 			user, err := userInTx(ctx, tx, userID)
 			if err != nil {
 				return err
 			}
-			if user.GitHubID == "" && !hasPassword(ctx, tx, userID) && hasLinkedAccount(ctx, tx, userID, ProviderMicrosoft) {
+			if hasLinkedAccount(ctx, tx, userID, provider) && !signInBesides(ctx, tx, user, provider) {
 				return ErrLastSignIn
 			}
 		}
@@ -461,6 +464,23 @@ func insertLinkedAccount(ctx context.Context, tx querier, account LinkedAccount,
 func hasLinkedAccount(ctx context.Context, tx querier, userID, provider string) bool {
 	var found int
 	return tx.QueryRowContext(ctx, `SELECT 1 FROM linked_accounts WHERE user_id = ? AND provider = ?`, userID, provider).Scan(&found) == nil
+}
+
+// signInBesides reports whether a member can sign in some way other than
+// except: "password", or the provider of a sign-in account.
+func signInBesides(ctx context.Context, tx querier, user User, except string) bool {
+	if except != ProviderGitHub && user.GitHubID != "" {
+		return true
+	}
+	if except != "password" && hasPassword(ctx, tx, user.ID) {
+		return true
+	}
+	for _, provider := range []string{ProviderMicrosoft, ProviderAuth0} {
+		if except != provider && hasLinkedAccount(ctx, tx, user.ID, provider) {
+			return true
+		}
+	}
+	return false
 }
 
 // userInTx reads a member inside a transaction.
