@@ -3,7 +3,6 @@ package controlplane
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -317,11 +316,7 @@ func (s *Server) fetchMicrosoftProfile(ctx context.Context, cfg config.Config, c
 
 // idTokenClaims reads the claims of a JSON Web Token.
 func idTokenClaims(token string) (microsoftClaims, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return microsoftClaims{}, errors.New("microsoft ID token is not a JSON Web Token")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	payload, err := jwtPayload(token)
 	if err != nil {
 		return microsoftClaims{}, fmt.Errorf("microsoft ID token: %w", err)
 	}

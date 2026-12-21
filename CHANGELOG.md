@@ -46,6 +46,18 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- Sign in through Auth0. With `auth.auth0` on, Auth0 is the only way people sign in, and it
+  gives each person their Machinist role from their Auth0 roles, and with `teams_claim` their
+  teams, again at every sign-in. Invites are by email and still needed; existing members are
+  matched by their verified email at their first Auth0 sign-in; signing out of Machinist signs
+  out of Auth0 too. Opening Machinist signed out goes straight to Auth0's login page.
+  `auth.bootstrap_admin` takes `email:<address>`. See
+  [Sign in with Auth0](docs/sign-in.md#sign-in-with-auth0)
+- With `auth.auth0.manage_users`, Machinist keeps its people in Auth0: **Settings → Members**
+  still invites people and sets their roles, and an invite makes the Auth0 user and emails a
+  link to choose a password; roles, teams and disabling are written to Auth0. **Move to Auth0**
+  gives existing members Auth0 users, keeping their history. See
+  [Keep people in Auth0](docs/sign-in.md#keep-people-in-auth0)
 - A Docker runner lends job containers its own `machinist` and agent CLIs, mounted read-only, so
   a project's image needs only its toolchain and no rebuild for a new Machinist release; set
   `docker.lend_tools: false` to use the image's own. The runner also pulls a missing image itself

@@ -114,3 +114,119 @@ auth:
 		})
 	}
 }
+
+func TestAuth0ConfigIsTheOnlySignInAndMapsRoles(t *testing.T) {
+	t.Setenv(Auth0ClientIDEnv, "")
+	t.Setenv(Auth0ClientSecretEnv, "")
+	t.Setenv(BootstrapAdminEnv, "")
+	path := writeTempConfig(t, `
+server:
+  public_url: https://machinist.example.com
+auth:
+  bootstrap_admin: Email:Ada@Example.com
+  auth0:
+    enabled: true
+    domain: https://Acme.EU.auth0.com/
+    roles:
+      Machinist-Admin: Admin
+      engineer: member
+    teams_claim: https://machinist/teams
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Auth.Auth0
+	if a.Domain != "acme.eu.auth0.com" || a.RolesClaim != DefaultAuth0RolesClaim || !a.ManagesRoles() || !a.ManagesTeams() || cfg.Auth.BootstrapAdmin != "email:ada@example.com" {
+		t.Fatalf("auth0 = %+v, bootstrap %q", a, cfg.Auth.BootstrapAdmin)
+	}
+	if !cfg.Auth.PeopleSignIn() || cfg.Auth.TokenSigninEnabled() {
+		t.Fatalf("people sign-in = %v, token sign-in = %v", cfg.Auth.PeopleSignIn(), cfg.Auth.TokenSigninEnabled())
+	}
+	for _, c := range []struct {
+		roles []string
+		want  string
+	}{
+		{nil, ""},
+		{[]string{"contractor"}, ""},
+		{[]string{"engineer"}, "member"},
+		{[]string{"ENGINEER", "machinist-admin"}, "admin"},
+		{[]string{"admin"}, ""}, // only the mapped names count once roles is set
+	} {
+		if got := a.Role(c.roles); got != c.want {
+			t.Errorf("Role(%v) = %q, want %q", c.roles, got, c.want)
+		}
+	}
+	if got := (AuthAuth0{}).Role([]string{"viewer", "Member"}); got != "member" {
+		t.Errorf("unmapped Role = %q, want member", got)
+	}
+	if err := cfg.Auth.CheckCredentials(); err == nil || !strings.Contains(err.Error(), Auth0ClientIDEnv) {
+		t.Fatalf("CheckCredentials without env = %v", err)
+	}
+	t.Setenv(Auth0ClientIDEnv, "cid")
+	t.Setenv(Auth0ClientSecretEnv, "csec")
+	if cfg, err = LoadConfig(path); err != nil || cfg.Auth.CheckCredentials() != nil || cfg.Auth.Auth0.ClientID != "cid" {
+		t.Fatalf("with env = %+v, %v", cfg.Auth.Auth0, err)
+	}
+
+	for _, bad := range []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"with GitHub", "auth:\n  github:\n    enabled: true\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n", "only through Auth0"},
+		{"with passwords", "auth:\n  password:\n    enabled: true\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n", "only through Auth0"},
+		{"no domain", "auth:\n  auth0:\n    enabled: true\n", "auth.auth0.domain"},
+		{"path in domain", "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com/authorize\n", "auth.auth0.domain"},
+		{"unknown role", "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    roles:\n      boss: owner\n", "auth.auth0.roles"},
+		{"same claim", "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    roles_claim: x\n    teams_claim: x\n", "different claims"},
+		{"bad bootstrap email", "auth:\n  bootstrap_admin: \"email:ada\"\n", "bootstrap_admin"},
+	} {
+		t.Run(bad.name, func(t *testing.T) {
+			if _, err := LoadConfig(writeTempConfig(t, bad.yaml)); err == nil || !strings.Contains(err.Error(), bad.want) {
+				t.Fatalf("LoadConfig = %v, want error containing %q", err, bad.want)
+			}
+		})
+	}
+}
+
+func TestAuth0CanKeepMachinistsPeople(t *testing.T) {
+	t.Setenv(Auth0ClientIDEnv, "")
+	t.Setenv(Auth0ClientSecretEnv, "")
+	t.Setenv(BootstrapAdminEnv, "")
+	path := writeTempConfig(t, `
+server:
+  public_url: https://machinist.example.com
+auth:
+  auth0:
+    enabled: true
+    domain: login.example.com
+    management_domain: https://Acme.EU.auth0.com/
+    manage_users: true
+    roles: { machinist-admin: admin, engineer: member, guest: viewer }
+    teams_claim: https://machinist/teams
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Auth.Auth0
+	if !a.KeepsUsers() || a.ManagesRoles() || a.TeamsReadOnly() || !a.ManagesTeams() || a.Connection != DefaultAuth0Connection || a.ManagementDomain != "acme.eu.auth0.com" {
+		t.Fatalf("auth0 = %+v", a)
+	}
+	if a.AuthRole("member") != "engineer" || a.AuthRole("viewer") != "guest" || strings.Join(a.AuthRoles(), ",") != "engineer,guest,machinist-admin" {
+		t.Fatalf("roles = %q %q %v", a.AuthRole("member"), a.AuthRole("viewer"), a.AuthRoles())
+	}
+	if unmapped := (AuthAuth0{}); unmapped.AuthRole("admin") != "admin" || len(unmapped.AuthRoles()) != 3 {
+		t.Fatalf("unmapped roles = %v", unmapped.AuthRoles())
+	}
+	twice := writeTempConfig(t, "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    manage_users: true\n    roles: { lead: admin, owner: admin }\n")
+	if _, err := LoadConfig(twice); err == nil || !strings.Contains(err.Error(), `"lead" and "owner" both give admin`) {
+		t.Fatalf("two Auth0 roles for admin = %v", err)
+	}
+	// Without manage_users, several Auth0 roles may give one Machinist role.
+	plain := writeTempConfig(t, "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    roles: { lead: admin, owner: admin }\n")
+	if _, err := LoadConfig(plain); err != nil {
+		t.Fatal(err)
+	}
+}

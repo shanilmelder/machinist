@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, LoaderCircle, Mail, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
+import { ArrowRightLeft, Check, Copy, LoaderCircle, Mail, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -180,6 +180,65 @@ function inviteResult(reply) {
   };
 }
 
+// moveSummary says what moving one member to Auth0 did.
+export function moveSummary(move) {
+  if (move.outcome === "failed") return `Not moved: ${move.reason}`;
+  if (move.outcome === "skipped") return move.reason === "disabled" ? "Left out: disabled" : `Left out: ${move.reason}`;
+  if (move.emailed) return "Emailed a link to choose a password";
+  if (move.link) return "Send them this link to choose a password";
+  return "Linked to their Auth0 account";
+}
+
+// Auth0MovePanel moves the members who have no Auth0 user yet into Auth0,
+// keeping their history, and says what happened to each.
+function Auth0MovePanel({ count, onMoved, onSignedOut }) {
+  const [moving, setMoving] = useState(false);
+  const [moves, setMoves] = useState(null);
+  const [error, setError] = useState("");
+
+  async function move() {
+    if (moving) return;
+    setMoving(true);
+    setError("");
+    try {
+      const reply = await api("/api/v1/team/members/auth0", { method: "POST" });
+      setMoves(reply.moves || []);
+      await onMoved();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) onSignedOut?.();
+      else setError(failure.message);
+    } finally {
+      setMoving(false);
+    }
+  }
+
+  if (count === 0 && !moves) return null;
+  return <section className="panel" aria-labelledby="team-auth0-heading">
+    <h2 id="team-auth0-heading" className="label"><ArrowRightLeft className="size-3.5" aria-hidden="true" /> Move to Auth0</h2>
+    {count > 0 && <>
+      <p className="page-note">
+        {count === 1 ? "1 member has" : `${count} members have`} no Auth0 account yet, so they cannot sign in.
+        Moving makes each one an Auth0 user with their role and teams, or uses the one their email already has,
+        and keeps their jobs and settings. Anyone new to Auth0 is emailed a link to choose a password.
+      </p>
+      <div className="team-actions">
+        <Button type="button" disabled={moving} aria-busy={moving || undefined} onClick={move}>
+          {moving && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
+          {moving ? "Moving" : count === 1 ? "Move 1 member" : `Move ${count} members`}
+        </Button>
+      </div>
+    </>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+    {moves && moves.length > 0 && <ul className="team-move-list" role="status">
+      {moves.map(item => <li key={item.user_id} data-move={item.outcome}>
+        <strong>{item.name || item.email || item.user_id}</strong>
+        <span className={item.outcome === "failed" ? "form-error" : "ticket-meta"}>{moveSummary(item)}</span>
+        {item.link && <code className="team-invite-url">{item.link}</code>}
+      </li>)}
+    </ul>}
+  </section>;
+}
+
 export function TeamPage({ onSignedOut }) {
   const { data, error: loadError, refreshing, retrying, retry, reload } = useResource(
     ["/api/v1/team/members", "/api/v1/team/invites"],
@@ -188,6 +247,12 @@ export function TeamPage({ onSignedOut }) {
   );
   const members = data ? (data[0]?.members || []) : null;
   const invites = data ? (data[1]?.invites || []) : null;
+  // With Auth0 on, roles come from it, and people are invited by email.
+  const rolesManaged = Boolean(data?.[0]?.roles_managed);
+  const emailOnly = rolesManaged || Boolean(data?.[0]?.email_only);
+  // With manage_users, Machinist keeps its people in Auth0.
+  const keepsUsers = Boolean(data?.[0]?.keeps_users);
+  const withoutAuth0 = new Set(data?.[0]?.without_auth0 || []);
   const loading = !data && !loadError;
   const [actionError, setActionError] = useState("");
   const [busyAction, setBusyAction] = useState(null);
@@ -202,6 +267,7 @@ export function TeamPage({ onSignedOut }) {
 
   useEffect(() => () => { window.clearTimeout(copyTimer.current); }, []);
 
+  const byGitHub = !emailOnly && targetType === "github";
   const activeAdminCount = (members || []).filter(m => m.role === "admin" && !m.disabled_at).length;
   const anyRowBusy = Boolean(busyAction);
 
@@ -230,9 +296,9 @@ export function TeamPage({ onSignedOut }) {
     setCopied(false);
     setCopyError("");
     try {
-      const body = targetType === "github"
-        ? { role: inviteRole, github_login: val }
-        : { role: inviteRole, email: val };
+      const body = rolesManaged
+        ? { email: val }
+        : byGitHub ? { role: inviteRole, github_login: val } : { role: inviteRole, email: val };
       const created = await api("/api/v1/team/invites", { method: "POST", body });
       setInviteBanner(inviteResult(created));
       setTargetValue("");
@@ -308,7 +374,11 @@ export function TeamPage({ onSignedOut }) {
   return <>
     <SettingsHead
       title="Members"
-      sub="Invite people, manage roles, and revoke access without redeploying. Put members in teams on the Teams page."
+      sub={keepsUsers
+        ? "Invite people, manage roles, and revoke access. Machinist keeps everyone in Auth0, which signs them in. Put members in teams on the Teams page."
+        : rolesManaged
+          ? "Invite people and revoke access without redeploying. Their roles come from Auth0. Put members in teams on the Teams page."
+          : "Invite people, manage roles, and revoke access without redeploying. Put members in teams on the Teams page."}
       refreshing={Boolean(data && refreshing)}
     />
 
@@ -319,27 +389,31 @@ export function TeamPage({ onSignedOut }) {
       <h2 id="team-invite-heading" className="label"><UserPlus className="size-3.5" aria-hidden="true" /> Invite member</h2>
       <form className="team-invite-form" onSubmit={createInvite}>
         <div className="team-invite-fields">
-          <label className="sr-only" htmlFor="invite-target-type">Target type</label>
-          <Select id="invite-target-type" value={targetType} onChange={setTargetType} disabled={creating}>
-            <option value="github">GitHub username</option>
-            <option value="email">Email</option>
-          </Select>
-          <label className="sr-only" htmlFor="invite-target-value">{targetType === "github" ? "GitHub username" : "Email address"}</label>
+          {!emailOnly && <>
+            <label className="sr-only" htmlFor="invite-target-type">Target type</label>
+            <Select id="invite-target-type" value={targetType} onChange={setTargetType} disabled={creating}>
+              <option value="github">GitHub username</option>
+              <option value="email">Email</option>
+            </Select>
+          </>}
+          <label className="sr-only" htmlFor="invite-target-value">{byGitHub ? "GitHub username" : "Email address"}</label>
           <input
             id="invite-target-value"
             className="field-control"
-            type={targetType === "email" ? "email" : "text"}
-            placeholder={targetType === "github" ? "octocat" : "alice@company.com"}
+            type={byGitHub ? "text" : "email"}
+            placeholder={byGitHub ? "octocat" : "alice@company.com"}
             value={targetValue}
             onChange={e => setTargetValue(e.target.value)}
             disabled={creating}
           />
-          <label className="sr-only" htmlFor="invite-role">Role</label>
-          <Select id="invite-role" value={inviteRole} onChange={setInviteRole} disabled={creating}>
-            <option value="member">Member</option>
-            <option value="viewer">Viewer</option>
-            <option value="admin">Admin</option>
-          </Select>
+          {!rolesManaged && <>
+            <label className="sr-only" htmlFor="invite-role">Role</label>
+            <Select id="invite-role" value={inviteRole} onChange={setInviteRole} disabled={creating}>
+              <option value="member">Member</option>
+              <option value="viewer">Viewer</option>
+              <option value="admin">Admin</option>
+            </Select>
+          </>}
           <Button type="submit" disabled={creating || !targetValue.trim()} aria-busy={creating || undefined}>
             {creating && <LoaderCircle className="size-4 state-working" aria-hidden="true" />}
             {creating ? "Creating" : "Create invite"}
@@ -367,9 +441,12 @@ export function TeamPage({ onSignedOut }) {
       </div>}
     </section>
 
+    {keepsUsers && <Auth0MovePanel count={withoutAuth0.size} onMoved={reload} onSignedOut={onSignedOut} />}
+
     <section className="panel" aria-labelledby="team-members-heading">
       <h2 id="team-members-heading" className="label"><Shield className="size-3.5" aria-hidden="true" /> Members</h2>
       {loading && <TeamMembersSkeleton />}
+      {rolesManaged && members && members.length > 0 && <p className="page-note">Each person's role comes from their Auth0 roles, again every time they sign in. To change a role, change it in Auth0.</p>}
       {members && members.length === 0 && <p className="page-note">No GitHub team members yet. Create an invite above or configure <code>auth.bootstrap_admin</code>.</p>}
       {members && members.length > 0 && <div className="table-scroll">
         <table className="data-table">
@@ -389,27 +466,29 @@ export function TeamPage({ onSignedOut }) {
                     {member.avatar_url && <img className="team-avatar" src={member.avatar_url} alt="" width="24" height="24" />}
                     <div>
                       <strong>{memberName(member)}</strong>
-                      <div className="ticket-meta">{memberHandle(member)}</div>
+                      <div className="ticket-meta">{memberHandle(member)}{keepsUsers && withoutAuth0.has(member.id) && " · not in Auth0 yet"}</div>
                     </div>
                   </div>
                 </td>
                 <td>
-                  <div className="team-role-cell">
-                    <Select
-                      aria-label={`Role for ${member.github_login || member.email || member.id}`}
-                      aria-busy={updatingRole || undefined}
-                      className="role-select"
-                      value={member.role}
-                      disabled={anyRowBusy || isSoleAdmin}
-                      title={isSoleAdmin ? "At least one active admin is required" : undefined}
-                      onChange={role => updateMember(member.id, { role }, "role")}
-                    >
-                      <option value="admin">Admin</option>
-                      <option value="member">Member</option>
-                      <option value="viewer">Viewer</option>
-                    </Select>
-                    {updatingRole && <LoaderCircle className="size-3.5 state-working text-muted-foreground" aria-hidden="true" />}
-                  </div>
+                  {rolesManaged
+                    ? <span className={roleBadgeClass(member.role)}>{displayRole(member.role)}</span>
+                    : <div className="team-role-cell">
+                      <Select
+                        aria-label={`Role for ${member.github_login || member.email || member.id}`}
+                        aria-busy={updatingRole || undefined}
+                        className="role-select"
+                        value={member.role}
+                        disabled={anyRowBusy || isSoleAdmin}
+                        title={isSoleAdmin ? "At least one active admin is required" : undefined}
+                        onChange={role => updateMember(member.id, { role }, "role")}
+                      >
+                        <option value="admin">Admin</option>
+                        <option value="member">Member</option>
+                        <option value="viewer">Viewer</option>
+                      </Select>
+                      {updatingRole && <LoaderCircle className="size-3.5 state-working text-muted-foreground" aria-hidden="true" />}
+                    </div>}
                 </td>
                 <td><span className={isDisabled ? "pill pill-warning" : "pill pill-success"}>{isDisabled ? "Disabled" : "Active"}</span></td>
                 <td className="ticket-meta">{member.last_seen_at ? relativeTime(member.last_seen_at) : "Never"}</td>
@@ -450,7 +529,9 @@ export function TeamPage({ onSignedOut }) {
               const revoking = rowBusy && busyAction.kind === "revoke";
               return <tr key={inv.id} data-invite={inv.id}>
                 <td><code>{target}</code></td>
-                <td><span className={roleBadgeClass(inv.role)}>{displayRole(inv.role)}</span></td>
+                <td>{rolesManaged
+                  ? <span className="ticket-meta">From Auth0</span>
+                  : <span className={roleBadgeClass(inv.role)}>{displayRole(inv.role)}</span>}</td>
                 <td className="ticket-meta">{dayLabel(inv.expires_at)}</td>
                 <td className="team-actions-cell">
                   <div className="team-actions">

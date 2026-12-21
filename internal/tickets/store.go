@@ -200,7 +200,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_id, revoked_at);
 CREATE TABLE IF NOT EXISTS oauth_transactions (
   id_hash TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'mcp')),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'mcp', 'auth0')),
   state TEXT NOT NULL,
   pkce_verifier TEXT NOT NULL,
   return_to TEXT NOT NULL DEFAULT '/',
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS oauth_transactions (
   created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS linked_accounts (
   user_id TEXT NOT NULL REFERENCES users(id),
-  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'azure_devops')),
+  provider TEXT NOT NULL CHECK (provider IN ('github', 'microsoft', 'azure_devops', 'auth0')),
   subject TEXT NOT NULL CHECK (subject != ''),
   name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
@@ -728,8 +728,9 @@ func renameRepositoryList(db *sql.DB) error {
 }
 
 // renewOAuthTransactions drops a sign-in handshakes table made before
-// connecting MCP servers, which lacks their columns, for the schema to make
-// again. Its rows are handshakes minutes from expiring, so none worth keeping.
+// connecting MCP servers, which lacks their columns, or before Auth0, which
+// its providers do not take, for the schema to make again. Its rows are
+// handshakes minutes from expiring, so none worth keeping.
 func renewOAuthTransactions(db *sql.DB) error {
 	var definition string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'oauth_transactions'`).Scan(&definition)
@@ -739,7 +740,7 @@ func renewOAuthTransactions(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
-	if strings.Contains(definition, "mcp_account") {
+	if strings.Contains(definition, "mcp_account") && strings.Contains(definition, "'auth0'") {
 		return nil
 	}
 	_, err = db.Exec(`DROP TABLE oauth_transactions`)
@@ -748,20 +749,20 @@ func renewOAuthTransactions(db *sql.DB) error {
 
 // linkedAccountsBefore is where widenLinkedAccounts puts the accounts of a
 // database made before GitHub tokens could be linked, or before Azure DevOps
-// tokens were kept by organization, for the schema to make the table again
-// and copyLinkedAccounts to fill it.
+// tokens were kept by organization, or before Auth0, for the schema to make
+// the table again and copyLinkedAccounts to fill it.
 const linkedAccountsBefore = "linked_accounts_before_github"
 
 // widenLinkedAccounts moves aside a linked accounts table whose providers do
-// not take github, or whose keys have no organization: SQLite cannot change a
-// CHECK or a primary key in place.
+// not take github or auth0, or whose keys have no organization: SQLite cannot
+// change a CHECK or a primary key in place.
 func widenLinkedAccounts(db *sql.DB) error {
 	var definition string
 	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'linked_accounts'`).Scan(&definition)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
-	if err != nil || (strings.Contains(definition, "'github'") && strings.Contains(definition, "organization")) {
+	if err != nil || (strings.Contains(definition, "'github'") && strings.Contains(definition, "'auth0'") && strings.Contains(definition, "organization")) {
 		return err
 	}
 	for _, statement := range []string{
@@ -778,9 +779,18 @@ func widenLinkedAccounts(db *sql.DB) error {
 // copyLinkedAccounts fills the linked accounts table the schema made again
 // with the accounts widenLinkedAccounts moved aside.
 func copyLinkedAccounts(db *sql.DB) error {
-	var found int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, linkedAccountsBefore).Scan(&found); err != nil || found == 0 {
+	var definition string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, linkedAccountsBefore).Scan(&definition)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	// A table kept by organization already keeps it.
+	columns := "user_id, provider, subject, name, email, secret, created_at, updated_at"
+	if strings.Contains(definition, "organization") {
+		columns += ", organization"
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -788,8 +798,7 @@ func copyLinkedAccounts(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	for _, statement := range []string{
-		`INSERT INTO linked_accounts(user_id, provider, subject, name, email, secret, created_at, updated_at)
-		 SELECT user_id, provider, subject, name, email, secret, created_at, updated_at FROM ` + linkedAccountsBefore,
+		`INSERT INTO linked_accounts(` + columns + `) SELECT ` + columns + ` FROM ` + linkedAccountsBefore,
 		`DROP TABLE ` + linkedAccountsBefore,
 	} {
 		if _, err := tx.Exec(statement); err != nil {

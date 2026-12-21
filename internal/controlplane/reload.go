@@ -301,6 +301,11 @@ func authRestartDiff(prev, next config.Auth) bool {
 	if !slices.Equal(prev.Microsoft.Tenants, next.Microsoft.Tenants) || prev.SecretKey != next.SecretKey {
 		return true
 	}
+	// Auth0's role and team mappings apply from the next sign-in; turning it
+	// on or off, or moving it to another tenant, needs a restart.
+	if prev.Auth0.Enabled != next.Auth0.Enabled || prev.Auth0.Domain != next.Auth0.Domain {
+		return true
+	}
 	if (prev.DisableTokenSignin == nil) != (next.DisableTokenSignin == nil) {
 		return true
 	}

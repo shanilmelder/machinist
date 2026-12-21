@@ -1,7 +1,7 @@
 # Signing in, linked accounts and invites
 
 People sign in to Machinist with an email address and password, with GitHub, with Microsoft,
-or with any of these. An admin invites them from **Settings → Members**. Each person can then link
+or with any of these, or through Auth0 alone ([Sign in with Auth0](#sign-in-with-auth0)). An admin invites them from **Settings → Members**. Each person can then link
 their other accounts on **My Account**: GitHub and Microsoft to sign in with, and personal
 access tokens for GitHub and Azure DevOps so their own jobs act as them.
 
@@ -112,6 +112,137 @@ which needs a Microsoft partner account, removes it.
 
 Machinist knows a Microsoft account by its directory and object IDs, which never change, not
 by its email.
+
+## Sign in with Auth0
+
+With Auth0 on, people sign in to Machinist through your Auth0 tenant alone, and Auth0 decides
+what they may do: their role, and the teams they are in if you want it to. Machinist still lets
+in only people an admin invited, and an admin can still disable anyone.
+
+1. In the Auth0 Dashboard, go to **Applications → Create Application** and choose **Regular Web
+   Application**. In its **Settings**:
+   - **Allowed Callback URLs**: `https://<your Machinist>/auth/auth0/callback`, the same address
+     as `server.public_url`.
+   - **Allowed Logout URLs**: `https://<your Machinist>/`. Signing out of Machinist signs out
+     of Auth0 too, and Auth0 then sends the browser back here.
+   - Note the **Domain**, **Client ID** and **Client Secret**.
+2. Under **User Management → Roles**, make a role for each Machinist role you hand out, such as
+   `machinist-admin`, `machinist-member` and `machinist-viewer`, and give people theirs.
+3. Under **Actions → Triggers → post-login**, add an Action that puts the roles in the ID
+   token, and, if Auth0 should decide teams too, the teams:
+
+   ```js
+   exports.onExecutePostLogin = async (event, api) => {
+     api.idToken.setCustomClaim("https://machinist/roles", event.authorization?.roles ?? []);
+     // Optional: the Machinist teams, by name or label, the person is in.
+     api.idToken.setCustomClaim("https://machinist/teams", event.user.app_metadata?.machinist_teams ?? []);
+   };
+   ```
+
+   Auth0 leaves custom claims out of ID tokens unless their names are URLs like these.
+4. Give the control plane the application's credentials:
+
+   ```sh
+   AUTH0_CLIENT_ID=<client ID>
+   AUTH0_CLIENT_SECRET=<client secret>
+   ```
+
+5. Turn it on in `config.yaml`, turn the other sign-ins off, and restart:
+
+   ```yaml
+   auth:
+     bootstrap_admin: email:<your email>   # only for a new Machinist
+     auth0:
+       enabled: true
+       domain: acme.eu.auth0.com            # or your custom domain
+       roles:                               # Auth0 role -> Machinist role
+         machinist-admin: admin
+         machinist-member: member
+         machinist-viewer: viewer
+       teams_claim: https://machinist/teams # optional
+   ```
+
+Opening Machinist without a session goes straight to Auth0's login page, and back to the page
+you asked for once you sign in. Machinist shows its own sign-in page only to say why a sign-in
+did not work, with a button to try again.
+
+Auth0 is the only way in: Machinist refuses to start with `auth.github`, `auth.microsoft` or
+`auth.password` on beside it. Add GitHub, Microsoft or passwords as connections in Auth0
+instead. People can still add GitHub and Azure DevOps tokens on **My Account** for their jobs.
+
+**Roles.** Each sign-in reads the roles claim (`roles_claim`, by default
+`https://machinist/roles`), maps it through `roles` and gives the person the greatest role it
+yields. Without `roles`, Auth0 roles named `admin`, `member` and `viewer` count as those. Someone
+Auth0 gives no Machinist role cannot sign in. **Settings → Members** shows roles but does not
+change them, and invites ask only for an email address.
+
+**Teams.** With `teams_claim` set, each sign-in puts the person in exactly the Machinist teams
+the claim names, by name or label, and takes them out of the rest; no claim means no teams.
+Make each team in **Settings → Teams** first: names of no team are skipped. **Settings → Teams**
+then shows members but does not change them. Without `teams_claim`, teams stay Machinist's.
+
+**When changes apply.** Roles and teams change at a person's next sign-in. A Machinist session
+lasts up to 30 days, or 7 without use, so to take someone's access away now, disable them on
+**Settings → Members** as well as in Auth0.
+
+**Who gets in.** An Auth0 sign-in is let in when it is:
+
+- the Auth0 account of a member, from an earlier sign-in;
+- for the one member whose email is the account's, verified by Auth0, and who has no Auth0
+  account yet. Moving a Machinist to Auth0 keeps everyone's history this way;
+- for `bootstrap_admin` (`email:<address>`), the first time, with that email verified. The
+  role is still Auth0's: give that person an admin role;
+- through an email invite's link, with any address, or for a pending email invite to the
+  account's verified email.
+
+Machinist knows an Auth0 account by its user ID (`sub`), which never changes, not by its email.
+
+### Keep people in Auth0
+
+With `manage_users`, Auth0 holds everyone's account and Machinist is where you manage them.
+**Settings → Members** works as it always has, and each change goes to Auth0:
+
+- **Inviting** someone makes their Auth0 user in `connection` (by default
+  `Username-Password-Authentication`), gives it the Auth0 role for the role you chose, and emails
+  them a link to choose a password, which then opens the invite. Someone whose email already
+  has an Auth0 user, such as a Google sign-in, is given the role and simply signs in.
+- **Revoking** an invite removes the Auth0 user it made, if they never signed in, or takes the
+  Machinist role away from a user they already had.
+- **Changing a role** replaces the person's Machinist role in Auth0; **disabling** blocks them
+  in Auth0 too. With `teams_claim`, **Settings → Teams** writes each person's teams, by name, to
+  `app_metadata.machinist_teams`, which the Action above puts in the token.
+- When Auth0 refuses a change, Machinist makes none and says why.
+
+Machinist still keeps a row for each person, which their jobs, runners and tokens belong to; it
+is made when they accept their invite. Changes reach someone signed in at their next sign-in.
+
+To set it up, on top of the steps above:
+
+1. In the application's **Advanced Settings → Grant Types**, turn on **Client Credentials**.
+2. Under **Applications → APIs → Auth0 Management API → Machine To Machine Applications**,
+   authorize the application with these permissions: `read:users`, `create:users`,
+   `update:users`, `delete:users`, `read:roles`, `create:role_members`, `delete:role_members`
+   and `create:user_tickets`.
+3. Map each Machinist role to exactly one Auth0 role, and turn it on:
+
+   ```yaml
+   auth:
+     auth0:
+       enabled: true
+       domain: acme.eu.auth0.com
+       manage_users: true
+       roles: { machinist-admin: admin, machinist-member: member, machinist-viewer: viewer }
+       teams_claim: https://machinist/teams   # optional
+       # management_domain: acme.eu.auth0.com # only when domain is a custom domain
+   ```
+
+**Moving your members.** Members from before Auth0 have no Auth0 user. **Settings → Members**
+says how many, and **Move to Auth0** gives each of them one with their role and teams, or uses
+the Auth0 user their email already has, and links it to them, so they keep their jobs, runners
+and settings. Anyone new to Auth0 is emailed a link to choose a password; without a mail
+server, the page shows the link to send. A member with no email address, or who is disabled, is
+left as they are. Your own session keeps working through the switch, so you can sign in to
+Machinist as you do today, turn Auth0 on, and then move everyone, yourself included.
 
 ## Linked accounts
 

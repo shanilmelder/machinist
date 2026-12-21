@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { KeyRound, LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
@@ -14,6 +14,8 @@ const oauthErrorMessages = {
   oauth_failed: "Sign-in could not be completed. Please try again.",
   tenant: "Your Microsoft account's organization is not allowed to sign in to this Machinist instance.",
   microsoft_refused: "Microsoft did not let you sign in. Your organization may need an admin to approve Machinist first.",
+  auth0_refused: "Your organization's sign-in did not let you in. Ask your administrator for access to Machinist.",
+  no_role: "Your account has no Machinist role yet. Ask your administrator to give you one, then sign in again.",
 };
 
 function parseHashError(hash) {
@@ -26,7 +28,9 @@ function parseHashError(hash) {
 
 function parseInviteSecret(hash) {
   if (!hash.startsWith("#/invite#")) return "";
-  return hash.slice("#/invite#".length).trim();
+  // Auth0 may add a query to the address it returns to after someone
+  // chooses a password; the secret never has one.
+  return hash.slice("#/invite#".length).split(/[?&]/)[0].trim();
 }
 
 function buildOAuthStartURL(base, hash) {
@@ -45,6 +49,7 @@ export function ProviderMark({ provider, className = "size-4" }) {
       <rect x="8.5" y="8.5" width="7.5" height="7.5" fill="#FFB900" />
     </svg>;
   }
+  if (provider === "auth0") return <KeyRound className={className} aria-hidden="true" />;
   if (provider === "github") {
     return <svg className={className} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
       <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
@@ -53,13 +58,19 @@ export function ProviderMark({ provider, className = "size-4" }) {
   return null;
 }
 
-export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn, onResetDone }) {
+// goTo leaves the app for another page, such as a sign-in provider's.
+function goTo(url) {
+  window.location.assign(url);
+}
+
+export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn, onResetDone, navigate = goTo }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(() => parseHashError(window.location.hash) || initialError);
   const [showingBootError, setShowingBootError] = useState(() => !parseHashError(window.location.hash) && Boolean(initialError));
   const [retrying, setRetrying] = useState(false);
   const [invite, setInvite] = useState(null);
-  const [preparingInvite, setPreparingInvite] = useState(false);
+  // An invite link is read before anything else happens.
+  const [preparingInvite, setPreparingInvite] = useState(() => Boolean(parseInviteSecret(window.location.hash)));
   const [pending, setPending] = useState(false);
   // view is what the card shows: signing in, asking for a reset link, or
   // choosing a new password through one.
@@ -138,6 +149,26 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const invitePassword = Boolean(invite?.password);
   const passwordForm = passwordEnabled && !invite;
   const anyAccount = accountsEnabled || passwordForm || invitePassword;
+  // With Auth0 the only way in, its login page is the sign-in page: go
+  // straight there. An error stays on this page, with its button to try
+  // again, so a refusal cannot send the browser round in a loop.
+  const auth0Only = methods.length === 1 && methods[0].method === "auth0" && !tokenEnabled && !passwordEnabled && !invitePassword;
+  const goToAuth0 = auth0Only && view === "sign-in" && !error && !preparingInvite;
+  useEffect(() => {
+    if (goToAuth0) navigate(buildOAuthStartURL(methods[0].start, window.location.hash));
+  }, [goToAuth0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (goToAuth0 || (auth0Only && preparingInvite)) {
+    return <main className="sign-in">
+      <div className="sign-in-card">
+        <Brand />
+        <p className="sign-in-invite sign-in-redirect" role="status">
+          <LoaderCircle className="size-4 state-working" aria-hidden="true" />
+          {preparingInvite ? "Checking invite link…" : "Taking you to sign in…"}
+        </p>
+      </div>
+    </main>;
+  }
 
   if (view === "reset") {
     return <main className="sign-in">
@@ -161,7 +192,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
       <Brand />
       {preparingInvite && <p className="sign-in-invite">Checking invite link…</p>}
       {invite && <p className="sign-in-invite" role="status">
-        You have been invited as <strong>{invite.role}</strong>.{" "}
+        {invite.roles_managed ? "You have been invited." : <>You have been invited as <strong>{invite.role}</strong>.</>}{" "}
         {invitePassword
           ? `Choose a password to accept${accountsEnabled ? ", or use an account you already have" : ""}.`
           : `Sign in to accept${methods.length > 1 ? ", with whichever account you like" : ""}.`}

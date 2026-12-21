@@ -143,19 +143,60 @@ func oneLine(value string) string {
 	return strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(value)), " ")
 }
 
-// inviteEmail is the message that carries an invite link.
-func inviteEmail(instance, role, link string, expires time.Time) (subject, body string) {
+// inviteEmail is the message that carries an invite link. role is empty
+// when the person's sign-in gives it; how says how they may sign in.
+func inviteEmail(instance, role, how, link string, expires time.Time) (subject, body string) {
 	subject = "You're invited to Machinist"
 	if instance != "" {
 		subject += " at " + instance
 	}
-	body = fmt.Sprintf(`You have been invited to Machinist as %s.
+	as := ""
+	if role != "" {
+		as = " as " + role
+	}
+	body = fmt.Sprintf(`You have been invited to Machinist%s.
 
-Open this link to accept, and sign in with GitHub or Microsoft:
+Open this link to accept, and %s:
 
 %s
 
 The link works once, until %s. If you were not expecting this invite, you can ignore it.
-`, role, link, expires.UTC().Format("2 January 2006 15:04 MST"))
+`, as, how, link, expires.UTC().Format("2 January 2006 15:04 MST"))
 	return subject, body
+}
+
+// signInChoices says how an invited person may sign in, for an invite email.
+func (s *Server) signInChoices() string {
+	auth := s.state().config.Auth
+	var ways []string
+	if auth.Password.Enabled {
+		ways = append(ways, "choose a password")
+	}
+	if auth.GitHub.Enabled {
+		ways = append(ways, "GitHub")
+	}
+	if auth.Microsoft.Enabled {
+		ways = append(ways, "Microsoft")
+	}
+	if auth.Auth0.Enabled {
+		ways = append(ways, "your organization's sign-in")
+	}
+	accounts := ways
+	if auth.Password.Enabled {
+		accounts = ways[1:]
+	}
+	switch {
+	case len(ways) == 0:
+		return "sign in"
+	case len(accounts) == 0:
+		return ways[0]
+	}
+	list := accounts[0]
+	if len(accounts) > 1 {
+		list = strings.Join(accounts[:len(accounts)-1], ", ") + " or " + accounts[len(accounts)-1]
+	}
+	if auth.Password.Enabled {
+		return "choose a password, or sign in with " + list
+	}
+	return "sign in with " + list
 }

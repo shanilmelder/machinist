@@ -683,6 +683,16 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`,
 		},
 	},
+	{
+		// Signing in through Auth0.
+		version: 33,
+		statements: []string{
+			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
+			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft', 'mcp', 'auth0'))`,
+			`ALTER TABLE linked_accounts DROP CONSTRAINT IF EXISTS linked_accounts_provider_check`,
+			`ALTER TABLE linked_accounts ADD CONSTRAINT linked_accounts_provider_check CHECK (provider IN ('github', 'microsoft', 'azure_devops', 'auth0'))`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -24,6 +24,7 @@ test("the sign-in page offers each enabled account, and what an invite takes", (
   // An invite for a GitHub login takes GitHub only.
   assert.deepEqual(signInMethods(both, { start_urls: { github: "/auth/github/start" } }).map(m => m.method), ["github"]);
   assert.deepEqual(signInMethods({}), []);
+  assert.deepEqual(signInMethods({ methods: ["auth0"] }).map(m => [m.label, m.start]), [["Continue with Auth0", "/auth/auth0/start"]]);
 });
 
 test("Azure DevOps tokens are made in the organization's settings", () => {

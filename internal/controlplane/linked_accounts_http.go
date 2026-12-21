@@ -219,6 +219,7 @@ func (s *Server) listLinkedAccounts(w http.ResponseWriter, r *http.Request, _ st
 	views := map[string]*linkedAccountView{
 		"github":       {Available: cfg.Auth.GitHub.Enabled || s.secrets != nil, SignIn: cfg.Auth.GitHub.Enabled, TokenAvailable: s.secrets != nil},
 		"microsoft":    {Available: cfg.Auth.Microsoft.Enabled, SignIn: true},
+		"auth0":        {Available: cfg.Auth.Auth0.Enabled, SignIn: true},
 		"azure_devops": {Available: s.azure != nil && s.secrets != nil},
 		"password":     passwordView(password, cfg.Auth.Password.Enabled),
 	}
@@ -227,6 +228,9 @@ func (s *Server) listLinkedAccounts(w http.ResponseWriter, r *http.Request, _ st
 	}
 	if !cfg.Auth.Microsoft.Enabled {
 		views["microsoft"].Reason = "Signing in with Microsoft is off on this Machinist."
+	}
+	if !cfg.Auth.Auth0.Enabled {
+		views["auth0"].Reason = "Signing in with Auth0 is off on this Machinist."
 	}
 	switch {
 	case s.azure == nil:
@@ -463,6 +467,8 @@ func (s *Server) unlinkAccount(w http.ResponseWriter, r *http.Request, tokenName
 		err = s.store.RemovePassword(r.Context(), p.UserID)
 	case "microsoft":
 		err = s.store.UnlinkAccount(r.Context(), p.UserID, tickets.ProviderMicrosoft)
+	case "auth0":
+		err = s.store.UnlinkAccount(r.Context(), p.UserID, tickets.ProviderAuth0)
 	case "azure-devops":
 		// ?organization= unlinks one organization's token; without it, all.
 		provider = tickets.ProviderAzureDevOps
@@ -475,7 +481,7 @@ func (s *Server) unlinkAccount(w http.ResponseWriter, r *http.Request, tokenName
 			s.azure.forget()
 		}
 	default:
-		writeError(w, http.StatusNotFound, errors.New("no such kind of account; use github, github-token, password, microsoft or azure-devops"))
+		writeError(w, http.StatusNotFound, errors.New("no such kind of account; use github, github-token, password, microsoft, auth0 or azure-devops"))
 		return
 	}
 	switch {

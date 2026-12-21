@@ -1123,12 +1123,25 @@ func TestPostgresMigrationV31AddsWaitsOn(t *testing.T) {
 }
 
 func TestPostgresMigrationV32AddsTeamJobsPerHour(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 32 {
-		t.Fatalf("latest postgres migration = v%d, want v32", last.version)
-	}
+	last := migrationTo(t, 32)
 	want := `ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`
 	if joined := strings.Join(last.statements, "\n"); !strings.Contains(joined, want) {
 		t.Fatalf("v32 migration missing %q:\n%s", want, joined)
+	}
+}
+
+func TestPostgresMigrationV33TakesAuth0Accounts(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 33 {
+		t.Fatalf("latest postgres migration = v%d, want v33", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`CHECK (provider IN ('github', 'microsoft', 'mcp', 'auth0'))`,
+		`CHECK (provider IN ('github', 'microsoft', 'azure_devops', 'auth0'))`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v33 migration missing %q:\n%s", want, joined)
+		}
 	}
 }

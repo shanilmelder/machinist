@@ -174,3 +174,53 @@ test("App passes boot /api/v1/auth/status fetch errors to SignIn and recovers on
   assert.ok(document.querySelector(".sign-in-oauth-btn"), "retry loads updated auth methods");
   assert.equal(document.querySelector('.sign-in [role="alert"]'), null, "boot error clears after successful retry");
 });
+
+test("With Auth0 the only way in, signing in goes straight to its login page", { timeout: 30000 }, async context => {
+  const went = [];
+  await mountSignIn(context, {
+    url: "http://localhost/#/jobs/t_1",
+    authStatus: { methods: ["auth0"], token_signin_enabled: false },
+    fetchImpl: async url => { throw new Error(`unexpected ${url}`); },
+    props: { navigate: url => went.push(url) },
+  });
+  assert.deepEqual(went, ["/auth/auth0/start?return_to=%2F%23%2Fjobs%2Ft_1"]);
+  assert.equal(document.querySelector(".sign-in-oauth-btn"), null, "no button to press");
+  assert.match(document.querySelector('[role="status"]').textContent, /Taking you to sign in/);
+});
+
+test("With Auth0 the only way in, an invite is read before going to its login page", { timeout: 30000 }, async context => {
+  const went = [];
+  const prepared = [];
+  let answer;
+  await mountSignIn(context, {
+    url: "http://localhost/#/invite#minv_secret123",
+    authStatus: { methods: ["auth0"], token_signin_enabled: false },
+    fetchImpl: async (url, options = {}) => {
+      if (url === "/api/v1/invites/prepare" && options.method === "POST") {
+        prepared.push(JSON.parse(options.body).token);
+        await new Promise(resolve => { answer = resolve; });
+        return { ok: true, status: 200, json: async () => ({ valid: true, role: "member", roles_managed: true, start_urls: { auth0: "/auth/auth0/start" } }) };
+      }
+      throw new Error(`unexpected ${url}`);
+    },
+    props: { navigate: url => went.push(url) },
+  });
+  assert.deepEqual(prepared, ["minv_secret123"]);
+  assert.deepEqual(went, [], "not before the invite is read");
+  assert.match(document.querySelector('[role="status"]').textContent, /Checking invite link/);
+  await act(async () => { answer(); await new Promise(resolve => setTimeout(resolve, 0)); });
+  assert.deepEqual(went, ["/auth/auth0/start"]);
+});
+
+test("With Auth0 the only way in, a refusal stays on the page with its button", { timeout: 30000 }, async context => {
+  const went = [];
+  await mountSignIn(context, {
+    url: "http://localhost/#/sign-in?error=no_role",
+    authStatus: { methods: ["auth0"], token_signin_enabled: false },
+    fetchImpl: async url => { throw new Error(`unexpected ${url}`); },
+    props: { navigate: url => went.push(url) },
+  });
+  assert.deepEqual(went, []);
+  assert.match(document.querySelector('[role="alert"]').textContent, /no Machinist role/);
+  assert.equal(document.querySelector(".sign-in-oauth-btn")?.getAttribute("href"), "/auth/auth0/start");
+});

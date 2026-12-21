@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/auth0"
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
@@ -90,7 +91,14 @@ type Server struct {
 	githubOAuthBase    string
 	githubAPIBase      string
 	microsoftLoginBase string
-	oauthHTTPClient    *http.Client
+	// auth0BaseOverride stands in for https://<auth.auth0.domain> in tests.
+	auth0BaseOverride string
+	// auth0Mgmt is the Management API client, made for the credentials in
+	// auth0MgmtKey; see auth0Users.
+	auth0MgmtMu     sync.Mutex
+	auth0Mgmt       *auth0.Management
+	auth0MgmtKey    string
+	oauthHTTPClient *http.Client
 	// secrets seal the tokens people link to their accounts; nil without
 	// MACHINIST_SECRET_KEY, which turns linking tokens off.
 	secrets *secretbox.Box
@@ -382,10 +390,10 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 
 // validateAuthStartup enforces fail-closed public deployment guardrails:
 //   - Non-loopback server.public_url requires people to sign in with GitHub,
-//     Microsoft or a password unless auth.allow_token_only_public: true is
-//     explicitly set.
-//   - Any of those requires server.public_url, and GitHub and Microsoft their
-//     OAuth env secrets.
+//     Microsoft, Auth0 or a password unless auth.allow_token_only_public: true
+//     is explicitly set.
+//   - Any of those requires server.public_url, and GitHub, Microsoft and
+//     Auth0 their OAuth env secrets.
 func validateAuthStartup(cfg config.Config) error {
 	if svc := strings.TrimSpace(os.Getenv("K_SERVICE")); svc != "" {
 		if !config.IsPostgresURL(cfg.Server.Database) {
@@ -396,11 +404,11 @@ func validateAuthStartup(cfg config.Config) error {
 		}
 	}
 	if isPublicNonLoopback(cfg.Server.PublicURL) && !cfg.Auth.PeopleSignIn() && !cfg.Auth.AllowTokenOnlyPublic {
-		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled, auth.microsoft.enabled or auth.password.enabled set to true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
+		return fmt.Errorf("refusing to start on non-loopback server.public_url %q without auth.github.enabled, auth.microsoft.enabled, auth.auth0.enabled or auth.password.enabled set to true (set auth.allow_token_only_public: true only if you intentionally want token-only public auth)", cfg.Server.PublicURL)
 	}
 	if cfg.Auth.PeopleSignIn() {
 		if cfg.Server.PublicURL == "" {
-			return errors.New("server.public_url is required when people sign in with GitHub, Microsoft or a password")
+			return errors.New("server.public_url is required when people sign in with GitHub, Microsoft, Auth0 or a password")
 		}
 		if err := cfg.Auth.CheckCredentials(); err != nil {
 			return err
@@ -659,6 +667,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /auth/github/callback", s.githubOAuthCallback)
 	mux.HandleFunc("GET /auth/microsoft/start", s.microsoftOAuthStart)
 	mux.HandleFunc("GET /auth/microsoft/callback", s.microsoftOAuthCallback)
+	mux.HandleFunc("GET /auth/auth0/start", s.auth0Start)
+	mux.HandleFunc("GET /auth/auth0/callback", s.auth0Callback)
 	mux.HandleFunc("GET /auth/mcp/{name}/start", s.mcpOAuthStart)
 	mux.HandleFunc("GET /auth/mcp/callback", s.mcpOAuthCallback)
 	mux.HandleFunc("POST /api/v1/invites/prepare", s.prepareInvite)
@@ -768,6 +778,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/tokens/{name}", s.requireToken(s.revokeToken))
 	mux.HandleFunc("GET /api/v1/team/members", s.requireToken(s.listTeamMembers))
 	mux.HandleFunc("PATCH /api/v1/team/members/{id}", s.requireToken(s.updateTeamMember))
+	mux.HandleFunc("POST /api/v1/team/members/auth0", s.requireToken(s.moveMembersToAuth0))
 	mux.HandleFunc("GET /api/v1/team/invites", s.requireToken(s.listTeamInvites))
 	mux.HandleFunc("POST /api/v1/team/invites", s.requireToken(s.createTeamInvite))
 	mux.HandleFunc("POST /api/v1/team/invites/{id}/regenerate", s.requireToken(s.regenerateTeamInvite))

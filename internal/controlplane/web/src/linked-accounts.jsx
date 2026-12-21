@@ -15,6 +15,7 @@ const rows = [
   ["password", "Email and password", "Sign in with an email address and a password of your own."],
   ["github", "GitHub", "Sign in with GitHub, or add a token so your jobs act as you on GitHub."],
   ["microsoft", "Microsoft", "Sign in with your work or personal Microsoft account."],
+  ["auth0", "Auth0", "Sign in through your organization's Auth0. Your role and teams come from it."],
   ["azure_devops", "Azure DevOps", "Your jobs on Azure Repos sign in as you, and work items you tag on Azure Boards are yours."],
 ];
 
@@ -129,7 +130,7 @@ export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
     if (window.location.hash.includes("?")) window.history.replaceState(null, "", window.location.hash.split("?")[0]);
   }, []);
 
-  const signIns = accounts ? ["password", "github", "microsoft"].filter(provider => accounts[provider]?.linked && accounts[provider]?.sign_in).length : 0;
+  const signIns = accounts ? ["password", "github", "microsoft", "auth0"].filter(provider => accounts[provider]?.linked && accounts[provider]?.sign_in).length : 0;
 
   async function act(provider, work) {
     setBusy(provider);
@@ -219,7 +220,7 @@ export function LinkedAccountsPanel({ profileEmail = "", onSignedOut }) {
               {busy === path ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Unlink className="size-3.5" aria-hidden="true" />}
               {provider === "password" ? "Remove" : "Unlink"}
             </Button>}
-            {!account.linked && account.sign_in && (provider === "github" || provider === "microsoft") && account.available && <a className="btn-link-account" href={`/auth/${provider}/start?link=1`}>
+            {!account.linked && account.sign_in && ["github", "microsoft", "auth0"].includes(provider) && account.available && <a className="btn-link-account" href={`/auth/${provider}/start?link=1`}>
               <Link2 className="size-3.5" aria-hidden="true" />Link {name}
             </a>}
           </div>
