@@ -342,10 +342,31 @@ Kubernetes runners allow no image: a job whose project names one waits for a Doc
 allows it, and the Runners page and the job's page say which image it waits for. A job whose
 project names no image runs on any runner, in that runner's own image.
 
-The image must be built on the runner image: the job's container starts `machinist`, and the
-agents need `claude`, `gh` and `git`. A job in an image that has no `machinist` fails with
-`build it FROM the Machinist runner image`. Docker pulls the image the first time a job needs
-it, and the pull counts against the job's timeout.
+The job's container starts `machinist`, and the agents need `claude`, `gh` and `git`. The
+runner lends the image its own `machinist` and agent CLIs (see [Lent tools](#lent-tools)), so
+the image needs `git`, `gh`, `curl`, `ps` and its toolchain, on a glibc Linux such as Debian or
+Ubuntu. Building on the runner image or a language image gives it all of these.
+
+The runner pulls an image the first time a job needs it, and says so in its log
+(`machinist: pulling ...`). The pull counts against the job's timeout. A private registry needs
+`docker login` on the machine first.
+
+### Lent tools
+
+A Docker runner copies its own `machinist` and the agent CLIs it has (`claude`, and `codex` in the
+published images; only those in `docker.harnesses` when it names some) into
+`<data_directory>/tools/` when it starts, and mounts them read-only at `/usr/local/bin` in every
+job, step and harness-probe container, over any copies the image has. So:
+
+- A job image never needs rebuilding for a new Machinist release. Upgrading the runner upgrades
+  `machinist` and the agent CLIs in every job.
+- An image built on an older runner image keeps working: the runner's copies replace its own.
+- Services, such as a database, get nothing lent.
+
+The runner lends only when it is a Linux binary of the Docker daemon's architecture, as it is in
+the published `runner-docker` image; otherwise it says why in its log, and the image's own copies
+run. Set `docker.lend_tools: false` to always use the image's own. A job in an image that then
+has no `machinist` fails with `build the image FROM the Machinist runner image`.
 
 ### An image of your own
 
@@ -384,8 +405,8 @@ ENV CARGO_HOME=/home/agent/.cargo
 
 End as user `1000`, keep the image's entrypoint, and install tools outside `/home/agent`: a job
 gets a fresh home there, which hides whatever the image put in it. Push the image to a registry
-the runner can pull from, and tag it with the Machinist version it is built on, so upgrading
-Machinist means rebuilding it.
+the runner can pull from. The runner [lends](#lent-tools) it `machinist` and the agent CLIs, so
+rebuild it only to change its toolchain, not for each Machinist release.
 
 ### Step images and services
 

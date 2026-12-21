@@ -89,6 +89,11 @@ type Connector struct {
 	// RunnerID scopes container labels and startup orphan sweeps to this runner
 	// instance so co-located Docker runners never affect each other's containers.
 	RunnerID string
+	// Tools are lent to every container a job's steps run in; see Tools.
+	Tools Tools
+	// Log is the runner's log, for what it does beside a run, such as
+	// pulling an image.
+	Log io.Writer
 
 	// Test hooks. Production code leaves these nil.
 	runCmd         func(ctx context.Context, env []string, limit int, args ...string) ([]byte, error)
@@ -251,6 +256,7 @@ func (c Connector) ProbeHarnesses(ctx context.Context) ([]string, error) {
 	if cfg.Runtime != "" {
 		args = append(args, "--runtime="+cfg.Runtime)
 	}
+	args = append(args, c.Tools.mounts()...)
 	args = append(args, "--entrypoint", "sh", cfg.Image, "-c", script)
 	out, err := c.command(probeCtx, nil, 64<<10, args...)
 	if err != nil {
@@ -316,6 +322,7 @@ func (c Connector) buildRunArgs(containerName string, dirs RunDirs, token, mcpTo
 		args = append(args, "--network="+cfg.Network)
 	}
 	args = append(args, jobMounts(dirs)...)
+	args = append(args, c.Tools.mounts()...)
 	args = append(args, "-v", dirs.Exchange+":"+ExchangeDirectory+":rw")
 	args = append(args, "--tmpfs", tokenMount(user))
 	args = append(args, jobEnvironment()...)
@@ -593,6 +600,10 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		runConnector.Config.Image = request.Image
 	}
 	args, cmdEnv := runConnector.buildRunArgs(containerName, dirs, token, mcpTokens, user, refresh)
+	c.pullFirst(runCtx, runConnector.Config.Image)
+	if runCtx.Err() != nil {
+		return failure(runCtx.Err())
+	}
 
 	relEvents := path.Join("runtime", "runs", request.RunID, "events.jsonl")
 	dstEvents := filepath.Join(dataDirectory, "runs", request.RunID, "events.jsonl")
@@ -704,7 +715,7 @@ func (c Connector) Execute(ctx context.Context, request runner.RunRequest, dataD
 		parts = append(parts, rmErr.Error())
 	}
 	if request.Image != "" && missingMachinist(detail) {
-		parts = append(parts, fmt.Sprintf("the project's image %s has no machinist: build it FROM the Machinist runner image", request.Image))
+		parts = append(parts, fmt.Sprintf("the project's image %s has no machinist: turn docker.lend_tools back on, or build the image FROM the Machinist runner image", request.Image))
 	}
 	return runner.RunResult{State: stateFor(runCtx), Error: strings.Join(parts, ": ")}
 }

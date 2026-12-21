@@ -27,13 +27,13 @@ You need Docker Desktop, or Docker Engine with Compose v2.
 Then start it:
 
 ```sh
-docker pull {{.JobImage}}
 docker compose up -d
 docker compose logs -f runner
 ```
 
 The log says `runner connecting to {{.ControlPlane}}`, and the Runners page
-shows the runner as online.
+shows the runner as online. The runner pulls each job image the first time a
+job needs it; its log says `pulling` while it does.
 
 On a Mac, first change `{{.DataDirectory}}` to a folder under `/Users`,
 in `compose.yaml` (both sides of the volume) and in `runner.yaml`.
@@ -60,4 +60,4 @@ Each of these interrupts the jobs the runner is doing.
   such as an image missing from `allowed_images`, or an agent missing from
   `harnesses`.
 - **An image cannot be pulled:** sign in to its registry with `docker login`,
-  then `docker pull` the image on this machine.
+  then run the job again.

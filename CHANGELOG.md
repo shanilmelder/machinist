@@ -46,6 +46,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A Docker runner lends job containers its own `machinist` and agent CLIs, mounted read-only, so
+  a project's image needs only its toolchain and no rebuild for a new Machinist release; set
+  `docker.lend_tools: false` to use the image's own. The runner also pulls a missing image itself
+  and says so in its log, so setting it up no longer starts with `docker pull`. See
+  [Lent tools](docs/runners.md#lent-tools)
 - A job that stops to ask because it needs other work first can name that work: a step writes
   the issue or work item numbers to `MACHINIST_WAIT_ON` beside its question in `MACHINIST_ASK`.
   On a job from GitHub issues or Azure Boards, Machinist runs it again by itself once they are

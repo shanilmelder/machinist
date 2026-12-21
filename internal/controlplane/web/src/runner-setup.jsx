@@ -38,8 +38,10 @@ const tokenPlaceholder = "<runner token>";
 
 export const copyEnvCommand = "cp .env.example .env";
 
-export function dockerStartCommands(jobImage) {
-  return [`docker pull ${jobImage}`, "docker compose up -d", "docker compose logs -f runner"].join("\n");
+// dockerStartCommands starts the runner. It pulls the job images itself, the
+// first time a job needs each.
+export function dockerStartCommands() {
+  return ["docker compose up -d", "docker compose logs -f runner"].join("\n");
 }
 
 // machineRunnerSetup runs the machinist binary itself, with the logins already
@@ -153,7 +155,7 @@ function DockerSetup({ name, token, status, onSignedOut }) {
       </Step>
       <Step title="Start it">
         <p className="ticket-meta">On a Mac, first change <code>{sample.data_directory}</code> to a folder under <code>/Users</code> in both YAML files.</p>
-        <CopyBlock label="Start the runner" code={dockerStartCommands(sample.job_image)} />
+        <CopyBlock label="Start the runner" code={dockerStartCommands()} />
       </Step>
       <ConnectedStep status={status} logs={<><code>docker compose logs runner</code> says why, such as a variable that is empty</>} />
     </ol>

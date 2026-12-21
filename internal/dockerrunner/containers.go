@@ -334,11 +334,13 @@ func (h *containerHost) runStep(ctx context.Context, id string, step runner.Step
 	args = append(args, hardened(h.cfg, h.user)...)
 	args = append(args, h.networks()...)
 	args = append(args, jobMounts(h.dirs)...)
+	args = append(args, h.connector.Tools.mounts()...)
 	args = append(args, envArgs...)
 	args = append(args, h.runnerArgs...)
 	args = append(args, secretArgs...)
 	args = append(args, "-e", "MACHINIST_STEP_RUN", "--entrypoint", "sh", step.Image, "-c", stepScript)
 
+	h.connector.pullFirst(ctx, step.Image)
 	stdin, _, err := openRegularFileInRoot(h.exchange, path.Join(containersDirectory, id, stdinFile))
 	if err != nil {
 		return containerDone{ExitCode: 1, Error: "the step's input is missing"}
@@ -521,6 +523,7 @@ func (h *containerHost) startServices(ctx context.Context, id string, step runne
 		return
 	}
 	for _, service := range step.Services {
+		h.connector.pullFirst(ctx, service.Image)
 		name := h.containerName(id, roleService, service.Name)
 		args, env := h.serviceArgs(name, network, service)
 		if _, err := h.connector.command(ctx, env, maxDiagnosticBytes, args...); err != nil {
