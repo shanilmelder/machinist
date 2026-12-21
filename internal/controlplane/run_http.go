@@ -51,7 +51,10 @@ type job struct {
 	State   string            `json:"state"`
 	// Gate holds the active approval gate while waiting, or the most recent
 	// gate decision metadata once decided.
-	Gate     *tickets.Gate  `json:"gate,omitempty"`
+	Gate *tickets.Gate `json:"gate,omitempty"`
+	// WaitsOn are the issues or work items a needs_input job's question
+	// waits on: Machinist runs it again once they are all done.
+	WaitsOn  []int          `json:"waits_on,omitempty"`
 	ParentID string         `json:"parent_id,omitempty"`
 	Children []childJobView `json:"children,omitempty"`
 	PRNumber int            `json:"pr_number,omitempty"`
@@ -136,6 +139,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		Title:             ticket.Title,
 		State:             jobState(ticket, runs),
 		Gate:              s.withGateTeams(r, ticket).Gate,
+		WaitsOn:           ticket.WaitsOn,
 		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
@@ -277,6 +281,23 @@ func (s *Server) rerunJob(w http.ResponseWriter, r *http.Request, tokenName stri
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.rerun", actorID, actorName, ticket.ID, "succeeded")
+	s.writeJob(w, r, http.StatusOK, ticket)
+}
+
+func (s *Server) setJobWaitsOn(w http.ResponseWriter, r *http.Request, tokenName string) {
+	var request struct {
+		WaitsOn []int `json:"waits_on"`
+	}
+	if !decodeJSON(w, r, maxRequestBytes, &request) {
+		return
+	}
+	ticket, err := s.store.SetWaitsOn(r.Context(), r.PathValue("id"), tokenName, request.WaitsOn)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "job.waits_on_changed", actorID, actorName, ticket.ID, "succeeded")
 	s.writeJob(w, r, http.StatusOK, ticket)
 }
 

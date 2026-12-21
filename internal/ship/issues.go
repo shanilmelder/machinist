@@ -42,6 +42,11 @@ type Task struct {
 	// next to the template's: a module tag such as mod-shared, or a
 	// pipeline:<name> label.
 	Tags []string
+	// WaitsOn are issues or work items that were there before the plan,
+	// such as another plan's, by number, from the task's "Waits on:" line.
+	// Machinist starts the task's issue once they are done, as it does for
+	// the tasks it is blocked by.
+	WaitsOn []int
 }
 
 var (
@@ -49,6 +54,7 @@ var (
 	blockedLine = regexp.MustCompile(`(?i)^blocked by:\s*(.*?)\s*$`)
 	teamLine    = regexp.MustCompile(`(?i)^team:\s*(.*?)\s*$`)
 	tagsLine    = regexp.MustCompile(`(?i)^tags:\s*(.*?)\s*$`)
+	waitsLine   = regexp.MustCompile(`(?i)^waits on:\s*(.*?)\s*$`)
 )
 
 // maxTaskTags bounds the tags one task's "Tags:" line gives.
@@ -56,9 +62,10 @@ const maxTaskTags = 10
 
 // ParsePlan reads a plan's tasks. Each task is a "## <n>. <title>" heading,
 // numbered from 1 in order, then a "Blocked by: none" or "Blocked by: 1, 2"
-// line naming earlier tasks, then, if the task is for a team other than the
-// plan's, a "Team: <label>" line, and, for labels of its issue only, a
-// "Tags: a, b" line, in either order, then the task's text.
+// line naming earlier tasks, then, if it also waits on issues that were there
+// before the plan, a "Waits on: #16674, #16679" line, if the task is for a
+// team other than the plan's, a "Team: <label>" line, and, for labels of its
+// issue only, a "Tags: a, b" line, in any order, then the task's text.
 func ParsePlan(plan string) ([]Task, error) {
 	return parsePlan(plan, maxPlanTasks)
 }
@@ -127,6 +134,17 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 				current.Team = match[1]
 				continue
 			}
+			if match := waitsLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
+				waits, err := parseWaitsOn(current.Number, match[1])
+				if err != nil {
+					return nil, err
+				}
+				if len(current.WaitsOn) > 0 {
+					return nil, fmt.Errorf("task %d: give it one \"Waits on:\" line", current.Number)
+				}
+				current.WaitsOn = waits
+				continue
+			}
 			if match := tagsLine.FindStringSubmatch(strings.TrimSpace(line)); match != nil {
 				tags, err := parseTags(current.Number, match[1])
 				if err != nil {
@@ -154,6 +172,29 @@ func parsePlan(plan string, limit int) ([]Task, error) {
 		return nil, fmt.Errorf("the plan has %d tasks; file at most %d at once", len(tasks), limit)
 	}
 	return tasks, nil
+}
+
+// parseWaitsOn reads a "Waits on:" line: the numbers of issues or work items
+// that were there before the plan, each after a "#", separated by commas.
+func parseWaitsOn(task int, text string) ([]int, error) {
+	var numbers []int
+	for _, field := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || r == ' ' }) {
+		digits, ok := strings.CutPrefix(field, "#")
+		number, err := strconv.Atoi(digits)
+		if !ok || err != nil || number <= 0 || strconv.Itoa(number) != digits {
+			return nil, fmt.Errorf("task %d: waits on %q; name an issue or work item by its number, as #16674", task, field)
+		}
+		if !slices.Contains(numbers, number) {
+			numbers = append(numbers, number)
+		}
+	}
+	if len(numbers) == 0 {
+		return nil, fmt.Errorf("task %d: its \"Waits on:\" line names no issue", task)
+	}
+	if len(numbers) > protocol.MaxWaitsOn {
+		return nil, fmt.Errorf("task %d waits on %d issues; at most %d", task, len(numbers), protocol.MaxWaitsOn)
+	}
+	return numbers, nil
 }
 
 // parseTags reads a "Tags:" line's labels, separated by commas, each once.
@@ -439,8 +480,7 @@ func writeFiledIssues(output string, filed []filedIssue, from int) error {
 			index[issue.Number] = at
 			issues = append(issues, protocol.FiledIssue{Number: issue.Number})
 		}
-		for _, blocker := range issue.Task.BlockedBy {
-			number := filed[blocker-1].Number
+		for _, number := range blockerNumbers(issue.Task, filed) {
 			if number != issue.Number && !slices.Contains(issues[at].BlockedBy, number) {
 				issues[at].BlockedBy = append(issues[at].BlockedBy, number)
 			}
@@ -530,6 +570,30 @@ func createIssue(ctx context.Context, options FileIssuesOptions, template *Issue
 	return created, nil
 }
 
+// blockerNumbers are the issues a task's issue waits on: those of the tasks
+// it is blocked by, then those it waits on that were there before the plan.
+func blockerNumbers(task Task, filed []filedIssue) []int {
+	var numbers []int
+	for _, blocker := range task.BlockedBy {
+		numbers = append(numbers, filed[blocker-1].Number)
+	}
+	for _, number := range task.WaitsOn {
+		if !slices.Contains(numbers, number) {
+			numbers = append(numbers, number)
+		}
+	}
+	return numbers
+}
+
+// hashed writes issue numbers as "#12".
+func hashed(numbers []int) []string {
+	parts := make([]string, len(numbers))
+	for i, number := range numbers {
+		parts[i] = fmt.Sprintf("#%d", number)
+	}
+	return parts
+}
+
 func linkBlocker(ctx context.Context, options FileIssuesOptions, issue int, blockerID int64) error {
 	_, stderr, err := options.GH(ctx, "api", "--method", "POST", fmt.Sprintf("repos/%s/issues/%d/dependencies/blocked_by", options.Repo, issue), "-F", fmt.Sprintf("issue_id=%d", blockerID))
 	// Filing again links what is already linked.
@@ -551,11 +615,7 @@ func ghError(stderr string, err error) string {
 func issueBody(task Task, filed []filedIssue, parent int, jobID string) string {
 	var body strings.Builder
 	body.WriteString(task.Body)
-	if len(task.BlockedBy) > 0 {
-		var blockers []string
-		for _, blocker := range task.BlockedBy {
-			blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
-		}
+	if blockers := hashed(blockerNumbers(task, filed)); len(blockers) > 0 {
 		fmt.Fprintf(&body, "\n\nBlocked by %s. Machinist starts this once %s closed.", strings.Join(blockers, ", "), plural(len(blockers), "it has", "they have"))
 	}
 	if parent != 0 {
@@ -575,11 +635,7 @@ func issuesSummary(filed []filedIssue) string {
 	for _, issue := range filed {
 		fmt.Fprintf(&summary, "- [ ] #%d %s", issue.Number, issue.Task.Title)
 		var notes []string
-		if len(issue.Task.BlockedBy) > 0 {
-			var blockers []string
-			for _, blocker := range issue.Task.BlockedBy {
-				blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
-			}
+		if blockers := hashed(blockerNumbers(issue.Task, filed)); len(blockers) > 0 {
 			notes = append(notes, "blocked by "+strings.Join(blockers, ", "))
 		} else if !issue.Earlier {
 			ready = append(ready, fmt.Sprintf("#%d", issue.Number))
