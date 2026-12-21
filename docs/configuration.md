@@ -205,6 +205,7 @@ See [Runners](runners.md) for each type.
 | `login` | Give steps the OS user's home, so a tool can use its login. Local runners only |
 | `docker.*` | Makes this a hardened Docker container runner (with optional `runtime: runsc` for gVisor) |
 | `docker.allowed_images` | The images this runner may run jobs, steps and services in, for projects and pipelines: exact references, or ones ending in `*`. See [Project images](runners.md#project-images) and [Step images and services](runners.md#step-images-and-services) |
+| `docker.lend_tools` | On unless `false`: the runner mounts its own `machinist` and agent CLIs, read-only, into every job and step container, so a job image needs only its toolchain. See [Lent tools](runners.md#lent-tools) |
 | `kubernetes.*` | Makes this a Kubernetes runner |
 
 ## Tokens, invites and users

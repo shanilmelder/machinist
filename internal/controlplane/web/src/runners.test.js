@@ -139,11 +139,11 @@ test("Runners shows each runner's label pills and missing label warnings", async
   assert.match(html, /Add the label to a runner in runner\.yaml/);
 });
 
-test("the setup commands name the job image and keep the token private", async context => {
+test("the setup commands start the runner and keep the token private", async context => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom" });
   context.after(() => server.close());
   const { dockerStartCommands, machineRunnerSetup, onlyThisMachine, runnerSampleURL } = await server.ssrLoadModule("/src/runner-setup.jsx");
-  assert.match(dockerStartCommands("registry.example/runner:0.1.18"), /^docker pull registry\.example\/runner:0\.1\.18\ndocker compose up -d\n/);
+  assert.equal(dockerStartCommands(), "docker compose up -d\ndocker compose logs -f runner");
   assert.equal(runnerSampleURL("claude"), "/api/v1/runners/sample?agent=claude");
   assert.equal(runnerSampleURL("openai", { name: "dev-pc", zip: true }), "/api/v1/runners/sample.zip?agent=openai&name=dev-pc");
   for (const address of ["http://127.0.0.1:7331", "http://localhost:7331", "http://[::1]:7331"]) assert.equal(onlyThisMachine(address), true, address);

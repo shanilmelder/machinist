@@ -46,6 +46,11 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A Docker runner lends job containers its own `machinist` and agent CLIs, mounted read-only, so
+  a project's image needs only its toolchain and no rebuild for a new Machinist release; set
+  `docker.lend_tools: false` to use the image's own. The runner also pulls a missing image itself
+  and says so in its log, so setting it up no longer starts with `docker pull`. See
+  [Lent tools](docs/runners.md#lent-tools)
 - Teams: several groups can share one Machinist without working on each other's issues. An
   admin makes teams on **Settings → Teams**, each with a label such as `team:video`, and puts
   people in them; one person can be in several. With teams on, an issue on GitHub or Azure

@@ -422,6 +422,10 @@ func TestExecuteCancellationStopsThenRemovesTheContainer(t *testing.T) {
 				stopGrace: 3 * time.Second,
 				getenv:    func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
 				runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
+					if args[0] == "image" {
+						// The image is already pulled.
+						return nil, nil
+					}
 					mu.Lock()
 					calls = append(calls, strings.Join(args, " "))
 					mu.Unlock()

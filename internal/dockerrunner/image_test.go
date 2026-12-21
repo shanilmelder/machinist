@@ -102,7 +102,7 @@ func TestAnImageWithoutMachinistSaysToBuildOnTheRunnerImage(t *testing.T) {
 	request := fixtureRequest()
 	request.Image = "rust:1.92"
 	result := c.Execute(t.Context(), request, t.TempDir())
-	if result.State != runner.StateFailed || !strings.Contains(result.Error, "build it FROM the Machinist runner image") {
+	if result.State != runner.StateFailed || !strings.Contains(result.Error, "build the image FROM the Machinist runner image") {
 		t.Fatalf("result = %+v", result)
 	}
 }
