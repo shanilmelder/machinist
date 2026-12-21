@@ -112,20 +112,14 @@ func (s *Server) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.RehashPassword(r.Context(), user.ID, password.Hash, stronger)
 		}
 	}
-	s.startSession(w, r, user, "password")
-	writeJSON(w, http.StatusOK, map[string]string{"name": memberName(user)})
-}
-
-// startSession signs user in on this browser.
-func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user tickets.User, method string) bool {
-	secret, _, err := s.store.CreateUserSession(r.Context(), user.ID, r.UserAgent(), clientIP(r, s.state().config.Server.TrustedProxyHops))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return false
+	pending, ok := s.startSession(w, r, user, "password", "")
+	switch {
+	case !ok:
+	case pending:
+		signInPending(w)
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"name": memberName(user)})
 	}
-	s.setSessionCookie(w, r, secret, sessionMaxAge)
-	s.audit(r, "auth.login.succeeded", user.ID, memberName(user), user.ID, "succeeded", slog.String("method", method))
-	return true
 }
 
 // acceptInviteWithPassword makes the member the invite prepared on this
@@ -180,7 +174,7 @@ func (s *Server) acceptInviteWithPassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 	s.audit(r, "invite.accepted", resolved.User.ID, memberName(resolved.User), resolved.InviteID, "succeeded", slog.String("role", resolved.User.Role), slog.String("method", "password"))
-	if !s.startSession(w, r, resolved.User, "password") {
+	if _, ok := s.startSession(w, r, resolved.User, "password", ""); !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"name": memberName(resolved.User)})
@@ -324,10 +318,16 @@ func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "password.reset", user.ID, memberName(user), user.ID, "succeeded")
-	if !s.startSession(w, r, user, "password") {
-		return
+	// A reset link proves only the email address: a member who uses
+	// two-factor authentication still enters their code.
+	pending, ok := s.startSession(w, r, user, "password", "")
+	switch {
+	case !ok:
+	case pending:
+		signInPending(w)
+	default:
+		writeJSON(w, http.StatusOK, map[string]string{"name": memberName(user)})
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"name": memberName(user)})
 }
 
 // setMyPassword sets or changes the signed-in member's password, and the email

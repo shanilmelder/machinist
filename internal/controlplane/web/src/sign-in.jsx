@@ -3,9 +3,9 @@ import { LoaderCircle } from "lucide-react";
 import { Brand } from "@/components/ui/brand";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
-import { resetSecret, signInMethods } from "./accounts.js";
+import { resetSecret, signInMethods, twoFactorPending } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
-import { ForgotPasswordForm, InvitePasswordForm, PasswordSignInForm, ResetPasswordForm } from "./password-forms.jsx";
+import { ForgotPasswordForm, InvitePasswordForm, PasswordSignInForm, ResetPasswordForm, TwoFactorForm } from "./password-forms.jsx";
 
 const oauthErrorMessages = {
   disabled: "Your account has been disabled. Contact an administrator to regain access.",
@@ -61,9 +61,12 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const [invite, setInvite] = useState(null);
   const [preparingInvite, setPreparingInvite] = useState(false);
   const [pending, setPending] = useState(false);
-  // view is what the card shows: signing in, asking for a reset link, or
-  // choosing a new password through one.
-  const [view, setView] = useState(() => resetSecret(window.location.hash) ? "reset" : "sign-in");
+  // view is what the card shows: signing in, asking for a reset link,
+  // choosing a new password through one, or entering a two-factor code.
+  const [view, setView] = useState(() => {
+    if (resetSecret(window.location.hash)) return "reset";
+    return twoFactorPending(window.location.hash) ? "two-factor" : "sign-in";
+  });
   const [forgotEmail, setForgotEmail] = useState("");
 
   const tokenEnabled = Boolean(authStatus.token_signin_enabled);
@@ -139,11 +142,25 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const passwordForm = passwordEnabled && !invite;
   const anyAccount = accountsEnabled || passwordForm || invitePassword;
 
+  useEffect(() => {
+    // A GitHub or Microsoft sign-in comes back asking for the code: keep
+    // that out of history, so reloading shows the plain sign-in card.
+    if (view === "two-factor" && twoFactorPending(window.location.hash)) window.history.replaceState(null, "", "#/sign-in");
+  }, [view]);
+
+  if (view === "two-factor") {
+    return <main className="sign-in">
+      <div className="sign-in-card">
+        <Brand />
+        <TwoFactorForm onSignedIn={onSignedIn} onBack={() => { setError(""); setView("sign-in"); }} />
+      </div>
+    </main>;
+  }
   if (view === "reset") {
     return <main className="sign-in">
       <div className="sign-in-card">
         <Brand />
-        <ResetPasswordForm onSignedIn={onSignedIn} onDone={() => { setView("sign-in"); onResetDone?.(); }} />
+        <ResetPasswordForm onSignedIn={onSignedIn} onTwoFactor={() => setView("two-factor")} onDone={() => { setView("sign-in"); onResetDone?.(); }} />
       </div>
     </main>;
   }
@@ -167,7 +184,7 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
           : `Sign in to accept${methods.length > 1 ? ", with whichever account you like" : ""}.`}
       </p>}
       {invitePassword && <InvitePasswordForm invite={invite} onSignedIn={onSignedIn} />}
-      {passwordForm && <PasswordSignInForm resetByEmail={Boolean(authStatus.password_reset_email)} onForgot={email => { setForgotEmail(email); setView("forgot"); }} onSignedIn={onSignedIn} autoFocus />}
+      {passwordForm && <PasswordSignInForm resetByEmail={Boolean(authStatus.password_reset_email)} onForgot={email => { setForgotEmail(email); setView("forgot"); }} onSignedIn={onSignedIn} onTwoFactor={() => setView("two-factor")} autoFocus />}
       {(invitePassword || passwordForm) && accountsEnabled && <div className="sign-in-divider"><span>or continue with</span></div>}
       {accountsEnabled && <div className="sign-in-accounts">
         {methods.map(({ method, label, start }) => <a key={method} className={`sign-in-oauth-btn sign-in-oauth-${method}`} href={buildOAuthStartURL(start, window.location.hash)}>

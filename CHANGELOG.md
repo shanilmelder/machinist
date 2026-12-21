@@ -46,6 +46,13 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- Two-factor authentication with an authenticator app. On My Account, people scan a QR code
+  with Google Authenticator, 1Password or any other app, and get ten one-time recovery codes.
+  Then every sign-in (password, GitHub, Microsoft or a password reset link) asks for a code.
+  Admins reset someone who lost their phone with **Reset 2FA** in Settings → Members or
+  `machinist user reset-two-factor`. Admins can **Require** it of everyone in Settings → Members:
+  anyone without an app then sets one up before anything else. Needs `MACHINIST_SECRET_KEY`. See
+  [Two-factor authentication](docs/sign-in.md#two-factor-authentication)
 - A Docker runner lends job containers its own `machinist` and agent CLIs, mounted read-only, so
   a project's image needs only its toolchain and no rebuild for a new Machinist release; set
   `docker.lend_tools: false` to use the image's own. The runner also pulls a missing image itself

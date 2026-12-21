@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, Copy, LoaderCircle, Mail, RefreshCw, Shield, Trash2, UserPlus } from "lucide-react";
+import { Check, Copy, LoaderCircle, Mail, RefreshCw, Shield, ShieldCheck, ShieldOff, Trash2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -7,7 +7,9 @@ import { copyText } from "@/lib/clipboard";
 import { memberHandle, memberName } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { relativeTime } from "./display.jsx";
+import { ConfirmDialog } from "./factory-dialogs.jsx";
 import { EmailSetupForm, LinkedAccountsPanel, McpAccountsPanel } from "./linked-accounts.jsx";
+import { TwoFactorPanel, TwoFactorRulePanel } from "./two-factor.jsx";
 import { dayLabel } from "./settings.js";
 import { useResource } from "./settings-pages.jsx";
 import { SettingsHead } from "./setup-page.jsx";
@@ -133,6 +135,8 @@ export function AccountPage({ me, onSignedOut }) {
 
     {user && <LinkedAccountsPanel profileEmail={user.email} onSignedOut={onSignedOut} />}
 
+    {user && <TwoFactorPanel onSignedOut={onSignedOut} />}
+
     {user && <McpAccountsPanel onSignedOut={onSignedOut} />}
 
     <section className="panel" aria-labelledby="account-sessions-heading">
@@ -199,6 +203,9 @@ export function TeamPage({ onSignedOut }) {
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
   const copyTimer = useRef(null);
+  // resettingTwoFactor is the member whose two-factor authentication an admin
+  // is about to turn off.
+  const [resettingTwoFactor, setResettingTwoFactor] = useState(null);
 
   useEffect(() => () => { window.clearTimeout(copyTimer.current); }, []);
 
@@ -367,6 +374,8 @@ export function TeamPage({ onSignedOut }) {
       </div>}
     </section>
 
+    <TwoFactorRulePanel onSignedOut={onSignedOut} />
+
     <section className="panel" aria-labelledby="team-members-heading">
       <h2 id="team-members-heading" className="label"><Shield className="size-3.5" aria-hidden="true" /> Members</h2>
       {loading && <TeamMembersSkeleton />}
@@ -411,10 +420,18 @@ export function TeamPage({ onSignedOut }) {
                     {updatingRole && <LoaderCircle className="size-3.5 state-working text-muted-foreground" aria-hidden="true" />}
                   </div>
                 </td>
-                <td><span className={isDisabled ? "pill pill-warning" : "pill pill-success"}>{isDisabled ? "Disabled" : "Active"}</span></td>
+                <td>
+                  <div className="team-status-cell">
+                    <span className={isDisabled ? "pill pill-warning" : "pill pill-success"}>{isDisabled ? "Disabled" : "Active"}</span>
+                    {member.two_factor && <span className="pill" title="Signs in with a code from an authenticator app too"><ShieldCheck className="size-3" aria-hidden="true" />2FA</span>}
+                  </div>
+                </td>
                 <td className="ticket-meta">{member.last_seen_at ? relativeTime(member.last_seen_at) : "Never"}</td>
                 <td className="team-actions-cell">
                   <div className="team-actions">
+                    {member.two_factor && <Button variant="outline" size="sm" disabled={anyRowBusy} onClick={() => setResettingTwoFactor(member)} aria-label={`Reset two-factor authentication for ${memberName(member)}`}>
+                      <ShieldOff className="size-3.5" aria-hidden="true" />Reset 2FA
+                    </Button>}
                     {isDisabled
                       ? <Button variant="outline" size="sm" disabled={anyRowBusy} aria-busy={togglingStatus || undefined} onClick={() => updateMember(member.id, { disabled: false }, "enable")}>
                         {togglingStatus && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
@@ -432,6 +449,20 @@ export function TeamPage({ onSignedOut }) {
         </table>
       </div>}
     </section>
+
+    {resettingTwoFactor && <ConfirmDialog
+      id="reset-two-factor-title"
+      title={`Reset two-factor authentication for ${memberName(resettingTwoFactor)}?`}
+      confirmLabel="Reset 2FA"
+      onSignedOut={onSignedOut}
+      onClose={() => setResettingTwoFactor(null)}
+      onConfirm={async () => {
+        await api(`/api/v1/team/members/${encodeURIComponent(resettingTwoFactor.id)}/two-factor`, { method: "DELETE" });
+        await reload();
+      }}
+    >
+      <p>They will sign in without a code, and their recovery codes stop working. Do this only for someone who lost their authenticator app and recovery codes, once you know it is them. They can set up an app again on My Account.</p>
+    </ConfirmDialog>}
 
     <section className="panel" aria-labelledby="team-invites-heading">
       <h2 id="team-invites-heading" className="label">Pending invites</h2>

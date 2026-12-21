@@ -558,6 +558,7 @@ test("AccountPage retries failed session loads and locks sibling revoke buttons 
       }
       if (url === "/api/v1/me/sessions/ses_2" && options.method === "DELETE") return revokeDeferred.promise;
       if (url === "/api/v1/me/linked-accounts") return reply(200, { github: { available: true, linked: true, sign_in: true, login: "boss" }, microsoft: { available: false, linked: false, sign_in: true }, azure_devops: { available: false, linked: false } });
+      if (url === "/api/v1/me/two-factor") return reply(200, { available: true, enabled: false, recovery_codes_left: 0 });
       return reply(404, { error: `unexpected ${url}` });
     },
   });

@@ -73,6 +73,10 @@ func (s *Server) mcpOAuthStart(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/#/sign-in", http.StatusFound)
 		return
 	}
+	if needed, err := s.twoFactorSetupNeeded(r.Context(), p); err != nil || needed {
+		http.Redirect(w, r, "/#/settings/account", http.StatusFound)
+		return
+	}
 	fail := func(message string) {
 		s.audit(r, "mcp_server.connect_denied", p.UserID, "", name, "denied", slog.String("account", account), slog.String("reason", message))
 		http.Redirect(w, r, mcpOutcome(back, name, message), http.StatusFound)

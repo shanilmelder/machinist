@@ -3,7 +3,8 @@
 People sign in to Machinist with an email address and password, with GitHub, with Microsoft,
 or with any of these. An admin invites them from **Settings → Members**. Each person can then link
 their other accounts on **My Account**: GitHub and Microsoft to sign in with, and personal
-access tokens for GitHub and Azure DevOps so their own jobs act as them.
+access tokens for GitHub and Azure DevOps so their own jobs act as them, and turn on
+[two-factor authentication](#two-factor-authentication) with an authenticator app.
 
 ## Invite someone
 
@@ -112,6 +113,53 @@ which needs a Microsoft partner account, removes it.
 
 Machinist knows a Microsoft account by its directory and object IDs, which never change, not
 by its email.
+
+## Two-factor authentication
+
+Each person can make signing in ask for a six-digit code from an authenticator app on their
+phone, such as Google Authenticator, Microsoft Authenticator, 1Password or Authy. It needs
+`MACHINIST_SECRET_KEY` on the control plane, which encrypts each person's authenticator secret;
+without it, My Account says two-factor authentication is off.
+
+1. On **My Account → Two-factor authentication**, choose **Set up**.
+2. Scan the QR code with the app, or type the key shown beside it.
+3. Enter the code the app shows, and choose **Turn on**.
+4. Save the ten recovery codes Machinist shows next: copy them or download them as a file.
+   Machinist shows them only once. Each signs you in once, in place of a code, if you lose your
+   phone.
+
+Turning it on signs you out of your other browsers. From then on, every way you sign in asks
+for a code after your password, GitHub or Microsoft sign-in, and so does a password reset
+link. A code works once; five wrong codes, or ten minutes without one, end the sign-in.
+A workspace token sign-in asks for no code: a token is a secret of its own.
+
+On My Account you can make **New recovery codes** in place of all the old ones, or **Turn off**
+two-factor authentication. Each takes a code from the app or a recovery code.
+
+### Require it of everyone
+
+An admin chooses **Require** under **Settings → Members → Two-factor authentication**. They
+must use an authenticator app themselves first. From then on, anyone signed in without an
+app sees only **Set up two-factor authentication** until they set one up and save their
+recovery codes; everything else answers `403` with `"two_factor_setup_required": true`.
+Nobody can turn their own off while it is required: to move it to a new phone, an admin resets
+it, and they set it up again at their next visit. Workspace tokens are never held back.
+**Stop requiring** makes it each person's choice again. Without `MACHINIST_SECRET_KEY` the
+rule cannot be turned on, and holds nobody back.
+
+### Lost phones
+
+Someone who lost both their phone and their recovery codes asks an admin, who chooses
+**Reset 2FA** on their row in **Settings → Members**, or runs:
+
+```sh
+machinist user reset-two-factor ada@example.com
+```
+
+They then sign in without a code, and can set up an app again. Members who use two-factor
+authentication carry a **2FA** badge in Settings → Members. If `MACHINIST_SECRET_KEY` is lost
+or changed, Machinist cannot check app codes any more: people sign in with a recovery code and
+set up their app again, or an admin resets them.
 
 ## Linked accounts
 

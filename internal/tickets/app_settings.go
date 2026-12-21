@@ -10,6 +10,9 @@ import (
 const (
 	// SettingEmail is the mail server invites are sent through, as JSON.
 	SettingEmail = "email"
+	// SettingRequireTwoFactor is "true" when every member must sign in with
+	// a code from an authenticator app.
+	SettingRequireTwoFactor = "require_two_factor"
 )
 
 // Setting reads the value of the setting name, or ErrNotFound.

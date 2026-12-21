@@ -84,8 +84,13 @@ type Server struct {
 	authLimiter *ipRateLimiter
 	// passwordAttempts limits password sign-ins per email address, and
 	// passwordResets the reset links sent to each.
-	passwordAttempts   *ipRateLimiter
-	passwordResets     *ipRateLimiter
+	passwordAttempts *ipRateLimiter
+	passwordResets   *ipRateLimiter
+	// twoFactorAttempts limits the codes tried for each member.
+	twoFactorAttempts *ipRateLimiter
+	// twoFactorRule remembers, briefly, whether admins require two-factor
+	// authentication, which every request from a member asks.
+	twoFactorRule      twoFactorRule
 	auditLog           *auditLogger
 	githubOAuthBase    string
 	githubAPIBase      string
@@ -341,6 +346,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
 		passwordAttempts:    attempts,
 		passwordResets:      resets,
+		twoFactorAttempts:   newTwoFactorLimiter(time.Now),
 		auditLog:            newAuditLogger(log),
 		githubOAuthBase:     defaultGitHubOAuthBase,
 		githubAPIBase:       defaultGitHubAPIBase,
@@ -667,16 +673,22 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/password/forgot", s.forgotPassword)
 	mux.HandleFunc("POST /api/v1/auth/password/reset/check", s.checkPasswordReset)
 	mux.HandleFunc("POST /api/v1/auth/password/reset", s.resetPassword)
+	mux.HandleFunc("POST /api/v1/auth/two-factor", s.verifySignInCode)
 	mux.HandleFunc("/mcp", s.handleMCP)
 	mux.HandleFunc("POST /api/v1/session", s.signIn)
-	mux.HandleFunc("DELETE /api/v1/session", s.requireScope(tickets.ScopeRead, s.signOut))
-	mux.HandleFunc("GET /api/v1/me", s.requireScope(tickets.ScopeRead, s.getMe))
+	mux.HandleFunc("DELETE /api/v1/session", s.requireSignedIn(s.signOut))
+	mux.HandleFunc("GET /api/v1/me", s.requireSignedIn(s.getMe))
 	mux.HandleFunc("GET /api/v1/me/sessions", s.requireScope(tickets.ScopeRead, s.listMySessions))
 	mux.HandleFunc("DELETE /api/v1/me/sessions/{id}", s.requireScope(tickets.ScopeRead, s.revokeMySession))
 	mux.HandleFunc("GET /api/v1/me/linked-accounts", s.requireScope(tickets.ScopeRead, s.listLinkedAccounts))
 	mux.HandleFunc("POST /api/v1/me/linked-accounts/azure-devops", s.requireScope(tickets.ScopeRead, s.linkAzureDevOps))
 	mux.HandleFunc("POST /api/v1/me/linked-accounts/github", s.requireScope(tickets.ScopeRead, s.linkGitHubToken))
 	mux.HandleFunc("PUT /api/v1/me/password", s.requireScope(tickets.ScopeRead, s.setMyPassword))
+	mux.HandleFunc("GET /api/v1/me/two-factor", s.requireSignedIn(s.getMyTwoFactor))
+	mux.HandleFunc("POST /api/v1/me/two-factor/setup", s.requireSignedIn(s.setUpMyTwoFactor))
+	mux.HandleFunc("POST /api/v1/me/two-factor/enable", s.requireSignedIn(s.enableMyTwoFactor))
+	mux.HandleFunc("POST /api/v1/me/two-factor/disable", s.requireSignedIn(s.disableMyTwoFactor))
+	mux.HandleFunc("POST /api/v1/me/two-factor/recovery-codes", s.requireScope(tickets.ScopeRead, s.renewMyRecoveryCodes))
 	mux.HandleFunc("DELETE /api/v1/me/linked-accounts/{provider}", s.requireScope(tickets.ScopeRead, s.unlinkAccount))
 	mux.HandleFunc("POST /api/v1/tickets", s.requireScope(tickets.ScopeRun, s.createTicket))
 	mux.HandleFunc("GET /api/v1/tickets", s.requireScope(tickets.ScopeRead, s.listTickets))
@@ -768,6 +780,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/tokens/{name}", s.requireToken(s.revokeToken))
 	mux.HandleFunc("GET /api/v1/team/members", s.requireToken(s.listTeamMembers))
 	mux.HandleFunc("PATCH /api/v1/team/members/{id}", s.requireToken(s.updateTeamMember))
+	mux.HandleFunc("DELETE /api/v1/team/members/{id}/two-factor", s.requireToken(s.resetMemberTwoFactor))
+	mux.HandleFunc("GET /api/v1/team/two-factor", s.requireToken(s.getTwoFactorRule))
+	mux.HandleFunc("PUT /api/v1/team/two-factor", s.requireToken(s.setTwoFactorRule))
 	mux.HandleFunc("GET /api/v1/team/invites", s.requireToken(s.listTeamInvites))
 	mux.HandleFunc("POST /api/v1/team/invites", s.requireToken(s.createTeamInvite))
 	mux.HandleFunc("POST /api/v1/team/invites/{id}/regenerate", s.requireToken(s.regenerateTeamInvite))

@@ -176,6 +176,50 @@ func newUserCommand(options *commandOptions) *cobra.Command {
 		},
 	})
 
+	root.AddCommand(&cobra.Command{
+		Use:   "reset-two-factor <email-id-or-github-login>",
+		Short: "Turn off two-factor authentication for a member who lost their authenticator app",
+		Long: "Turn off two-factor authentication for a member who lost their authenticator app and their recovery codes. " +
+			"They sign in with their password or account alone, and can set up an app again on My Account.",
+		Args: cobra.ExactArgs(1),
+		RunE: func(command *cobra.Command, args []string) error {
+			cfg, err := config.LoadConfig(options.configPath)
+			if err != nil {
+				return err
+			}
+			store, err := tickets.Open(cfg.Server.Database)
+			if err != nil {
+				return err
+			}
+			defer store.Close()
+			var userID string
+			if strings.Contains(args[0], "@") {
+				_, user, err := store.PasswordByEmail(command.Context(), args[0])
+				if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+					return err
+				}
+				userID = user.ID
+			}
+			if userID == "" {
+				if user, err := store.FindUserByIDOrLogin(command.Context(), args[0]); err == nil {
+					userID = user.ID
+				} else if !errors.Is(err, tickets.ErrNotFound) {
+					return err
+				}
+			}
+			if userID == "" {
+				return fmt.Errorf("no member matching %q", args[0])
+			}
+			if err := store.RemoveTwoFactor(command.Context(), userID); errors.Is(err, tickets.ErrNotFound) {
+				return fmt.Errorf("%s does not use two-factor authentication", args[0])
+			} else if err != nil {
+				return err
+			}
+			fmt.Fprintf(options.stdout, "turned off two-factor authentication for %s\n", args[0])
+			return nil
+		},
+	})
+
 	return root
 }
 
