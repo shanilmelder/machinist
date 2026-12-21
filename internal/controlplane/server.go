@@ -76,7 +76,10 @@ type Server struct {
 	app        githubApp
 	appKeyHash [32]byte
 	// userApps are the apps in github.user_apps, by login.
-	userApps    []*userApp
+	userApps []*userApp
+	// githubApps is what acts on GitHub for each person, or nil for nothing:
+	// runs then use their runner's GH_TOKEN.
+	githubApps  *githubApps
 	csrf        *http.CrossOriginProtection
 	authLimiter *ipRateLimiter
 	// passwordAttempts limits password sign-ins per email address, and
@@ -231,7 +234,8 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if secrets != nil && store != nil {
 		githubTokens = linkedGitHubTokens(store, secrets)
 	}
-	tokens, identity := wireGitHubApps(client, newGitHubApps(app, userApps, store, githubTokens))
+	apps := newGitHubApps(app, userApps, store, githubTokens)
+	tokens, identity := wireGitHubApps(client, apps)
 	azure := newAzureDevOps(machinistConfig.AzureDevOps, store.UserLogin)
 	if azure != nil && store != nil {
 		if err := store.AdoptAzureDevOpsOrganization(context.Background(), azure.settings.Organization); err != nil {
@@ -331,6 +335,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 		factory:             loaded,
 		appKeyHash:          appKeyHash,
 		userApps:            userApps,
+		githubApps:          apps,
 		log:                 log,
 		csrf:                http.NewCrossOriginProtection(),
 		authLimiter:         newIPRateLimiter(authRateLimitMaxEntries, authRateLimitPerSec, authRateLimitBurst, time.Now),
@@ -349,6 +354,7 @@ func New(machinistConfig config.Config, store *tickets.Store, loaded *factory.Fa
 	if app != nil {
 		server.app = app
 	}
+	ticketEngine.CanAct = server.canAct
 	if mcp != nil {
 		mcp.factory = func() *factory.Factory { return server.state().factory }
 	}

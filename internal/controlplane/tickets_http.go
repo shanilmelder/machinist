@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -223,6 +224,22 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
 		detail["runs_on"] = runsOn
 	}
+	// acting names the people runs acted as: the owners of teammates' runners
+	// that took the job.
+	if slices.ContainsFunc(runs, func(run tickets.Run) bool { return run.ActingUserID != "" }) {
+		names, err := s.personNames(r.Context())
+		if err != nil {
+			writeTicketError(w, err)
+			return
+		}
+		acting := map[string]string{}
+		for _, run := range runs {
+			if run.ActingUserID != "" {
+				acting[run.ActingUserID] = cmp.Or(names[run.ActingUserID], run.ActingUserID)
+			}
+		}
+		detail["acting"] = acting
+	}
 	if len(runs) > 0 && runs[len(runs)-1].Status == tickets.RunQueued {
 		runners, _, err := s.store.Fleet(r.Context())
 		if err != nil {
@@ -230,6 +247,40 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 			return
 		}
 		online := s.onlineRunners(runners)
+		// waiting_for_runner says the job waits for a runner it may run on:
+		// its owner's own, or a shared one. no_accounts names the teammates
+		// whose runners would take it but whom Machinist cannot run it as.
+		if len(online) > 0 {
+			rules, err := s.newClaimRules(r.Context())
+			if err != nil {
+				writeTicketError(w, err)
+				return
+			}
+			allowed, unable, err := rules.allowed(r.Context(), online, ticket.OwnerUserID, ticket.TeamID, ticket.Repo)
+			if err != nil {
+				writeTicketError(w, err)
+				return
+			}
+			if len(allowed) == 0 {
+				names, err := s.personNames(r.Context())
+				if err != nil {
+					writeTicketError(w, err)
+					return
+				}
+				wait := runnerWait{NoAccounts: []string{}}
+				if rules.withRunners[ticket.OwnerUserID] {
+					wait.Owner = cmp.Or(names[ticket.OwnerUserID], ticket.OwnerUserID)
+				} else {
+					wait.Shared = true
+				}
+				for _, id := range unable {
+					wait.NoAccounts = append(wait.NoAccounts, cmp.Or(names[id], id))
+				}
+				slices.Sort(wait.NoAccounts)
+				detail["waiting_for_runner"] = wait
+			}
+			online = allowed
+		}
 		// waiting_for_images names the images, from the project and the
 		// pipeline, that keep every online runner from taking the job.
 		projectImage := ""
@@ -252,6 +303,18 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// runnerWait says which runner a queued job waits for, when no online runner
+// may take it.
+type runnerWait struct {
+	// Owner names the job's owner, whose own runner it waits for.
+	Owner string `json:"owner,omitempty"`
+	// Shared is set when it waits for a shared or shareable runner.
+	Shared bool `json:"shared,omitempty"`
+	// NoAccounts names the people whose runners, shared with the job's team,
+	// would take it, but whom Machinist has no accounts to run it as.
+	NoAccounts []string `json:"no_accounts"`
 }
 
 // childStepView is one step in a triggered child job's current/latest pipeline.

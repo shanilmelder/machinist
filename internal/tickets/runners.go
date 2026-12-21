@@ -29,10 +29,12 @@ type Runner struct {
 	Env []string `json:"env"`
 	// OwnerUserID and OwnerLogin name the person the runner belongs to; both
 	// are empty for a shared runner. Shareable is set when a person's runner
-	// also takes other people's jobs. See MayClaim.
+	// also takes other people's jobs, and TeamShared when it takes its owner's
+	// teams' jobs, run as its owner. See MayClaim.
 	OwnerUserID string    `json:"owner_user_id,omitempty"`
 	OwnerLogin  string    `json:"owner_login,omitempty"`
 	Shareable   bool      `json:"shareable,omitempty"`
+	TeamShared  bool      `json:"team_shared,omitempty"`
 	Slots       int       `json:"slots"`
 	LastContact time.Time `json:"last_contact"`
 	// StoppedAt is when the runner said it was shutting down, so it is
@@ -87,9 +89,13 @@ type HarnessWait struct {
 	// runner, none of which is online. Shared is set for runs that wait for
 	// a shared or shareable runner: runs no one started, or of people with no
 	// runner of their own.
-	Owner   string `json:"owner,omitempty"`
-	Shared  bool   `json:"shared,omitempty"`
-	Waiting int    `json:"waiting"`
+	Owner  string `json:"owner,omitempty"`
+	Shared bool   `json:"shared,omitempty"`
+	// NoAccounts names the people whose runners, shared with the runs'
+	// team, would take them, but whom Machinist has no accounts to run them
+	// as on their repository.
+	NoAccounts []string `json:"no_accounts,omitempty"`
+	Waiting    int      `json:"waiting"`
 }
 
 // RecordRunner stores what a runner said about itself when it asked for work:
@@ -217,17 +223,21 @@ type QueuedSpec struct {
 	// Image is the image the runs' project names, or empty.
 	Image string
 	// Owner is the user the runs belong to; empty for no one.
-	Owner   string
+	Owner string
+	// Team is the runs' team, or empty, and Repo their repository, which
+	// decide whether a teammate's runner can take them.
+	Team    string
+	Repo    string
 	Waiting int
 }
 
 // QueuedSpecs counts the agent runs no runner has taken yet by preset,
 // ticket-level harness/model/runs_on overrides and project image.
 func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,''),COUNT(*)
+	rows, err := s.q().QueryContext(ctx, `SELECT t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,''),COALESCE(t.team_id,''),t.repo,COUNT(*)
   FROM runs r JOIN tickets t ON t.id=r.ticket_id LEFT JOIN projects p ON p.id=t.project_id
   WHERE r.status=? AND r.kind=?
-  GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,'')`, RunQueued, RunKindAgent)
+  GROUP BY t.agent,COALESCE(t.harness,''),COALESCE(t.model,''),COALESCE(t.runs_on,''),COALESCE(p.image,''),COALESCE(t.owner_user_id,''),COALESCE(t.team_id,''),t.repo`, RunQueued, RunKindAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +246,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 	for rows.Next() {
 		var spec QueuedSpec
 		var runsOn string
-		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Image, &spec.Owner, &spec.Waiting); err != nil {
+		if err := rows.Scan(&spec.Preset, &spec.Harness, &spec.Model, &runsOn, &spec.Image, &spec.Owner, &spec.Team, &spec.Repo, &spec.Waiting); err != nil {
 			return nil, err
 		}
 		spec.RunsOn = splitLabels(runsOn)
@@ -247,7 +257,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.images,''),COALESCE(r.env,''),r.slots,r.last_contact,r.stopped_at,r.probed,
-  COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(u.github_login,'')
+  COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(k.team_shared,0),COALESCE(u.github_login,'')
   FROM runners r
   LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
   LEFT JOIN users u ON u.id=k.owner_user_id
@@ -261,12 +271,13 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		runner := Runner{Harnesses: []string{}, Labels: []string{}, Images: []string{}, Env: []string{}, Jobs: []RunnerJob{}}
 		var harnesses, labels, images, env string
 		var contact, stopped sql.NullString
-		var probed, shareable int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &stopped, &probed, &runner.OwnerUserID, &shareable, &runner.OwnerLogin); err != nil {
+		var probed, shareable, teamShared int
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &stopped, &probed, &runner.OwnerUserID, &shareable, &teamShared, &runner.OwnerLogin); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0
 		runner.Shareable = shareable != 0
+		runner.TeamShared = teamShared != 0
 		if harnesses != "" {
 			runner.Harnesses = strings.Split(harnesses, ",")
 		}

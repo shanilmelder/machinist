@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -112,6 +113,15 @@ type Tracker interface {
 	Finish(ctx context.Context, issue string) error
 	// States reads issues by ID. An issue missing from the answer is gone.
 	States(ctx context.Context, issues []string) (map[string]IssueState, error)
+}
+
+// Reassigner is a tracker that gives an issue to whoever's runner runs its
+// job, as Azure Boards does when a teammate's runner takes a job.
+type Reassigner interface {
+	// Reassign gives issue to the member to, while it is still the member
+	// from's, the one Machinist gave it to before (empty for no one): a
+	// person's own choice stands. It comments on the issue when it cannot.
+	Reassign(ctx context.Context, issue, from, to string) error
 }
 
 // TrackerRules decide which assignments start jobs, and where.
@@ -780,6 +790,9 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue, job.OwnerUserID) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
 		}
+		if err := p.followRunner(ctx, issue, job); err != nil {
+			return fmt.Errorf("assign the runner's owner: %w", err)
+		}
 	}
 	if job.State == tickets.StateWaiting {
 		comment := gateComment(job.TicketID, job.GateMessage, p.PublicURL)
@@ -837,6 +850,28 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 	}
 	return nil
+}
+
+// followRunner gives a started job's issue to the person whose runner runs
+// it now, in a tracker that assigns work: a teammate whose runner, shared
+// with the job's team, took it, or the owner again when theirs did.
+func (p *Poller) followRunner(ctx context.Context, issue string, job tickets.TrackerJob) error {
+	reassigner, ok := p.Tracker.(Reassigner)
+	if !ok || job.Runner == "" {
+		return nil
+	}
+	assignee := cmp.Or(job.Assignee, job.OwnerUserID)
+	if job.Runner == assignee {
+		return nil
+	}
+	if err := reassigner.Reassign(ctx, issue, assignee, job.Runner); err != nil {
+		return err
+	}
+	record := job.Runner
+	if record == job.OwnerUserID {
+		record = ""
+	}
+	return p.Store.SetTrackerAssignee(ctx, job.TicketID, record)
 }
 
 // clip bounds text Machinist writes on an issue, or gives fallback if empty.

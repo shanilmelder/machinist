@@ -160,13 +160,13 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
     const body = options.body ? JSON.parse(options.body) : undefined;
     requests.push({ url, method: options.method || "GET", body });
     if (url === "/api/v1/me/runners" && options.method === "POST") {
-      mine = [{ name: body.name, shareable: body.shareable, prefix: "mrt_ab", created_at: "2026-12-07T00:00:00Z" }];
+      mine = [{ name: body.name, shareable: body.shareable, team_shared: body.team_shared, prefix: "mrt_ab", created_at: "2026-12-07T00:00:00Z" }];
       return reply(201, { token: "mrt_secret", name: body.name, control_plane: "https://machinist.example", runners: mine });
     }
     if (url.startsWith("/api/v1/runners/sample")) return reply(200, sampleReply(url));
     if (url === "/api/v1/me/runners") return reply(200, { runners: mine });
     if (url.startsWith("/api/v1/me/runners/") && options.method === "PATCH") {
-      mine = mine.map(runner => ({ ...runner, shareable: body.shareable }));
+      mine = mine.map(runner => ({ ...runner, ...body }));
       return reply(200, { runners: mine });
     }
     return reply(404, { error: `no route ${url}` });
@@ -205,7 +205,7 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
   await act(async () => document.querySelector('form[aria-label="New runner"]').dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true })));
 
   const create = requests.find(request => request.method === "POST");
-  assert.deepEqual(create.body, { name: "dev-pc", shareable: false });
+  assert.deepEqual(create.body, { name: "dev-pc", shareable: false, team_shared: false });
   const reveal = document.querySelector('section[aria-label="New runner setup"]');
   assert.ok(reveal, "shows the setup once");
   // Docker first: the files, and the token for .env alone.
@@ -229,6 +229,13 @@ test("Runners: a member adds a runner of their own, sees its setup once, and can
   await act(async () => share.click());
   await eventually(() => assert.equal(document.querySelector('ul[aria-label="My runners"] input[type="checkbox"]').checked, true));
   assert.deepEqual(requests.find(request => request.method === "PATCH"), { url: "/api/v1/me/runners/dev-pc", method: "PATCH", body: { shareable: true } });
+
+  // Sharing with the owner's teams is its own setting.
+  const teams = [...document.querySelectorAll('ul[aria-label="My runners"] label')].find(label => label.textContent.includes("Share with my teams")).querySelector("input");
+  assert.equal(teams.checked, false);
+  await act(async () => teams.click());
+  await eventually(() => assert.match(document.querySelector('ul[aria-label="My runners"]').textContent, /Shared with my teams/));
+  assert.deepEqual(requests.filter(request => request.method === "PATCH").at(-1), { url: "/api/v1/me/runners/dev-pc", method: "PATCH", body: { team_shared: true } });
 
   await act(async () => [...document.querySelectorAll("button")].find(button => button.textContent.includes("Done")).click());
   assert.equal(document.querySelector('section[aria-label="New runner setup"]'), null, "the token is gone once dismissed");
