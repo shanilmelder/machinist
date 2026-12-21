@@ -1080,10 +1080,7 @@ func TestPostgresMigrationV28AddsRunnerStoppedAt(t *testing.T) {
 }
 
 func TestPostgresMigrationV29AddsPlanTeams(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 29 {
-		t.Fatalf("latest postgres migration = v%d, want v29", last.version)
-	}
+	last := migrationTo(t, 29)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS gate_teams TEXT NOT NULL DEFAULT ''`,
@@ -1094,6 +1091,23 @@ func TestPostgresMigrationV29AddsPlanTeams(t *testing.T) {
 	} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v29 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV30AddsTeamRunners(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 30 {
+		t.Fatalf("latest postgres migration = v%d, want v30", last.version)
+	}
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS team_shared INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS acting_user_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tracker_assignee TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v30 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

@@ -496,7 +496,7 @@ a.source:hover span { text-decoration: underline; }
 .runner-files summary { width: fit-content; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
 .runner-files summary:hover { color: var(--foreground); }
 .runner-files .empty-panel-snippets { max-width: none; margin-top: 10px; }
-.my-runner-share { margin-top: 0; }
+.my-runner-share { margin: 0 10px 0 0; }
 .runners-fleet-title { margin: 0 0 10px; }
 .runner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: -8px; padding: 0 16px 10px; }
 .runner-slots { display: inline-flex; align-items: center; gap: 10px; }

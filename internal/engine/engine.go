@@ -2,6 +2,7 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -125,6 +126,11 @@ type Options struct {
 	// MCPTokens, when set, signs a run's agents in to the MCP servers that
 	// use OAuth. Without it, a job whose agents use one fails.
 	MCPTokens MCPTokenSource
+	// CanAct, when set, says whether Machinist has accounts to run a job on
+	// repository as a person: nil when it has. A runner shared with its
+	// owner's teams takes a teammate's job only when its owner can act, so
+	// the job never borrows the job owner's accounts on their machine.
+	CanAct func(ctx context.Context, userID, repository string) error
 	// PRInterval is the time between checks of open pull requests.
 	PRInterval time.Duration
 	Log        io.Writer
@@ -445,6 +451,54 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 	return preset.RunsOn
 }
 
+// RunnerWindow is how long after its last contact a runner counts as online.
+const RunnerWindow = 90 * time.Second
+
+// jobNeeds is what a runner must have to take a job.
+type jobNeeds struct {
+	labels, images, features, harnesses []string
+	// any is set when the job's preset is gone: any runner claims it, so
+	// that it fails.
+	any bool
+}
+
+// needsOf is what a runner must have to take ticket, in a project whose
+// image is projectImage, under cfg.
+func needsOf(cfg *runConfig, ticket tickets.Ticket, projectImage string) jobNeeds {
+	if cfg.factory == nil {
+		return jobNeeds{labels: ticket.RunsOn, images: []string{projectImage}}
+	}
+	preset, ok := cfg.factory.Preset(ticket.Agent)
+	if !ok {
+		return jobNeeds{any: true}
+	}
+	return jobNeeds{
+		labels:    EffectiveRunsOn(preset, ticket.RunsOn),
+		images:    preset.Images(projectImage),
+		features:  cfg.factory.RequiredFeatures(preset),
+		harnesses: cfg.factory.Needs(preset.WithOverride(ticket.Harness, ticket.Model)),
+	}
+}
+
+// fits reports whether a runner with these labels, images, features and
+// harnesses meets needs. A runner that did not probe its harnesses may have
+// any.
+func (needs jobNeeds) fits(labels, images, features, harnesses []string, probed bool) bool {
+	return needs.fitsBesidesFeatures(labels, images, harnesses, probed) && (needs.any || HasAll(features, needs.features))
+}
+
+// fitsBesidesFeatures is fits for a runner whose features are unknown, such
+// as one the fleet lists, which does not record them.
+func (needs jobNeeds) fitsBesidesFeatures(labels, images, harnesses []string, probed bool) bool {
+	if needs.any {
+		return true
+	}
+	if !HasAll(labels, needs.labels) || !AllowsAll(images, needs.images) {
+		return false
+	}
+	return !probed || HasAll(harnesses, needs.harnesses)
+}
+
 // Assign gives the oldest queued run for these harnesses and labels to a runner.
 // It returns nil when there is no work.
 //
@@ -456,6 +510,11 @@ func EffectiveRunsOn(preset factory.Preset, ticketRunsOn []string) []string {
 // files, hidden paths) goes only to a runner that lists them all, since an
 // older one would run the pipeline wrongly. A job whose project names an
 // image goes only to a runner whose images, the patterns it allows, match it.
+//
+// A runner shared with its owner's teams also takes a teammate's job, run as
+// its owner, when none of the job owner's own runners is online with a free
+// slot that fits it, and Machinist has accounts to run it as the runner's
+// owner.
 func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.RunnerOwner, harnesses, labels []string, probed bool, features, images []string) (*runner.RunRequest, error) {
 	e.mu.RLock()
 	current := e.snapshotLocked()
@@ -469,38 +528,47 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	if err != nil {
 		return nil, err
 	}
-	accept := func(ticket tickets.Ticket) bool {
-		if !tickets.MayClaim(owner, ticket.OwnerUserID, withRunners[ticket.OwnerUserID]) {
-			return false
+	var teams []string
+	if owner.TeamShared && owner.UserID != "" {
+		if teams, err = e.userTeamIDs(ctx, owner.UserID); err != nil {
+			return nil, err
 		}
+	}
+	free := e.freeRunnerCheck(ctx, runnerName)
+	acts := map[string]bool{}
+	canAct := func(userID, repository string) bool {
+		if e.CanAct == nil {
+			return true
+		}
+		key := userID + "\x00" + repository
+		if ok, seen := acts[key]; seen {
+			return ok
+		}
+		acts[key] = e.CanAct(ctx, userID, repository) == nil
+		return acts[key]
+	}
+	accept := func(ticket tickets.Ticket) (bool, string) {
 		cfg := current
 		if pin, ok := pinned[ticket.ID]; ok && pin.updatedAt.Equal(ticket.UpdatedAt) {
 			cfg = pin.config
 		}
-		projectImage := projectImages[ticket.ProjectID]
-		if cfg.factory == nil {
-			return HasAll(labels, ticket.RunsOn) && AllowsAll(images, []string{projectImage})
+		needs := needsOf(cfg, ticket, projectImages[ticket.ProjectID])
+		job := tickets.JobOwner{UserID: ticket.OwnerUserID, TeamID: ticket.TeamID, HasRunner: withRunners[ticket.OwnerUserID]}
+		ok, acting := tickets.MayClaim(owner, teams, job)
+		if ok && acting != "" && job.HasRunner {
+			// The job owner's own runner comes first.
+			job.RunnerFree = free(ticket.OwnerUserID, needs)
+			ok, acting = tickets.MayClaim(owner, teams, job)
 		}
-		preset, ok := cfg.factory.Preset(ticket.Agent)
-		// A job whose preset is gone is claimed so that it fails.
-		if !ok {
-			return true
+		if !ok || !needs.fits(labels, images, features, harnesses, probed) {
+			return false, ""
 		}
-		if !HasAll(labels, EffectiveRunsOn(preset, ticket.RunsOn)) {
-			return false
+		if acting != "" && !canAct(acting, ticket.Repo) {
+			return false, ""
 		}
-		if !AllowsAll(images, preset.Images(projectImage)) {
-			return false
-		}
-		if !HasAll(features, cfg.factory.RequiredFeatures(preset)) {
-			return false
-		}
-		if !probed {
-			return true
-		}
-		return HasAll(harnesses, cfg.factory.Needs(preset.WithOverride(ticket.Harness, ticket.Model)))
+		return true, acting
 	}
-	claim, err := e.Store.ClaimRun(ctx, runnerName, harnesses, e.now().Add(LeaseDuration), accept)
+	claim, err := e.Store.ClaimRunAs(ctx, runnerName, harnesses, e.now().Add(LeaseDuration), accept)
 	if err != nil || claim == nil {
 		return nil, err
 	}
@@ -526,15 +594,21 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		}
 		timeoutMillis = *claim.Ticket.RemainingTimeoutMillis
 	}
+	// A teammate's runner runs the job as its own owner, with their accounts.
+	actor := cmp.Or(claim.Run.ActingUserID, claim.Ticket.OwnerUserID)
+	whose := ""
+	if claim.Run.ActingUserID != "" {
+		whose = " for the owner of the teammate's runner that took the job"
+	}
 	token := ""
 	provider := forge.ProviderOf(claim.Ticket.Repo)
 	if cfg.githubToken != nil {
-		token, err = cfg.githubToken(ctx, claim.Ticket.OwnerUserID, claim.Ticket.Repo)
+		token, err = cfg.githubToken(ctx, actor, claim.Ticket.Repo)
 		if errors.Is(err, ErrNoGitHubApp) {
 			token, err = "", nil
 		}
 		if err != nil {
-			message := sentence(fmt.Sprintf("Machinist could not get %s token: %v", tokenNoun(provider), err))
+			message := sentence(fmt.Sprintf("Machinist could not get %s token%s: %v", tokenNoun(provider), whose, err))
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
 				return tickets.Transition{State: tickets.StateFailed, Message: message}
 			})
@@ -542,7 +616,7 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 	}
 	gitName, gitEmail := cfg.handle, BotEmail(cfg.handle)
 	if cfg.identity != nil {
-		name, email, err := cfg.identity(ctx, claim.Ticket.OwnerUserID, claim.Ticket.Repo)
+		name, email, err := cfg.identity(ctx, actor, claim.Ticket.Repo)
 		if err == nil {
 			gitName, gitEmail = name, email
 		} else if !errors.Is(err, ErrNoGitHubApp) {
@@ -562,10 +636,10 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		if e.MCPTokens == nil {
 			err = errors.New("this Machinist keeps no MCP accounts: set MACHINIST_SECRET_KEY on the control plane")
 		} else {
-			mcpTokens, err = e.MCPTokens(ctx, claim.Ticket.OwnerUserID, servers)
+			mcpTokens, err = e.MCPTokens(ctx, actor, servers)
 		}
 		if err != nil {
-			message := sentence(fmt.Sprintf("Machinist could not sign the job's agents in to their MCP servers: %v", err))
+			message := sentence(fmt.Sprintf("Machinist could not sign the job's agents in to their MCP servers%s: %v", whose, err))
 			return nil, e.completeRun(ctx, tickets.RunCompletion{RunID: claim.Run.ID, Status: tickets.RunFailed}, func(tickets.Ticket, string) tickets.Transition {
 				return tickets.Transition{State: tickets.StateFailed, Message: message}
 			})
@@ -630,6 +704,55 @@ func (e *Engine) Assign(ctx context.Context, runnerName string, owner tickets.Ru
 		TeamLabel:      teamLabel,
 		TeamLabels:     teamLabels,
 	}, nil
+}
+
+// userTeamIDs are the IDs of a person's teams while teams are on, or none.
+func (e *Engine) userTeamIDs(ctx context.Context, userID string) ([]string, error) {
+	if on, err := e.Store.TeamsEnabled(ctx); err != nil || !on {
+		return nil, err
+	}
+	teams, err := e.Store.UserTeams(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(teams))
+	for i, team := range teams {
+		ids[i] = team.ID
+	}
+	return ids, nil
+}
+
+// freeRunnerCheck returns a check of whether one of a person's runners,
+// other than the one asking for work, is online with a free slot and fits a
+// job's needs. It reads the fleet once, the first time it is asked, and says
+// a runner is free when it cannot, so a teammate's runner never takes a job
+// on a guess.
+func (e *Engine) freeRunnerCheck(ctx context.Context, asking string) func(userID string, needs jobNeeds) bool {
+	var fleet []tickets.Runner
+	var failed, read bool
+	return func(userID string, needs jobNeeds) bool {
+		if !read {
+			read = true
+			var err error
+			if fleet, _, err = e.Store.Fleet(ctx); err != nil {
+				fmt.Fprintf(e.Log, "machinist: engine: read the runners to share a job with a team: %v\n", err)
+				failed = true
+			}
+		}
+		if failed {
+			return true
+		}
+		for _, candidate := range fleet {
+			if candidate.Name == asking || candidate.OwnerUserID != userID {
+				continue
+			}
+			online := candidate.StoppedAt == nil && e.now().Sub(candidate.LastContact) < RunnerWindow
+			if online && len(candidate.Jobs) < max(candidate.Slots, 1) && needs.fitsBesidesFeatures(candidate.Labels, candidate.Images, candidate.Harnesses, candidate.Probed) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // teamLabel is the label of a job's team while teams are on, or empty.
@@ -704,7 +827,7 @@ func (e *Engine) RunToken(ctx context.Context, runID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return githubToken(ctx, ticket.OwnerUserID, ticket.Repo)
+	return githubToken(ctx, cmp.Or(run.ActingUserID, ticket.OwnerUserID), ticket.Repo)
 }
 
 // RunMCPTokens makes new MCP access tokens for an active run, for those of
@@ -738,7 +861,7 @@ func (e *Engine) RunMCPTokens(ctx context.Context, runID string, servers []strin
 	if len(wanted) == 0 {
 		return map[string]string{}, nil
 	}
-	return e.MCPTokens(ctx, ticket.OwnerUserID, wanted)
+	return e.MCPTokens(ctx, cmp.Or(run.ActingUserID, ticket.OwnerUserID), wanted)
 }
 
 // Heartbeat renews a run's lease and says whether the runner should stop it

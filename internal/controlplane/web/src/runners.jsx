@@ -85,7 +85,7 @@ export function harnessWaits(queue) {
 // requirementWaits are the blocked runs that wait for harnesses or labels,
 // rather than for a particular person's runner or a project's image.
 function requirementWaits(queue) {
-  return (queue?.blocked || []).filter(wait => !wait.owner && !wait.shared && !wait.images?.length);
+  return (queue?.blocked || []).filter(wait => !wait.owner && !wait.owner_name && !wait.shared && !wait.images?.length);
 }
 
 // imageWaits says which queued runs wait because no online runner allows
@@ -99,11 +99,15 @@ export function imageWaits(queue) {
 // runs wait for their own runner, and runs no one started, or of people with
 // no runner, wait for a shared or shareable one.
 export function ownerWaits(queue) {
-  return (queue?.blocked || []).filter(wait => wait.owner || wait.shared).map(wait => {
+  return (queue?.blocked || []).filter(wait => wait.owner || wait.owner_name || wait.shared).map(wait => {
     const runs = wait.waiting === 1 ? "1 run is" : `${wait.waiting} runs are`;
-    return wait.owner
-      ? `${runs} waiting for @${wait.owner}'s own runner, which is offline`
+    const who = wait.owner ? `@${wait.owner}` : wait.owner_name;
+    const waits = who
+      ? `${runs} waiting for ${who}'s own runner, which is offline or busy`
       : `${runs} waiting for a shared runner: no online runner is shared or shareable`;
+    const noAccounts = wait.no_accounts || [];
+    if (!noAccounts.length) return waits;
+    return `${waits}. ${listOf(noAccounts)} ${noAccounts.length === 1 ? "shares a runner" : "share runners"} with the team, but Machinist has no account for the repository to run ${wait.waiting === 1 ? "it" : "them"} as ${noAccounts.length === 1 ? "them" : "each of them"}`;
   });
 }
 
@@ -220,10 +224,16 @@ function Runner({ runner, canRemove, onChange, onSignedOut }) {
 // they share it.
 export function runnerOwnerLabel(runner) {
   if (!runner.owner_user_id) return { label: "Shared", about: "Runs anyone's jobs, and jobs no one started." };
-  const who = runner.owner_login ? `@${runner.owner_login}` : "a person";
-  return runner.shareable
-    ? { label: `${who} · shareable`, about: `Runs ${who}'s jobs, and helps people who have no runner of their own.` }
-    : { label: who, about: `Runs only ${who}'s jobs.` };
+  const who = runner.owner_login ? `@${runner.owner_login}` : runner.owner_name || "a person";
+  const shares = [
+    runner.shareable && "helps people who have no runner of their own",
+    runner.team_shared && `runs their teams' jobs as ${who} when their own runners are busy`,
+  ].filter(Boolean);
+  const tags = [runner.shareable && "shareable", runner.team_shared && "teams"].filter(Boolean);
+  return {
+    label: [who, ...tags].join(" · "),
+    about: shares.length ? `Runs ${who}'s jobs, and ${listOf(shares)}.` : `Runs only ${who}'s jobs.`,
+  };
 }
 
 function RunnerOwner({ runner }) {

@@ -538,9 +538,12 @@ type Run struct {
 	// It stops before its next step and saves a checkpoint to resume from.
 	PauseRequested bool `json:"pause_requested,omitempty"`
 	// PausedStep names the step the run stopped before, when someone paused it.
-	PausedStep string     `json:"paused_step,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	PausedStep string `json:"paused_step,omitempty"`
+	// ActingUserID is the person whose accounts the run uses when it is not
+	// the job owner: the owner of a teammate's runner that took the job.
+	ActingUserID string     `json:"acting_user_id,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
 }
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
@@ -986,6 +989,20 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Runners shared with their owner's teams, whose account each run acts
+	// as, and whom Machinist last gave a job's tracker issue to.
+	if err = addColumns(db, "tokens", "team_shared INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runs", "acting_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "tickets", "tracker_assignee TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -1202,14 +1219,14 @@ const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost
   EXISTS(SELECT 1 FROM run_patches WHERE run_patches.run=runs.id),
   EXISTS(SELECT 1 FROM run_checkpoints WHERE run_checkpoints.run=runs.id),
   COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),
-  cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL,COALESCE(paused_step,'')`
+  cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL,COALESCE(paused_step,''),COALESCE(acting_user_id,'')`
 
 func scanRun(row scanner) (Run, error) {
 	var run Run
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
 	var report, started, ended sql.NullString
-	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &run.PauseRequested, &run.PausedStep); err != nil {
+	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &run.PauseRequested, &run.PausedStep, &run.ActingUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
 		}
@@ -2733,28 +2750,28 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 
 // firstAccepted returns the first run the query lists whose ticket accept
 // allows, or ErrNotFound.
-func firstAccepted(ctx context.Context, q querier, query string, arguments []any, accept func(Ticket) bool) (Run, error) {
+func firstAccepted(ctx context.Context, q querier, query string, arguments []any, accept ClaimFilter) (Run, string, error) {
 	// Page through the queue, so runs this runner cannot take never hide a
 	// run it can behind them.
 	for offset := 0; ; offset += claimPage {
 		runs, err := queryRuns(ctx, q, query+fmt.Sprintf(" LIMIT %d OFFSET %d", claimPage, offset), arguments)
 		if err != nil {
-			return Run{}, err
+			return Run{}, "", err
 		}
 		for _, run := range runs {
 			if accept == nil {
-				return run, nil
+				return run, "", nil
 			}
 			ticket, err := loadTicket(ctx, q, run.TicketID)
 			if err != nil {
-				return Run{}, err
+				return Run{}, "", err
 			}
-			if accept(ticket) {
-				return run, nil
+			if ok, acting := accept(ticket); ok {
+				return run, acting, nil
 			}
 		}
 		if len(runs) < claimPage {
-			return Run{}, ErrNotFound
+			return Run{}, "", ErrNotFound
 		}
 	}
 }
@@ -2783,10 +2800,25 @@ const maxClaimRetries = 32
 
 var errClaimContended = errors.New("claim contended")
 
+// ClaimFilter says whether a runner may take a ticket's queued run and, when
+// it may, whose accounts the run uses: acting is empty for the ticket owner's.
+type ClaimFilter func(Ticket) (ok bool, acting string)
+
 // ClaimRun gives the oldest queued run for these harnesses whose ticket accept
 // allows to a runner, and marks waiting input as read by it. A nil accept
-// allows every ticket. It returns nil when no such run is queued.
+// allows every ticket. It returns nil when no such run is queued. The run
+// uses its ticket owner's accounts; ClaimRunAs can name someone else's.
 func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string, leaseUntil time.Time, accept func(Ticket) bool) (*Claim, error) {
+	var filter ClaimFilter
+	if accept != nil {
+		filter = func(ticket Ticket) (bool, string) { return accept(ticket), "" }
+	}
+	return s.ClaimRunAs(ctx, runner, harnesses, leaseUntil, filter)
+}
+
+// ClaimRunAs is ClaimRun with a filter that also says whose accounts the run
+// uses, which the run records as its ActingUserID.
+func (s *Store) ClaimRunAs(ctx context.Context, runner string, harnesses []string, leaseUntil time.Time, accept ClaimFilter) (*Claim, error) {
 	if len(harnesses) == 0 {
 		return nil, nil
 	}
@@ -2798,7 +2830,7 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 	selectQuery := `SELECT ` + runColumns + ` FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY seq ASC, id ASC`
 
 	for range maxClaimRetries {
-		candidate, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)
+		candidate, acting, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
@@ -2816,7 +2848,7 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 				return err
 			}
 			now := s.now()
-			res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,runner=?,lease_expires_at=?,started_at=? WHERE id=? AND status=?`, RunRunning, runner, stamp(leaseUntil), stamp(now), candidate.ID, RunQueued)
+			res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,runner=?,acting_user_id=?,lease_expires_at=?,started_at=? WHERE id=? AND status=?`, RunRunning, runner, acting, stamp(leaseUntil), stamp(now), candidate.ID, RunQueued)
 			if err != nil {
 				return err
 			}
@@ -3291,6 +3323,9 @@ type NewToken struct {
 	// Shareable lets a person's runner also take the jobs of people who have
 	// no runner of their own. Only for an owned runner token.
 	Shareable bool
+	// TeamShared lets a person's runner also take their teams' jobs, run as
+	// them. Only for an owned runner token.
+	TeamShared bool
 }
 
 // CreateOwnedToken stores a new token, returning its only plaintext copy.
@@ -3298,6 +3333,9 @@ func (s *Store) CreateOwnedToken(ctx context.Context, request NewToken) (string,
 	name, role, scope := strings.TrimSpace(request.Name), request.Role, request.Scope
 	if request.Shareable && (role != RoleRunner || request.OwnerUserID == "") {
 		return "", errors.New("only a person's runner token can be shareable")
+	}
+	if request.TeamShared && (role != RoleRunner || request.OwnerUserID == "") {
+		return "", errors.New("only a person's runner token can be shared with their teams")
 	}
 	if name == "" {
 		return "", errors.New("token name is required")
@@ -3335,7 +3373,7 @@ func (s *Store) CreateOwnedToken(ctx context.Context, request NewToken) (string,
 		if taken > 0 {
 			return ErrTokenExists
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope, request.OwnerUserID, boolToInt(request.Shareable))
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable,team_shared) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope, request.OwnerUserID, boolToInt(request.Shareable), boolToInt(request.TeamShared))
 		return err
 	})
 	if err != nil {
@@ -3368,8 +3406,8 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 	}
 	err = s.inTx(ctx, func(tx querier) error {
 		var oldID, role, scope, owner string
-		var shareable bool
-		err := tx.QueryRowContext(ctx, `SELECT id,role,scope,owner_user_id,(shareable<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope, &owner, &shareable)
+		var shareable, teamShared bool
+		err := tx.QueryRowContext(ctx, `SELECT id,role,scope,owner_user_id,(shareable<>0),(team_shared<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope, &owner, &shareable, &teamShared)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -3386,7 +3424,7 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 		if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE name=?`, name); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope, owner, boolToInt(shareable))
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable,team_shared) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope, owner, boolToInt(shareable), boolToInt(teamShared))
 		return err
 	})
 	if err != nil {

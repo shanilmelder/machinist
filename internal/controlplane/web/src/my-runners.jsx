@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 
 // Personal runners. A person's runner runs their jobs, and only theirs unless
-// it is shareable. Once someone has a runner, their jobs wait for it and run
-// nowhere else, so their own machine and logins do their work.
+// it is shareable or shared with their teams. Once someone has a runner,
+// their jobs never run with their logins on anyone else's machine: they wait
+// for it, or a teammate's runner shared with the team runs them as the
+// teammate.
 
 const runnerNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
@@ -34,7 +36,8 @@ export function canHaveRunners(me) {
   return me?.auth_method === "github" && Boolean(me?.user?.id) && me?.role !== "viewer";
 }
 
-const shareableHint = "Also runs jobs for teammates who have no runner of their own, and jobs no one started, such as Linear issues.";
+const shareableHint = "Also runs jobs for people who have no runner of their own, and jobs no one started, such as Linear issues.";
+const teamSharedHint = "Also runs your teams' jobs when their owners' runners are busy or offline. They run as you: with your accounts and your Claude login, and their work items are assigned to you.";
 
 function NewRunnerReveal({ created, status, onDone, onSignedOut }) {
   return <section className="panel token-reveal" aria-label="New runner setup">
@@ -50,20 +53,26 @@ function NewRunnerReveal({ created, status, onDone, onSignedOut }) {
   </section>;
 }
 
-function MyRunnerRow({ runner, status, busy, activeAction, confirming, onToggleShareable, onAskRemove, onCancel, onRemove }) {
+function MyRunnerRow({ runner, status, busy, activeAction, confirming, onToggleShareable, onToggleTeamShared, onAskRemove, onCancel, onRemove }) {
   const removing = activeAction === "remove";
   const sharing = activeAction === "share";
+  const teamSharing = activeAction === "team";
   const contact = runner.last_contact || runner.last_used_at;
   return <li className="settings-row">
     <div className="settings-row-main">
       <strong>{runner.name}</strong>
       <RunnerStatusPill status={status} />
       {runner.shareable && <span className="pill pill-info" title={shareableHint}>Shareable</span>}
+      {runner.team_shared && <span className="pill pill-info" title={teamSharedHint}>Shared with my teams</span>}
     </div>
     <div className="token-actions">
       <label className="editor-check my-runner-share" title={shareableHint}>
         <input type="checkbox" checked={runner.shareable} onChange={event => onToggleShareable(event.target.checked)} disabled={busy} aria-busy={sharing || undefined} />
-        Share with teammates
+        Help people without a runner
+      </label>
+      <label className="editor-check my-runner-share" title={teamSharedHint}>
+        <input type="checkbox" checked={Boolean(runner.team_shared)} onChange={event => onToggleTeamShared(event.target.checked)} disabled={busy} aria-busy={teamSharing || undefined} />
+        Share with my teams
       </label>
       {!confirming && <Button variant="ghost" size="sm" onClick={onAskRemove} disabled={busy} aria-label={`Remove ${runner.name}`}><Trash2 className="size-3.5" aria-hidden="true" />Remove</Button>}
       {confirming && <span className="token-confirm" role="group" aria-label={`Remove ${runner.name}?`}>
@@ -87,6 +96,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [shareable, setShareable] = useState(false);
+  const [teamShared, setTeamShared] = useState(false);
   const [created, setCreated] = useState(null);
   const [confirming, setConfirming] = useState("");
   const [busyAction, setBusyAction] = useState(null);
@@ -115,6 +125,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
   function openCreate() {
     setName(suggestedRunnerName(login, fleet.map(runner => runner.name).concat((runners || []).map(runner => runner.name))));
     setShareable(false);
+    setTeamShared(false);
     setFailure("");
     setCreating(true);
   }
@@ -139,7 +150,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
   async function create(event) {
     event.preventDefault();
     if (!nameCheck.name || nameCheck.error || busy) return;
-    const data = await act({ kind: "create" }, () => api("/api/v1/me/runners", { method: "POST", body: { name: nameCheck.name, shareable } }));
+    const data = await act({ kind: "create" }, () => api("/api/v1/me/runners", { method: "POST", body: { name: nameCheck.name, shareable, team_shared: teamShared } }));
     if (data) {
       setCreated(data);
       setCreating(false);
@@ -159,7 +170,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
       <div>
         <h2 id="my-runners-title" className="chart-title">My runners</h2>
         <p className="page-note">{runners?.length
-          ? "Your jobs run only on your own runners."
+          ? "Your jobs run on your own runners, or as a teammate on their runner shared with your team."
           : "Connect a machine of your own, and your jobs run on it and nowhere else."}</p>
       </div>
       {runners && !creating && <Button size="sm" onClick={openCreate} disabled={busy}><Plus className="size-4" aria-hidden="true" />Add runner</Button>}
@@ -171,9 +182,14 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
         {nameCheck.error && <p className="form-error">{nameCheck.error}</p>}
         <label className="editor-check">
           <input type="checkbox" checked={shareable} onChange={event => setShareable(event.target.checked)} disabled={busy} />
-          Share with teammates
+          Help people without a runner
         </label>
         <p className="ticket-meta token-role-hint">{shareableHint}</p>
+        <label className="editor-check">
+          <input type="checkbox" checked={teamShared} onChange={event => setTeamShared(event.target.checked)} disabled={busy} />
+          Share with my teams
+        </label>
+        <p className="ticket-meta token-role-hint">{teamSharedHint}</p>
       </div>
       <div className="token-form-actions">
         <Button type="submit" size="sm" disabled={!nameCheck.name || Boolean(nameCheck.error) || busy} aria-busy={creatingBusy || undefined}>
@@ -194,6 +210,7 @@ export function MyRunners({ me, fleet = [], onFleetChange, onSignedOut }) {
       activeAction={busyAction?.name === runner.name ? busyAction.kind : ""}
       confirming={confirming === runner.name}
       onToggleShareable={value => act({ kind: "share", name: runner.name }, () => api(`/api/v1/me/runners/${encodeURIComponent(runner.name)}`, { method: "PATCH", body: { shareable: value } }))}
+      onToggleTeamShared={value => act({ kind: "team", name: runner.name }, () => api(`/api/v1/me/runners/${encodeURIComponent(runner.name)}`, { method: "PATCH", body: { team_shared: value } }))}
       onAskRemove={() => setConfirming(runner.name)}
       onCancel={() => setConfirming("")}
       onRemove={() => act({ kind: "remove", name: runner.name }, () => api(`/api/v1/me/runners/${encodeURIComponent(runner.name)}`, { method: "DELETE" }))}

@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -95,17 +96,10 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		withRunners, err := s.store.UsersWithRunners(r.Context())
-		if err != nil {
+		if queue.Blocked, err = s.blocked(r.Context(), runners, specs); err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
-		logins, err := s.userLogins(r.Context())
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
-		queue.Blocked = s.blocked(runners, specs, withRunners, logins)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"runners": runners, "queue": queue})
 }
@@ -113,10 +107,26 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, _ string) {
 // blocked groups the queued runs that no online runner can take by what they
 // wait for: a person's own runner, a shared one, a runner that allows their
 // project's image, or the harnesses and host labels they need. specs counts
-// the queued runs by preset, ticket-level overrides, project image and owner;
-// withRunners is the people with runners of their own, and logins names users.
-func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, withRunners map[string]bool, logins map[string]string) []tickets.HarnessWait {
+// the queued runs by preset, ticket-level overrides, project image, owner,
+// team and repository.
+func (s *Server) blocked(ctx context.Context, runners []tickets.Runner, specs []tickets.QueuedSpec) ([]tickets.HarnessWait, error) {
 	online := s.onlineRunners(runners)
+	if len(online) == 0 {
+		// With no runner online at all, the page already says so.
+		return []tickets.HarnessWait{}, nil
+	}
+	rules, err := s.newClaimRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	logins, err := s.userLogins(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names, err := s.personNames(ctx)
+	if err != nil {
+		return nil, err
+	}
 	byMissing := map[string]*tickets.HarnessWait{}
 	add := func(key string, wait tickets.HarnessWait, count int) {
 		if byMissing[key] == nil {
@@ -125,22 +135,25 @@ func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, w
 		byMissing[key].Waiting += count
 	}
 	for _, spec := range specs {
-		// With no runner online at all, the page already says so.
-		if len(online) == 0 {
-			break
-		}
-		var allowed []tickets.Runner
-		for _, runner := range online {
-			if tickets.MayClaim(tickets.RunnerOwner{UserID: runner.OwnerUserID, Shareable: runner.Shareable}, spec.Owner, withRunners[spec.Owner]) {
-				allowed = append(allowed, runner)
-			}
+		allowed, unable, err := rules.allowed(ctx, online, spec.Owner, spec.Team, spec.Repo)
+		if err != nil {
+			return nil, err
 		}
 		if len(allowed) == 0 {
-			if withRunners[spec.Owner] {
-				login := cmp.Or(logins[spec.Owner], spec.Owner)
-				add("owner|"+login, tickets.HarnessWait{Owner: login}, spec.Waiting)
+			unableNames := make([]string, len(unable))
+			for i, id := range unable {
+				unableNames[i] = cmp.Or(names[id], id)
+			}
+			slices.Sort(unableNames)
+			key := "|" + strings.Join(unableNames, ",")
+			if rules.withRunners[spec.Owner] {
+				wait := tickets.HarnessWait{Owner: logins[spec.Owner], OwnerName: names[spec.Owner], NoAccounts: unableNames}
+				if wait.Owner == "" && wait.OwnerName == "" {
+					wait.Owner = spec.Owner
+				}
+				add("owner|"+spec.Owner+key, wait, spec.Waiting)
 			} else {
-				add("shared", tickets.HarnessWait{Shared: true}, spec.Waiting)
+				add("shared"+key, tickets.HarnessWait{Shared: true, NoAccounts: unableNames}, spec.Waiting)
 			}
 			continue
 		}
@@ -164,7 +177,7 @@ func (s *Server) blocked(runners []tickets.Runner, specs []tickets.QueuedSpec, w
 	for _, key := range keys {
 		waits = append(waits, *byMissing[key])
 	}
-	return waits
+	return waits, nil
 }
 
 // jobImages is what a job of preset, in a project with projectImage, needs a

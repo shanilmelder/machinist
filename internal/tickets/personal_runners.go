@@ -4,13 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"time"
 )
 
 // Personal runners. A runner token, and so the runner that uses it, may belong
 // to a person, and so may a job. A person's runner works for that person. A
-// shareable one also helps people who have no runner of their own. A runner
-// that belongs to no one is shared, as every runner was before.
+// shareable one also helps people who have no runner of their own. One shared
+// with its owner's teams also takes their teammates' jobs when their own
+// runners are busy, and runs them as its owner. A runner that belongs to no
+// one is shared, as every runner was before.
 
 // RunnerOwner is who a runner belongs to.
 type RunnerOwner struct {
@@ -19,27 +22,55 @@ type RunnerOwner struct {
 	// Shareable lets a person's runner take the jobs of people who have no
 	// runner of their own, and jobs with no person behind them.
 	Shareable bool
+	// TeamShared lets a person's runner take the jobs of their teams when
+	// the job owner's own runners cannot take them now. Such a run uses the
+	// runner owner's accounts, never the job owner's.
+	TeamShared bool
 }
 
-// MayClaim reports whether a runner may take a job that belongs to
-// ticketOwner (empty for no one). ownerHasRunner is whether ticketOwner has a
-// runner of their own, online or not: their jobs then wait for it, so a job
-// never runs on someone else's machine, with their logins, when its owner
-// has a machine of their own.
-func MayClaim(runner RunnerOwner, ticketOwner string, ownerHasRunner bool) bool {
-	if ticketOwner == runner.UserID {
-		return true
+// JobOwner is who a queued job belongs to, as a runner deciding whether to
+// take it sees them.
+type JobOwner struct {
+	// UserID is the job's owner, or empty for no one.
+	UserID string
+	// TeamID is the job's team, or empty.
+	TeamID string
+	// HasRunner is whether the owner has a runner of their own, online or
+	// not: their jobs then wait for it rather than run on a stranger's.
+	HasRunner bool
+	// RunnerFree is whether one of the owner's runners is online with a free
+	// slot and could take the job now, so a teammate's runner leaves it.
+	RunnerFree bool
+}
+
+// MayClaim reports whether a runner may take a job, and, when it may, whose
+// accounts the run uses: acting is empty for the job owner's, or the runner
+// owner's ID when the runner takes a teammate's job. teams are the runner
+// owner's teams, which matter only for a runner shared with them.
+//
+// A job never runs on someone else's machine with its owner's accounts when
+// its owner has a machine of their own: it waits for that machine, unless a
+// teammate shared theirs, and then it runs as that teammate.
+func MayClaim(runner RunnerOwner, teams []string, job JobOwner) (ok bool, acting string) {
+	if job.UserID == runner.UserID {
+		return true, ""
 	}
-	if runner.UserID != "" && !runner.Shareable {
-		return false
+	if runner.UserID == "" {
+		return job.UserID == "" || !job.HasRunner, ""
 	}
-	return ticketOwner == "" || !ownerHasRunner
+	if runner.TeamShared && job.TeamID != "" && slices.Contains(teams, job.TeamID) && !job.RunnerFree {
+		return true, runner.UserID
+	}
+	if runner.Shareable && (job.UserID == "" || !job.HasRunner) {
+		return true, ""
+	}
+	return false, ""
 }
 
 // RunnerOwnership returns who the runner token called name belongs to.
 func (s *Store) RunnerOwnership(ctx context.Context, name string) (RunnerOwner, error) {
 	var owner RunnerOwner
-	err := s.q().QueryRowContext(ctx, `SELECT owner_user_id,(shareable<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`, name).Scan(&owner.UserID, &owner.Shareable)
+	err := s.q().QueryRowContext(ctx, `SELECT owner_user_id,(shareable<>0),(team_shared<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`, name).Scan(&owner.UserID, &owner.Shareable, &owner.TeamShared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RunnerOwner{}, ErrNotFound
 	}
@@ -79,6 +110,7 @@ func (s *Store) TokenOwner(ctx context.Context, tokenID string) (string, error) 
 type PersonalRunner struct {
 	Name       string     `json:"name"`
 	Shareable  bool       `json:"shareable"`
+	TeamShared bool       `json:"team_shared"`
 	Prefix     string     `json:"prefix"`
 	CreatedAt  time.Time  `json:"created_at"`
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
@@ -86,7 +118,7 @@ type PersonalRunner struct {
 
 // UserRunners lists a person's active runner tokens, oldest first.
 func (s *Store) UserRunners(ctx context.Context, userID string) ([]PersonalRunner, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT name,(shareable<>0),prefix,created_at,last_used_at FROM tokens WHERE role=? AND owner_user_id=? AND revoked_at IS NULL ORDER BY created_at,id`, RoleRunner, userID)
+	rows, err := s.q().QueryContext(ctx, `SELECT name,(shareable<>0),(team_shared<>0),prefix,created_at,last_used_at FROM tokens WHERE role=? AND owner_user_id=? AND revoked_at IS NULL ORDER BY created_at,id`, RoleRunner, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +128,7 @@ func (s *Store) UserRunners(ctx context.Context, userID string) ([]PersonalRunne
 		var runner PersonalRunner
 		var created string
 		var used sql.NullString
-		if err := rows.Scan(&runner.Name, &runner.Shareable, &runner.Prefix, &created, &used); err != nil {
+		if err := rows.Scan(&runner.Name, &runner.Shareable, &runner.TeamShared, &runner.Prefix, &created, &used); err != nil {
 			return nil, err
 		}
 		runner.CreatedAt = *parseTime(sql.NullString{String: created, Valid: true})
@@ -132,6 +164,18 @@ func (s *Store) SetRunnerShareable(ctx context.Context, name, userID string, sha
 			return err
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE tokens SET shareable=? WHERE name=? AND revoked_at IS NULL`, boolToInt(shareable), name)
+		return err
+	})
+}
+
+// SetRunnerTeamShared turns sharing with the owner's teams on or off for one
+// of userID's runners.
+func (s *Store) SetRunnerTeamShared(ctx context.Context, name, userID string, shared bool) error {
+	return s.inTx(ctx, func(tx querier) error {
+		if err := s.checkUserRunner(ctx, tx, name, userID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE tokens SET team_shared=? WHERE name=? AND revoked_at IS NULL`, boolToInt(shared), name)
 		return err
 	})
 }

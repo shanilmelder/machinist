@@ -658,6 +658,16 @@ var postgresMigrations = []postgresMigration{
   PRIMARY KEY (ticket_id, gate_round, team_id))`,
 		},
 	},
+	{
+		// Runners shared with their owner's teams, whose account each run
+		// acts as, and whom Machinist last gave a job's tracker issue to.
+		version: 30,
+		statements: []string{
+			`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS team_shared INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS acting_user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tracker_assignee TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

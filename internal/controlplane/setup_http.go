@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/owainlewis/machinist/internal/engine"
 	"net/http"
 	"os"
 	"regexp"
@@ -11,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/factory"
@@ -35,7 +35,7 @@ const docs = "https://github.com/owainlewis/machinist/blob/main/docs/"
 // runnerWindow is how recently a runner must have made contact to count as
 // online. Runners poll every few seconds and send a heartbeat every 30. A
 // runner that shuts down cleanly says so, and is offline at once.
-const runnerWindow = 90 * time.Second
+const runnerWindow = engine.RunnerWindow
 
 // SetupCheck is one line of the setup checklist.
 type SetupCheck struct {

@@ -423,7 +423,14 @@ function markHeldMerge(list, held) {
   return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], waitingForImages = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+// actingAs says whom a run acted as, when a teammate's runner took the job
+// and ran it with its owner's accounts.
+function actingAs(run, acting) {
+  if (!run.acting_user_id) return "";
+  return ` as ${acting[run.acting_user_id] || "its owner"}`;
+}
+
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], waitingForImages = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", acting = {}, onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
   const list = markHeldMerge(stitched.list, held);
@@ -445,7 +452,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
         ? "timed out"
         : stitched.status === "cancelled" || stitched.status === "paused"
           ? stitched.status
-          : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}`;
+          : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}${actingAs(lastRun, acting)}`;
   // chosen counts each choice, so choosing the same step twice still opens it.
   const [chosen, setChosen] = useState({ name: "", times: 0 });
   const choose = name => setChosen(previous => ({ name, times: previous.times + 1 }));
@@ -971,10 +978,25 @@ function CopyJobID({ jobID }) {
   </div>;
 }
 
+// runnerWaitText says which runner a queued job waits for when no online
+// runner may take it: its owner's own, or a shared one. Teammates whose
+// runners are shared with the team, but whom Machinist cannot run the job
+// as, are named, with how to fix it.
+export function runnerWaitText({ owner = "", shared = false, no_accounts: noAccounts = [] }) {
+  const waits = owner
+    ? `This job waits for ${owner}'s own runner, which is offline or busy.`
+    : shared
+      ? "No online runner may take this job: it waits for a shared runner, or one shared with its team."
+      : "No online runner may take this job.";
+  if (!noAccounts.length) return waits;
+  const them = noAccounts.length === 1 ? "them" : "each of them";
+  return `${waits} ${listOf(noAccounts)} ${noAccounts.length === 1 ? "shares a runner" : "share runners"} with the job's team, but Machinist has no account for this repository to run it as ${them}. Link one on My Account.`;
+}
+
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], waiting_for_runner: runnerWait = null, acting = {}, runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const project = useProject(ticket.project_id || "");
   const team = useTeamName(ticket.team_id || "");
@@ -1004,7 +1026,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
   const totalSpend = figures ? spend({ tokens: figures.tokens, cost: figures.cost, cost_unknown: totalCostUnknown }) : "";
-  const waitingWarning = waitingForImages.length > 0
+  const waitingWarning = runnerWait
+    ? runnerWaitText(runnerWait)
+    : waitingForImages.length > 0
     ? `No online runner allows ${listOf(waitingForImages)}, ${waitingForImages.length === 1 ? "an image" : "images"} this job runs in, from its project or pipeline, so it cannot start. Add ${waitingForImages.length === 1 ? "it" : "them"} to docker.allowed_images on one Docker runner and restart the runner, or change the project's or pipeline's images.`
     : waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
@@ -1071,6 +1095,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
           entries={entries}
           isLatest={index === 0}
           nextExecutionStartedAt={nextExecutionStartedAt}
+          acting={acting}
           onSignedOut={onSignedOut}
         />
         {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}

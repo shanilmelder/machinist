@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,7 +66,10 @@ type AzureBoards struct {
 	states map[string][]azdo.WorkItemState
 }
 
-var _ Tracker = (*AzureBoards)(nil)
+var (
+	_ Tracker    = (*AzureBoards)(nil)
+	_ Reassigner = (*AzureBoards)(nil)
+)
 
 // BoardsPeople are Machinist's members, as Azure Boards knows them.
 type BoardsPeople interface {
@@ -529,6 +533,61 @@ func (b *AzureBoards) assignee(ctx context.Context, owner string) (string, strin
 		return "", "", fmt.Errorf("find the Azure DevOps account of the job's owner: %w", err)
 	}
 	return strings.TrimSpace(account.Email), "", nil
+}
+
+// Reassign gives a work item to the person to, whose runner runs its job now,
+// while it is still from's: the person Machinist gave it to before, or no
+// one's when from is empty. Someone who gave it to anyone else meant to, so
+// it stays theirs. When to cannot be assigned, the work item stays as it is
+// and a comment says why.
+func (b *AzureBoards) Reassign(ctx context.Context, issue, from, to string) error {
+	if b.People == nil || to == "" {
+		return nil
+	}
+	_, id, err := parseBoardsIssue(issue)
+	if err != nil {
+		return err
+	}
+	target, err := b.People.LinkedAzureDevOps(ctx, to, b.Organization)
+	if errors.Is(err, tickets.ErrNotFound) || (err == nil && strings.TrimSpace(target.Email) == "") {
+		return b.Comment(ctx, issue, fmt.Sprintf("A teammate's runner is running this job, but Machinist could not assign this work item to them: they have not linked an Azure DevOps account for %s on My Account in Machinist.", b.Organization))
+	}
+	if err != nil {
+		return fmt.Errorf("find the Azure DevOps account of the runner's owner: %w", err)
+	}
+	previous := ""
+	if from != "" {
+		account, err := b.People.LinkedAzureDevOps(ctx, from, b.Organization)
+		if err != nil && !errors.Is(err, tickets.ErrNotFound) {
+			return fmt.Errorf("find the Azure DevOps account of the work item's assignee: %w", err)
+		}
+		previous = strings.TrimSpace(account.Email)
+	}
+	email := strings.TrimSpace(target.Email)
+	who := cmp.Or(strings.TrimSpace(target.Name), email)
+	for attempt := 0; ; attempt++ {
+		item, err := b.Client.WorkItem(ctx, b.Organization, id)
+		if err != nil {
+			return err
+		}
+		assigned := item.Fields.Assignee()
+		if strings.EqualFold(assigned, email) || !strings.EqualFold(assigned, previous) {
+			return nil
+		}
+		patch := azdo.JSONPatch{{Op: "add", Path: "/fields/System.AssignedTo", Value: email}}
+		_, err = b.Client.UpdateWorkItem(ctx, b.Organization, id, item.Rev, patch)
+		var failure *azdo.Error
+		if attempt == 0 && errors.As(err, &failure) && (failure.Status == 409 || failure.Status == 412 || (failure.Status == 400 && strings.Contains(failure.Message, "rev"))) {
+			continue
+		}
+		if errors.As(err, &failure) && refusedAssignee(failure) {
+			return b.Comment(ctx, issue, fmt.Sprintf("%s's runner is running this job, but Machinist could not assign this work item to them: %s", who, failure.Message))
+		}
+		if err != nil {
+			return err
+		}
+		return b.Comment(ctx, issue, fmt.Sprintf("Machinist assigned this work item to %s, whose runner is running the job.", who))
+	}
 }
 
 // refusedAssignee says whether Azure DevOps turned a change down for its
