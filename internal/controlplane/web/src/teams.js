@@ -52,3 +52,28 @@ export function teamName(teamID, teams = []) {
   if (!teamID) return "";
   return teams.find(team => team.id === teamID)?.name || "";
 }
+
+// maxTeamJobsPerHour matches the control plane's bound on a team's own
+// hourly limit.
+export const maxTeamJobsPerHour = 1000;
+
+// jobsPerHourText says how many jobs trackers start for a team in an hour:
+// its own limit, or each tracker's max_jobs_per_hour when it has none.
+export function jobsPerHourText(perHour = 0) {
+  if (!(perHour > 0)) return "Tracker's hourly limit";
+  return `${perHour} job${perHour === 1 ? "" : "s"} an hour`;
+}
+
+// parseJobsPerHour reads the Jobs per hour field: empty is 0, the tracker's
+// own limit; anything else must be a whole number from 1 to
+// maxTeamJobsPerHour. It returns the number, or an error to show.
+export function parseJobsPerHour(text = "") {
+  const trimmed = String(text).trim();
+  if (trimmed === "") return { value: 0, error: "" };
+  if (!/^\d+$/.test(trimmed)) return { value: 0, error: "Jobs per hour is a whole number." };
+  const value = Number(trimmed);
+  if (value < 1 || value > maxTeamJobsPerHour) {
+    return { value: 0, error: `Jobs per hour is from 1 to ${maxTeamJobsPerHour}, or empty for the tracker's own limit.` };
+  }
+  return { value, error: "" };
+}

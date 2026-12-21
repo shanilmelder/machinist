@@ -82,7 +82,9 @@ func (p *Poller) plans(ctx context.Context) error {
 			continue
 		}
 		if outcome == plannedCapped {
-			break
+			// Only this issue's team is at its cap; other teams' issues
+			// still start.
+			continue
 		}
 		if outcome == plannedClosed {
 			state[key(issue.Repo, issue.Number)] = tickets.PlannedDone
@@ -161,7 +163,7 @@ const (
 	plannedWaits
 	// plannedClosed: the issue is closed, so it no longer waits.
 	plannedClosed
-	// plannedCapped: the hourly cap is reached.
+	// plannedCapped: the hourly cap of the issue's team is reached.
 	plannedCapped
 )
 
@@ -212,8 +214,9 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %s\n", name, assignment.Identifier, reason)
 		return plannedWaits, nil
 	}
-	if !p.allow(p.clock()) {
-		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
+	team := plannedTeam(issue, plan)
+	if ok, why := p.allow(ctx, team); !ok {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %s\n", name, assignment.Identifier, why)
 		return plannedCapped, nil
 	}
 	ticket, created, err := p.Intake.start(ctx, start{
@@ -231,10 +234,10 @@ func (p *Poller) startPlanned(ctx context.Context, reader issueReader, issue tic
 		preResolved:    true,
 		resolvedVars:   vars,
 		owner:          plannedOwner(issue, plan),
-		team:           plannedTeam(issue, plan),
+		team:           team,
 	})
 	if err != nil {
-		p.unallow()
+		p.unallow(team)
 		if errors.Is(err, ErrInvalidRequest) {
 			fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %v\n", name, assignment.Identifier, err)
 			return plannedWaits, nil

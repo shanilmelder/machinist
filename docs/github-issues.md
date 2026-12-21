@@ -54,7 +54,7 @@ github_issues:
 | `pipeline` | Default pipeline for GitHub Issues jobs (legacy alias: `preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`). Can be overridden per issue with a `pipeline:<name>` label |
 | `in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns without a pull request, fails, or finishes. Must differ from `label` |
 | `poll_seconds` | Seconds between polls. Minimum `10`, defaults to `60` |
-| `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour. Defaults to `10` |
+| `max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start in any rolling hour, for each [team](teams.md#jobs-per-hour). Defaults to `10` |
 
 Startup (and `machinist reload`) rejects the configuration if `github_issues` is configured with
 an empty `allowed_users`, if no `github.app` or `GH_TOKEN` is available, if `in_progress_label`
@@ -178,6 +178,7 @@ as `GH_TOKEN` still requires a restart.
 - Machinist persists its poll and reply cursors in the database, so restarts neither miss nor
   repeat issues or comments.
 - Past `max_jobs_per_hour`, newly labeled issues and follow-up replies wait for a later poll.
+  With [teams](teams.md#jobs-per-hour) on, the limit is per team.
 - When GitHub returns a rate limit (`429` or `403` rate-limit response) or a transient error,
   the wait doubles each time up to five minutes and resets to `poll_seconds` once a poll
   succeeds.

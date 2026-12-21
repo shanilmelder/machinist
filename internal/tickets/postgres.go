@@ -676,6 +676,13 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on_restarted TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// How many jobs a tracker may start for each team in an hour.
+		version: 32,
+		statements: []string{
+			`ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {
