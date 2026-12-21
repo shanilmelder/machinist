@@ -39,6 +39,12 @@ Blocked by: 1
 
 `Blocked by` lists task numbers, or `none`.
 
+A task that needs work outside this plan, such as another plan's issue or work item that is not
+done yet, gets a line `Waits on: #<number>, #<number>` under its `Blocked by` line, naming those
+issues or work items by number. Machinist starts the task's issue only once they are done, as it
+does for the tasks it is blocked by. Name only issues that exist, and only those the task cannot
+start without.
+
 If `$MACHINIST_TEAM_LABELS` is set, teams share this Machinist, and it lists their labels,
 separated by commas; `$MACHINIST_TEAM_LABEL` is the label of the team this plan is for. Give a
 task whose work another team owns a line `Team: <label>` right under its `Blocked by` line, with
@@ -57,5 +63,5 @@ before anything above about writing every task in full.
 If the control directory has `issue-template.md`, each task is filed as an issue from that
 template. Write each task's text in its sections: under its headings, in its order, filling in
 what each `<!-- comment -->` asks for in place of the comment, and ticking the checkboxes that
-apply. Keep the `Blocked by` line first, then any `Team:` and `Tags:` lines, and use no heading of
+apply. Keep the `Blocked by` line first, then any `Waits on:`, `Team:` and `Tags:` lines, and use no heading of
 the form `## <n>.` inside a task.

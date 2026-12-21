@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -186,6 +187,29 @@ func TestAStepCanAskAPersonAndStopTheRun(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workspace.Control, "implement-ran")); !os.IsNotExist(err) {
 		t.Fatalf("implement ran: %v", err)
+	}
+}
+
+// A question that waits on other work names it in MACHINIST_WAIT_ON, and the
+// report carries the numbers, so Machinist can answer once they are done.
+func TestAQuestionCanNameTheWorkItWaitsOn(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "plan", Run: `printf '#16674\nAB#16679, 16674\n' > "$MACHINIST_WAIT_ON"; echo "Waits on the skeleton." > "$MACHINIST_ASK"`},
+	))
+	if result.Report == nil || result.Report.Outcome != protocol.OutcomeNeedsInput || !slices.Equal(result.Report.WaitsOn, []int{16674, 16679}) {
+		t.Fatalf("report = %+v", result.Report)
+	}
+}
+
+// What a step that asks nothing writes to MACHINIST_WAIT_ON is no wait, and a
+// later step does not see it.
+func TestAWaitWithoutAQuestionIsIgnored(t *testing.T) {
+	result, _ := run(t, stepsRequest(
+		Step{Name: "plan", Run: `echo 16674 > "$MACHINIST_WAIT_ON"`},
+		Step{Name: "implement", Run: `test ! -e "$MACHINIST_WAIT_ON" && echo "Which API?" > "$MACHINIST_ASK"`},
+	))
+	if result.Report == nil || result.Report.Outcome != protocol.OutcomeNeedsInput || len(result.Report.WaitsOn) != 0 {
+		t.Fatalf("report = %+v", result.Report)
 	}
 }
 

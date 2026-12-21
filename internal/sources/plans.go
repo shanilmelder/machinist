@@ -65,12 +65,13 @@ func (p *Poller) plans(ctx context.Context) error {
 		if issue.State != tickets.PlannedWaiting {
 			continue
 		}
-		blocked, err := p.plannedBlocked(ctx, issue, func(number int) (string, bool) {
+		blocked, err := p.plannedBlocked(ctx, reader, issue, func(number int) (string, bool) {
 			now, known := state[key(issue.Repo, number)]
 			return now, known
 		})
 		if err != nil {
-			return err
+			failures = append(failures, fmt.Errorf("issue %s: %w", key(issue.Repo, issue.Number), err))
+			continue
 		}
 		if blocked {
 			continue
@@ -92,22 +93,40 @@ func (p *Poller) plans(ctx context.Context) error {
 
 // plannedBlocked says whether any issue that issue waits on is still open.
 // open answers for the issues still open at the start of the poll; any other
-// is read from the store, and one no plan filed blocks for good.
-func (p *Poller) plannedBlocked(ctx context.Context, issue tickets.PlannedIssue, open func(int) (string, bool)) (bool, error) {
+// is read from the store, and one no plan filed, such as an issue that was
+// there before the plan, from the tracker.
+func (p *Poller) plannedBlocked(ctx context.Context, reader issueReader, issue tickets.PlannedIssue, open func(int) (string, bool)) (bool, error) {
 	for _, blocker := range issue.BlockedBy {
-		now, known := open(blocker)
-		if !known {
-			stored, found, err := p.Store.PlannedIssueState(ctx, issue.Repo, blocker)
-			if err != nil {
-				return false, err
+		if now, known := open(blocker); known {
+			if now != tickets.PlannedDone {
+				return true, nil
 			}
-			now, known = stored, found
+			continue
 		}
-		if !known || now != tickets.PlannedDone {
-			return true, nil
+		done, err := p.issueDone(ctx, reader, issue.Repo, blocker)
+		if err != nil || !done {
+			return true, err
 		}
 	}
 	return false, nil
+}
+
+// issueDone says whether an issue of repo is done: closed, or, for one a
+// plan filed, noted done when it closed. Whoever closed it, a closed issue
+// counts as done.
+func (p *Poller) issueDone(ctx context.Context, reader issueReader, repo string, number int) (bool, error) {
+	state, planned, err := p.Store.PlannedIssueState(ctx, repo, number)
+	if err != nil {
+		return false, err
+	}
+	if planned {
+		return state == tickets.PlannedDone, nil
+	}
+	_, open, err := reader.ReadIssue(ctx, repo, number)
+	if err != nil {
+		return false, err
+	}
+	return !open, nil
 }
 
 // plannedIssueClosed says whether a started issue is closed. An issue whose

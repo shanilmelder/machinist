@@ -668,6 +668,14 @@ var postgresMigrations = []postgresMigration{
 			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tracker_assignee TEXT NOT NULL DEFAULT ''`,
 		},
 	},
+	{
+		// What a job's question waits on, and what last ran it again.
+		version: 31,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on_restarted TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

@@ -40,6 +40,8 @@ type TrackerJob struct {
 	// Assignee is the person Machinist last gave the issue to, or empty for
 	// the owner, whom it gives it to when the job starts.
 	Assignee string
+	// WaitsOn are the issues a job that needs input waits on, or none.
+	WaitsOn []int
 	// Reported holds what the tracker has been told already.
 	Reported map[string]bool
 }
@@ -53,7 +55,7 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 	err := s.inTxReadOnly(ctx, func(tx querier) error {
 		rows, err := tx.QueryContext(ctx, `SELECT t.id,t.repo,t.state,COALESCE(t.pr_number,0),COALESCE(t.pr_state,''),COALESCE(t.gate_message,''),e.source_key,t.owner_user_id,
   COALESCE((SELECT CASE WHEN r.acting_user_id<>'' THEN r.acting_user_id ELSE t.owner_user_id END FROM runs r WHERE r.ticket_id=t.id AND r.started_at IS NOT NULL ORDER BY r.seq DESC LIMIT 1),''),
-  t.tracker_assignee
+  t.tracker_assignee,COALESCE(t.waits_on,'')
   FROM tickets t JOIN ticket_entries e ON e.ticket_id=t.id AND e.kind=? AND e.source_key IS NOT NULL
   WHERE t.source=? AND (t.state IN (?,?,?)
     OR (COALESCE(t.pr_number,0)>0 AND `+unreported+`)
@@ -68,10 +70,12 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
 		jobs = []TrackerJob{}
 		for rows.Next() {
 			var job TrackerJob
-			if err := rows.Scan(&job.TicketID, &job.Repo, &job.State, &job.PRNumber, &job.PRState, &job.GateMessage, &job.SourceKey, &job.OwnerUserID, &job.Runner, &job.Assignee); err != nil {
+			var waitsOn string
+			if err := rows.Scan(&job.TicketID, &job.Repo, &job.State, &job.PRNumber, &job.PRState, &job.GateMessage, &job.SourceKey, &job.OwnerUserID, &job.Runner, &job.Assignee, &waitsOn); err != nil {
 				rows.Close()
 				return err
 			}
+			job.WaitsOn = splitNumbers(waitsOn)
 			job.Reported = map[string]bool{}
 			jobs = append(jobs, job)
 		}

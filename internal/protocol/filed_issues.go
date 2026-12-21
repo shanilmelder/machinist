@@ -99,8 +99,9 @@ func JoinFiledIssues(outputs map[string]string) (value string, ok bool) {
 	return strings.Join(parts, " "), true
 }
 
-// ParseFiledIssues reads a filed_issues output. Every issue an entry waits on
-// must be an entry of its own, so a plan only waits on issues it filed.
+// ParseFiledIssues reads a filed_issues output. An entry may wait on an issue
+// the list does not hold: one an earlier batch of the same plan filed, or one
+// that was there before the plan, such as another plan's.
 func ParseFiledIssues(value string) ([]FiledIssue, error) {
 	fields := strings.Fields(value)
 	if len(fields) == 0 {
@@ -137,13 +138,6 @@ func ParseFiledIssues(value string) ([]FiledIssue, error) {
 			}
 		}
 		issues = append(issues, issue)
-	}
-	for _, issue := range issues {
-		for _, blocker := range issue.BlockedBy {
-			if !seen[blocker] {
-				return nil, fmt.Errorf("#%d waits on #%d, which it does not list", issue.Number, blocker)
-			}
-		}
 	}
 	return issues, nil
 }
