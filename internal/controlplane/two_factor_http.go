@@ -253,11 +253,11 @@ func (s *Server) checkSecondFactor(ctx context.Context, userID, code string) (st
 // openTwoFactorSecret is a member's authenticator secret, unsealed.
 func (s *Server) openTwoFactorSecret(userID string, factor tickets.TwoFactor) (string, error) {
 	if s.secrets == nil {
-		return "", fmt.Errorf("Machinist cannot check authenticator codes until an admin sets %s again; enter one of your recovery codes", config.SecretKeyEnv)
+		return "", fmt.Errorf("authenticator codes cannot be checked until an admin sets %s again; enter one of your recovery codes", config.SecretKeyEnv)
 	}
 	secret, err := s.secrets.Open(factor.Secret, twoFactorPlace(userID))
 	if err != nil {
-		return "", fmt.Errorf("Machinist cannot check authenticator codes: was %s changed? Enter one of your recovery codes, or ask an admin to turn two-factor authentication off for you", config.SecretKeyEnv)
+		return "", fmt.Errorf("authenticator codes cannot be checked: was %s changed? Enter one of your recovery codes, or ask an admin to turn two-factor authentication off for you", config.SecretKeyEnv)
 	}
 	return secret, nil
 }
