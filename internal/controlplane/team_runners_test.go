@@ -118,7 +118,7 @@ func TestQueuedRunsSayATeammatesRunnerCanTakeThem(t *testing.T) {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &fleet) != nil {
 		t.Fatalf("runners: status %d: %s", rec.Code, rec.Body)
 	}
-	if blocked := fleet.Queue.Blocked; len(blocked) != 1 || blocked[0].Owner != "alice" || !slices.Equal(blocked[0].NoAccounts, []string{"Dave"}) || blocked[0].Waiting != 1 {
+	if blocked := fleet.Queue.Blocked; len(blocked) != 1 || blocked[0].Owner != "alice" || blocked[0].OwnerName != "Alice" || !slices.Equal(blocked[0].NoAccounts, []string{"Dave"}) || blocked[0].Waiting != 1 {
 		t.Fatalf("blocked = %+v; want only the azure job, waiting for alice's runner", blocked)
 	}
 

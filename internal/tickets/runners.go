@@ -31,8 +31,11 @@ type Runner struct {
 	// are empty for a shared runner. Shareable is set when a person's runner
 	// also takes other people's jobs, and TeamShared when it takes its owner's
 	// teams' jobs, run as its owner. See MayClaim.
-	OwnerUserID string    `json:"owner_user_id,omitempty"`
-	OwnerLogin  string    `json:"owner_login,omitempty"`
+	OwnerUserID string `json:"owner_user_id,omitempty"`
+	OwnerLogin  string `json:"owner_login,omitempty"`
+	// OwnerName is the owner's name, or else their email, for people who
+	// have no GitHub login.
+	OwnerName   string    `json:"owner_name,omitempty"`
 	Shareable   bool      `json:"shareable,omitempty"`
 	TeamShared  bool      `json:"team_shared,omitempty"`
 	Slots       int       `json:"slots"`
@@ -86,11 +89,14 @@ type HarnessWait struct {
 	// pipeline, that keep every online runner from taking them.
 	Images []string `json:"images,omitempty"`
 	// Owner is the GitHub login of a person whose runs wait for their own
-	// runner, none of which is online. Shared is set for runs that wait for
+	// runner, none of which is online, and OwnerName their name: a person
+	// with no GitHub login has only a name. Owner is their ID when Machinist
+	// knows neither. Shared is set for runs that wait for
 	// a shared or shareable runner: runs no one started, or of people with no
 	// runner of their own.
-	Owner  string `json:"owner,omitempty"`
-	Shared bool   `json:"shared,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+	OwnerName string `json:"owner_name,omitempty"`
+	Shared    bool   `json:"shared,omitempty"`
 	// NoAccounts names the people whose runners, shared with the runs'
 	// team, would take them, but whom Machinist has no accounts to run them
 	// as on their repository.
@@ -257,7 +263,7 @@ func (s *Store) QueuedSpecs(ctx context.Context) ([]QueuedSpec, error) {
 
 func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 	rows, err := s.q().QueryContext(ctx, `SELECT r.name,r.kind,r.harnesses,COALESCE(r.labels,''),COALESCE(r.images,''),COALESCE(r.env,''),r.slots,r.last_contact,r.stopped_at,r.probed,
-  COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(k.team_shared,0),COALESCE(u.github_login,'')
+  COALESCE(k.owner_user_id,''),COALESCE(k.shareable,0),COALESCE(k.team_shared,0),COALESCE(u.github_login,''),COALESCE(NULLIF(u.name,''),u.email,'')
   FROM runners r
   LEFT JOIN tokens k ON k.name=r.name AND k.revoked_at IS NULL
   LEFT JOIN users u ON u.id=k.owner_user_id
@@ -272,7 +278,7 @@ func (s *Store) listRunners(ctx context.Context) ([]Runner, error) {
 		var harnesses, labels, images, env string
 		var contact, stopped sql.NullString
 		var probed, shareable, teamShared int
-		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &stopped, &probed, &runner.OwnerUserID, &shareable, &teamShared, &runner.OwnerLogin); err != nil {
+		if err := rows.Scan(&runner.Name, &runner.Kind, &harnesses, &labels, &images, &env, &runner.Slots, &contact, &stopped, &probed, &runner.OwnerUserID, &shareable, &teamShared, &runner.OwnerLogin, &runner.OwnerName); err != nil {
 			return nil, err
 		}
 		runner.Probed = probed != 0

@@ -10,7 +10,7 @@ test("team runners say whom they run jobs as, and why a job waits", { timeout: 3
   const server = await createServer({ server: { middlewareMode: true, hmr: false }, appType: "custom", logLevel: "silent" });
   context.after(() => server.close());
   const { JobView, runnerWaitText } = await server.ssrLoadModule("/src/job-page.jsx");
-  const { ownerWaits, runnerOwnerLabel } = await server.ssrLoadModule("/src/runners.jsx");
+  const { harnessWaits, ownerWaits, runnerOwnerLabel } = await server.ssrLoadModule("/src/runners.jsx");
 
   assert.equal(runnerWaitText({ owner: "Randeer Silva", no_accounts: [] }), "This job waits for Randeer Silva's own runner, which is offline or busy.");
   assert.equal(
@@ -28,6 +28,11 @@ test("team runners say whom they run jobs as, and why a job waits", { timeout: 3
     about: "Runs @msp's jobs, and runs their teams' jobs as @msp when their own runners are busy.",
   });
   assert.equal(runnerOwnerLabel({ owner_user_id: "usr_1", owner_login: "msp" }).label, "@msp");
+  // Someone who signs in with Microsoft has a name and no GitHub login.
+  assert.equal(runnerOwnerLabel({ owner_user_id: "usr_1", owner_name: "Shehani Perera", team_shared: true }).label, "Shehani Perera · teams");
+  assert.deepEqual(ownerWaits({ blocked: [{ owner_name: "Randeer Silva", waiting: 1 }] }), ["1 run is waiting for Randeer Silva's own runner, which is offline or busy"]);
+  // A wait for a person's runner is never read as a wait for harnesses.
+  assert.deepEqual(harnessWaits({ blocked: [{ owner_name: "Randeer Silva", waiting: 1 }] }), []);
 
   const minutesAgo = minutes => new Date(Date.now() - minutes * 60000).toISOString();
   const ticket = { id: "t_1", title: "Add correlation IDs", repo: "owner/repo", agent: "default", state: "working", created_at: minutesAgo(9), updated_at: minutesAgo(1) };

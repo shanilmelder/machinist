@@ -147,8 +147,11 @@ func (s *Server) blocked(ctx context.Context, runners []tickets.Runner, specs []
 			slices.Sort(unableNames)
 			key := "|" + strings.Join(unableNames, ",")
 			if rules.withRunners[spec.Owner] {
-				login := cmp.Or(logins[spec.Owner], names[spec.Owner], spec.Owner)
-				add("owner|"+login+key, tickets.HarnessWait{Owner: login, NoAccounts: unableNames}, spec.Waiting)
+				wait := tickets.HarnessWait{Owner: logins[spec.Owner], OwnerName: names[spec.Owner], NoAccounts: unableNames}
+				if wait.Owner == "" && wait.OwnerName == "" {
+					wait.Owner = spec.Owner
+				}
+				add("owner|"+spec.Owner+key, wait, spec.Waiting)
 			} else {
 				add("shared"+key, tickets.HarnessWait{Shared: true, NoAccounts: unableNames}, spec.Waiting)
 			}
