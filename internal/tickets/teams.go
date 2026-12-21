@@ -34,6 +34,8 @@ func (e InvalidTeamError) Error() string { return string(e) }
 const (
 	maxTeamNameRunes  = 80
 	maxTeamLabelRunes = 50
+	// MaxTeamJobsPerHour bounds a team's own hourly limit.
+	MaxTeamJobsPerHour = 1000
 )
 
 // Team is a group of people who plan and pick up their own work. Its label,
@@ -45,10 +47,14 @@ type Team struct {
 	Name  string `json:"name"`
 	Label string `json:"label"`
 	// Members are the IDs of the people in the team.
-	Members   []string  `json:"members"`
-	CreatedBy string    `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Members []string `json:"members"`
+	// JobsPerHour caps the jobs each tracker starts for the team in any
+	// hour, apart from every other team's. 0 means the tracker's own
+	// max_jobs_per_hour.
+	JobsPerHour int       `json:"jobs_per_hour"`
+	CreatedBy   string    `json:"created_by"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // HasMember says whether userID is in the team.
@@ -65,8 +71,9 @@ type NewTeam struct {
 
 // TeamChange is what UpdateTeam changes: a nil field is kept.
 type TeamChange struct {
-	Name  *string
-	Label *string
+	Name        *string
+	Label       *string
+	JobsPerHour *int
 }
 
 // TeamScope is which teams' jobs a list shows. A scope that is not
@@ -128,12 +135,21 @@ func CleanTeamLabel(label string) (string, error) {
 	return label, nil
 }
 
-const teamColumns = `id,name,label,created_by,created_at,updated_at`
+// CheckTeamJobsPerHour checks a team's hourly limit: 0, for the tracker's
+// own, up to MaxTeamJobsPerHour.
+func CheckTeamJobsPerHour(n int) error {
+	if n < 0 || n > MaxTeamJobsPerHour {
+		return InvalidTeamError(fmt.Sprintf("a team's jobs per hour is between 1 and %d, or empty for the tracker's own limit", MaxTeamJobsPerHour))
+	}
+	return nil
+}
+
+const teamColumns = `id,name,label,jobs_per_hour,created_by,created_at,updated_at`
 
 func scanTeam(row interface{ Scan(...any) error }) (Team, error) {
 	var team Team
 	var created, updated string
-	if err := row.Scan(&team.ID, &team.Name, &team.Label, &team.CreatedBy, &created, &updated); err != nil {
+	if err := row.Scan(&team.ID, &team.Name, &team.Label, &team.JobsPerHour, &team.CreatedBy, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Team{}, ErrNotFound
 		}
@@ -244,7 +260,7 @@ func (s *Store) CreateTeam(ctx context.Context, request NewTeam) (Team, error) {
 			return err
 		}
 		now := stamp(s.now())
-		if _, err := q.ExecContext(ctx, `INSERT INTO teams(`+teamColumns+`) VALUES(?,?,?,?,?,?)`, id, name, label, request.CreatedBy, now, now); err != nil {
+		if _, err := q.ExecContext(ctx, `INSERT INTO teams(`+teamColumns+`) VALUES(?,?,?,?,?,?,?)`, id, name, label, 0, request.CreatedBy, now, now); err != nil {
 			if isUniqueViolation(err) {
 				return ErrTeamExists
 			}
@@ -269,7 +285,7 @@ func teamTaken(ctx context.Context, q querier, id, name, label string) error {
 	return nil
 }
 
-// UpdateTeam renames a team or changes its label.
+// UpdateTeam renames a team, or changes its label or hourly limit.
 func (s *Store) UpdateTeam(ctx context.Context, id string, change TeamChange) (Team, error) {
 	var updated Team
 	err := s.inTx(ctx, func(q querier) error {
@@ -277,7 +293,7 @@ func (s *Store) UpdateTeam(ctx context.Context, id string, change TeamChange) (T
 		if err != nil {
 			return err
 		}
-		name, label := current.Name, current.Label
+		name, label, perHour := current.Name, current.Label, current.JobsPerHour
 		if change.Name != nil {
 			if name, err = CleanTeamName(*change.Name); err != nil {
 				return err
@@ -288,10 +304,16 @@ func (s *Store) UpdateTeam(ctx context.Context, id string, change TeamChange) (T
 				return err
 			}
 		}
+		if change.JobsPerHour != nil {
+			if err := CheckTeamJobsPerHour(*change.JobsPerHour); err != nil {
+				return err
+			}
+			perHour = *change.JobsPerHour
+		}
 		if err := teamTaken(ctx, q, id, name, label); err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, `UPDATE teams SET name=?,label=?,updated_at=? WHERE id=?`, name, label, stamp(s.now()), id); err != nil {
+		if _, err := q.ExecContext(ctx, `UPDATE teams SET name=?,label=?,jobs_per_hour=?,updated_at=? WHERE id=?`, name, label, perHour, stamp(s.now()), id); err != nil {
 			if isUniqueViolation(err) {
 				return ErrTeamExists
 			}

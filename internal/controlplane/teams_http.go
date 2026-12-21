@@ -294,21 +294,24 @@ func (s *Server) updateTeam(w http.ResponseWriter, r *http.Request, tokenName st
 	var req struct {
 		Name  *string `json:"name"`
 		Label *string `json:"label"`
+		// JobsPerHour is the team's own hourly cap on tracker jobs; 0 hands
+		// it back to each tracker's max_jobs_per_hour.
+		JobsPerHour *int `json:"jobs_per_hour"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &req) {
 		return
 	}
-	if req.Name == nil && req.Label == nil {
-		writeError(w, http.StatusBadRequest, errors.New("specify name or label"))
+	if req.Name == nil && req.Label == nil && req.JobsPerHour == nil {
+		writeError(w, http.StatusBadRequest, errors.New("specify name, label or jobs_per_hour"))
 		return
 	}
-	team, err := s.store.UpdateTeam(r.Context(), r.PathValue("id"), tickets.TeamChange{Name: req.Name, Label: req.Label})
+	team, err := s.store.UpdateTeam(r.Context(), r.PathValue("id"), tickets.TeamChange{Name: req.Name, Label: req.Label, JobsPerHour: req.JobsPerHour})
 	if err != nil {
 		writeTeamError(w, err)
 		return
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
-	s.audit(r, "team.updated", actorID, actorName, team.ID, "succeeded", slog.String("name", team.Name), slog.String("label", team.Label))
+	s.audit(r, "team.updated", actorID, actorName, team.ID, "succeeded", slog.String("name", team.Name), slog.String("label", team.Label), slog.Int("jobs_per_hour", team.JobsPerHour))
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, teamView{Team: team})
 }

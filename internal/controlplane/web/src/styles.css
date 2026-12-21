@@ -1623,6 +1623,8 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .teams-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .teams-switch .page-note { margin-top: 4px; }
 .teams-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; margin-top: 8px; }
+.teams-form-edit { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 9rem auto; }
+.teams-form-hint { grid-column: 1 / -1; margin: 0; }
 .team-card { display: flex; flex-direction: column; gap: 10px; }
 .team-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .team-card-name { font-size: 15px; font-weight: 600; line-height: 22px; }

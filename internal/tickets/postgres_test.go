@@ -1110,10 +1110,7 @@ func TestPostgresMigrationV30AddsTeamRunners(t *testing.T) {
 }
 
 func TestPostgresMigrationV31AddsWaitsOn(t *testing.T) {
-	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 31 {
-		t.Fatalf("latest postgres migration = v%d, want v31", last.version)
-	}
+	last := migrationTo(t, 31)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on TEXT NOT NULL DEFAULT ''`,
@@ -1122,5 +1119,16 @@ func TestPostgresMigrationV31AddsWaitsOn(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("v31 migration missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestPostgresMigrationV32AddsTeamJobsPerHour(t *testing.T) {
+	last := postgresMigrations[len(postgresMigrations)-1]
+	if last.version != 32 {
+		t.Fatalf("latest postgres migration = v%d, want v32", last.version)
+	}
+	want := `ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`
+	if joined := strings.Join(last.statements, "\n"); !strings.Contains(joined, want) {
+		t.Fatalf("v32 migration missing %q:\n%s", want, joined)
 	}
 }

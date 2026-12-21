@@ -40,18 +40,20 @@ func (p *Poller) unblock(ctx context.Context) error {
 		if blocked {
 			continue
 		}
-		if !p.allow(p.clock()) {
-			fmt.Fprintf(p.log(), "machinist: %s job %s waits: %d jobs started in the last hour\n", name, job.ID, p.MaxJobsPerHour)
-			break
+		if ok, why := p.allow(ctx, job.TeamID); !ok {
+			// Only this job's team is at its cap; other teams' jobs still
+			// run again.
+			fmt.Fprintf(p.log(), "machinist: %s job %s waits: %s\n", name, job.ID, why)
+			continue
 		}
 		_, err := p.Store.Unblock(ctx, job.ID, name, job.WaitsOn, tickets.Comment{Body: unblockedAnswer(job.WaitsOn)})
 		switch {
 		case errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNoLongerBlocked):
 			// A person answered, or another run of the issue is going; the
 			// next poll looks again.
-			p.unallow()
+			p.unallow(job.TeamID)
 		case err != nil:
-			p.unallow()
+			p.unallow(job.TeamID)
 			failures = append(failures, fmt.Errorf("job %s: %w", job.ID, err))
 		default:
 			fmt.Fprintf(p.log(), "machinist: %s job %s: %s done; running it again\n", name, job.ID, tickets.HashNumbers(job.WaitsOn))
