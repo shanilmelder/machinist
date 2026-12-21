@@ -34,7 +34,22 @@ const maxGateReasonBytes = 1024
 var errGateUnresumable = errors.New("gate cannot be resumed")
 
 func (s *Server) writeTicket(w http.ResponseWriter, r *http.Request, status int, ticket tickets.Ticket) {
-	writeJSON(w, status, s.withGateTeams(r, ticket))
+	writeJSON(w, status, s.withWaitsOnState(r, s.withGateTeams(r, ticket)))
+}
+
+// withWaitsOnState fills in how far along each issue a job waits on is, as
+// far as Machinist knows from the plans that filed them.
+func (s *Server) withWaitsOnState(r *http.Request, ticket tickets.Ticket) tickets.Ticket {
+	if r == nil || len(ticket.WaitsOn) == 0 {
+		return ticket
+	}
+	states, err := s.store.BlockerStates(r.Context(), ticket.Repo, ticket.WaitsOn)
+	if err != nil {
+		slog.Warn("read what a job waits on", "job", ticket.ID, "err", err)
+		return ticket
+	}
+	ticket.WaitsOnState = states
+	return ticket
 }
 
 // withGateTeams fills in which teams a waiting job's gate needs, and who has
@@ -56,14 +71,14 @@ func (s *Server) withGateTeams(r *http.Request, ticket tickets.Ticket) tickets.T
 
 func writeTicketError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep):
+	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep), errors.Is(err, tickets.ErrInvalidWaitsOn):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.As(err, new(tickets.NotGateTeamError)):
 		writeError(w, http.StatusForbidden, err)
 	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
-		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
+		errors.Is(err, tickets.ErrNoLongerBlocked), errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -214,7 +229,7 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	loaded := s.factoryForTicket(ticket)
-	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	detail := map[string]any{"ticket": s.withWaitsOnState(r, ticket), "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
 	if ticket.ParentTicketID != "" {
 		detail["parent_id"] = ticket.ParentTicketID
 	}
@@ -771,6 +786,26 @@ func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName s
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.rerun", actorID, actorName, ticket.ID, "succeeded")
 	writeJSON(w, http.StatusOK, ticket)
+}
+
+// setTicketWaitsOn sets the issues or work items, by number, that a job that
+// needs input waits on: Machinist runs it again once they are all done. An
+// empty list stops it waiting, so it waits for a person's answer.
+func (s *Server) setTicketWaitsOn(w http.ResponseWriter, r *http.Request, tokenName string) {
+	var request struct {
+		WaitsOn []int `json:"waits_on"`
+	}
+	if !decodeJSON(w, r, maxRequestBytes, &request) {
+		return
+	}
+	ticket, err := s.store.SetWaitsOn(r.Context(), r.PathValue("id"), tokenName, request.WaitsOn)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "job.waits_on_changed", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
 }
 
 func (s *Server) cancelTicket(w http.ResponseWriter, r *http.Request, tokenName string) {

@@ -67,7 +67,8 @@ func newFileIssuesCommand(options *commandOptions) *cobra.Command {
 		Use:   "file-issues",
 		Short: "File the tasks of the approved plan.md as GitHub issues or Azure Boards work items, inside a step",
 		Long: "Read plan.md in the control directory, whose tasks are \"## 1. <title>\" headings each followed by a " +
-			"\"Blocked by: none\" or \"Blocked by: 1, 2\" line, and file each task as an issue in $MACHINIST_REPO, in order. " +
+			"\"Blocked by: none\" or \"Blocked by: 1, 2\" line, and optionally a \"Waits on: #16674\" line naming issues from " +
+			"before the plan, and file each task as an issue in $MACHINIST_REPO, in order. " +
 			"A task whose title an open issue already has keeps that issue. Each issue says which issues block it, linked " +
 			"as GitHub's blocked-by relation where the repository allows. The issues go to $MACHINIST_OUTPUT as the " +
 			"filed_issues output: once a person has approved the job at a gate, Machinist starts each issue when the " +

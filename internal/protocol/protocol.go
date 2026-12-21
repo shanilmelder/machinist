@@ -77,10 +77,13 @@ const (
 	// FeatureAsk is a runner that gives steps MACHINIST_ASK, and ends a run
 	// whose step wrote a question there with OutcomeNeedsInput.
 	FeatureAsk = "ask"
+	// FeatureWaitOn is a runner that gives steps MACHINIST_WAIT_ON, and sends
+	// the issues a question waits on with it, in Report.WaitsOn.
+	FeatureWaitOn = "wait-on"
 )
 
 // Features is everything this version of the runner supports.
-var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates, FeatureAsk}
+var Features = []string{FeatureControlFlow, FeatureTaskAndHide, FeatureParallel, FeatureLoops, FeatureAgentAccess, FeatureStepPrompt, FeatureRules, FeatureKeep, FeatureMCPOAuth, FeatureStepImages, FeatureServices, FeatureLoopGates, FeatureAsk, FeatureWaitOn}
 
 // ContainerFeatures are the features only a runner that starts a container
 // for each job has.

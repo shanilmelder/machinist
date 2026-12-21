@@ -1625,9 +1625,10 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 		// A step asked a person something. The job waits for the answer,
 		// which runs it again. An open pull request already waits for a
 		// person, so the job stays with it and the question is its message.
-		transition.State, transition.Message = tickets.StateNeedsInput, report.Summary
+		// The issues it waits on, if it named them, run it again once done.
+		transition.State, transition.Message, transition.WaitsOn = tickets.StateNeedsInput, report.Summary, report.WaitsOn
 		if pr != nil && !pr.Closed && !pr.Merged {
-			transition.State = tickets.StatePRReady
+			transition.State, transition.WaitsOn = tickets.StatePRReady, nil
 		}
 	default:
 		transition.State, transition.Message = tickets.StateFailed, report.Summary

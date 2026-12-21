@@ -78,7 +78,9 @@ Team: team:video
 ...
 ```
 
-A task with no `Team:` line is the plan's team's. A `Tags: mod-shared, pipeline:fast` line, there
+A task with no `Team:` line is the plan's team's. A task that needs another plan's work first
+names those issues or work items on a `Waits on: #16674, #16679` line there too, and starts only
+once they are done. A `Tags: mod-shared, pipeline:fast` line, there
 too, gives that task's issue more labels, next to the template's. It may not name a team's label,
 or more than one `pipeline:` label, and the label that hands work to Machinist is left off. The runner gets every team's label in
 `$MACHINIST_TEAM_LABELS`, and the planner's brief asks it to give each task the team whose people

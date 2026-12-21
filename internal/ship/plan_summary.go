@@ -181,6 +181,9 @@ func planIndex(plan string, tasks []Task, limit int) string {
 // taskIndexLine is a task by title, with what blocks it and its team.
 func taskIndexLine(task Task) string {
 	notes := "blocked by " + blockersText(task.BlockedBy)
+	if len(task.WaitsOn) > 0 {
+		notes += "; waits on " + strings.Join(hashed(task.WaitsOn), ", ")
+	}
 	if task.Team != "" {
 		notes += "; team " + task.Team
 	}
@@ -190,10 +193,13 @@ func taskIndexLine(task Task) string {
 	return fmt.Sprintf("%d. %s (%s)\n", task.Number, task.Title, notes)
 }
 
-// teamText is a task's "Team:" and "Tags:" lines, each ending in a newline,
+// teamText is a task's "Waits on:", "Team:" and "Tags:" lines, each ending in a newline,
 // or nothing.
 func teamText(task Task) string {
 	text := ""
+	if len(task.WaitsOn) > 0 {
+		text += "Waits on: " + strings.Join(hashed(task.WaitsOn), ", ") + "\n"
+	}
 	if task.Team != "" {
 		text += "Team: " + task.Team + "\n"
 	}

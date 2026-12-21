@@ -52,6 +52,7 @@ type ledgerEntry struct {
 	PlanTitle string `json:"plan_title"`
 	Title     string `json:"title"`
 	BlockedBy []int  `json:"blocked_by,omitempty"`
+	WaitsOn   []int  `json:"waits_on,omitempty"`
 	Number    int    `json:"number"`
 	ID        int64  `json:"id,omitempty"`
 	URL       string `json:"url"`
@@ -315,7 +316,7 @@ func writeLedger(control string, filed []filedIssue) error {
 	ledger := make([]ledgerEntry, len(filed))
 	for index, issue := range filed {
 		ledger[index] = ledgerEntry{
-			Task: issue.Task.Number, PlanTitle: issue.PlanTitle, Title: issue.Task.Title, BlockedBy: issue.Task.BlockedBy,
+			Task: issue.Task.Number, PlanTitle: issue.PlanTitle, Title: issue.Task.Title, BlockedBy: issue.Task.BlockedBy, WaitsOn: issue.Task.WaitsOn,
 			Number: issue.Number, ID: issue.ID, URL: issue.URL, Existed: issue.Existed,
 		}
 	}
@@ -367,7 +368,7 @@ func batchOf(control string, batched bool, tasks []Task) ([]filedIssue, []Task, 
 	filed := make([]filedIssue, len(ledger))
 	for index, entry := range ledger {
 		filed[index] = filedIssue{
-			Task:      Task{Number: entry.Task, Title: entry.Title, BlockedBy: entry.BlockedBy},
+			Task:      Task{Number: entry.Task, Title: entry.Title, BlockedBy: entry.BlockedBy, WaitsOn: entry.WaitsOn},
 			PlanTitle: entry.PlanTitle,
 			Number:    entry.Number, ID: entry.ID, URL: entry.URL, Existed: entry.Existed, Linked: true, Earlier: true,
 		}

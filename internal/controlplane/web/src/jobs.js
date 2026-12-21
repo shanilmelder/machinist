@@ -331,3 +331,51 @@ export function mergeGate(ticket) {
   if (!decision && !risk && !reason) return null;
   return { decision, risk, reason };
 }
+
+// blockerLink links to an issue or work item a job waits on, in the same
+// place as the job's own: its source link with the last number swapped. A job
+// from elsewhere has none.
+export function blockerLink(ticket, number) {
+  const link = sourceLink(ticket);
+  if (!/\/(issues|_workitems\/edit)\/\d+\/?$/.test(link)) return "";
+  return link.replace(/\d+(\/?)$/, `${number}$1`);
+}
+
+// How far along an issue a job waits on is, as the API says, in words.
+const blockerStates = {
+  waiting: "not started",
+  working: "in progress",
+  pr_open: "pull request open",
+  done: "done",
+};
+export function blockerStateLabel(state) {
+  return blockerStates[state] || "";
+}
+
+// parseWaitsOn reads the issue numbers a person typed, as "#16674, 16679".
+// It returns the numbers, each once, or an error naming what is not one.
+export function parseWaitsOn(text) {
+  const numbers = [];
+  for (const field of String(text || "").split(/[\s,;]+/).filter(Boolean)) {
+    const digits = field.replace(/^.*#/, "");
+    if (!/^[1-9]\d*$/.test(digits)) return { numbers: [], error: `${field} is not an issue or work item number.` };
+    const number = Number(digits);
+    if (!numbers.includes(number)) numbers.push(number);
+  }
+  if (numbers.length > 20) return { numbers: [], error: "Wait on at most 20 issues." };
+  return { numbers, error: "" };
+}
+
+// formatWaitsOn writes issue numbers for a person to edit: "#1, #2".
+export function formatWaitsOn(numbers = []) {
+  return numbers.map(number => `#${number}`).join(", ");
+}
+
+// waitedOnce says whether the job already ran again once the issues it waits
+// on were done, and asked again about the same ones: then it waits for a
+// person, until a person sets what it waits on again.
+export function waitedOnce(ticket) {
+  const now = ticket?.waits_on || [];
+  const before = ticket?.waits_on_restarted || [];
+  return now.length > 0 && now.length === before.length && now.every((number, index) => number === before[index]);
+}

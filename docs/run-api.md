@@ -46,6 +46,7 @@ Every job belongs to a project, so a request that finds none returns `400`: `pro
 | `POST /machinist/jobs/{id}/resume` | Resumes a `paused` job from the step it stopped before, on any runner, with the work done so far. Returns `409` unless the job is `paused` |
 | `POST /machinist/jobs/{id}/cancel` | Stops a `queued`, `running`, `waiting`, or `paused` job. Its pull request stays open |
 | `POST /machinist/jobs/{id}/rerun` | Runs an ended job again, on the same branch, and returns it. Returns `409` while the job is `queued`, `running`, `waiting`, or `paused` |
+| `PUT /machinist/jobs/{id}/waits-on` | Sets the issues or work items a `needs_input` job waits on, as `{"waits_on": [16674, 16679]}`: Machinist runs it again once they are all done. An empty list stops it waiting. Returns the job; `400` for a number that is not positive or more than 20 numbers, and `409` unless the job is `needs_input` |
 
 ```sh
 # Approve or deny a job waiting at a gate

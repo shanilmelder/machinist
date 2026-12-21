@@ -415,7 +415,7 @@ func (p *Poller) Poll(ctx context.Context) error {
 	fmt.Fprintf(p.log(), "machinist: %s: %d assignments, %d jobs started\n", name, len(assignments), started)
 	// A tracker that will not answer about replies must not stop the news
 	// about every job.
-	return errors.Join(p.replies(ctx), p.sync(ctx), p.plans(ctx))
+	return errors.Join(p.replies(ctx), p.sync(ctx), p.plans(ctx), p.unblock(ctx))
 }
 
 // repliesCursor keeps how far the tracker's replies have been read, beside
@@ -834,7 +834,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		if err != nil {
 			return err
 		}
-		comment := questionComment(job.TicketID, question, p.PublicURL)
+		comment := questionComment(job.TicketID, question, p.PublicURL, job.WaitsOn)
 		if err := report(tickets.ReportFinished, func() error { return p.Tracker.Return(ctx, issue, comment) }); err != nil {
 			return fmt.Errorf("ask for input: %w", err)
 		}
@@ -892,7 +892,7 @@ const maxQuestion = 4000
 
 // questionComment builds the comment posted to a tracker when a job stops to
 // ask a person something. A reply to it runs the job again.
-func questionComment(ticketID, question, publicURL string) string {
+func questionComment(ticketID, question, publicURL string, waitsOn []int) string {
 	question = strings.TrimSpace(question)
 	if question == "" {
 		question = "The job stopped to ask a person something."
@@ -901,6 +901,14 @@ func questionComment(ticketID, question, publicURL string) string {
 		question = string(runes[:maxQuestion-1]) + "…"
 	}
 	comment := "Machinist needs your input before it goes on.\n\n" + question + "\n\nReply here with your answer, and it will run again."
+	if len(waitsOn) > 0 {
+		verb := "are"
+		if len(waitsOn) == 1 {
+			verb = "is"
+		}
+		comment = "Machinist is waiting on other work before it goes on.\n\n" + question + "\n\nIt runs again by itself once " +
+			tickets.HashNumbers(waitsOn) + " " + verb + " done. Or reply here with an answer, and it runs again now."
+	}
 	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
 		comment += " Or answer in Machinist: " + base + "/#/jobs/" + url.PathEscape(ticketID)
 	}

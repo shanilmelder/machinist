@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1240,5 +1241,46 @@ func TestRerunIssueContentionReturnsConflict(t *testing.T) {
 	resp, body := f.call(t, http.MethodPost, "/api/v1/tickets/"+first.ID+"/rerun", f.token, nil)
 	if resp.StatusCode != http.StatusOK || decodeTicket(t, body).State != tickets.StateWorking {
 		t.Fatalf("rerun after contention cleared: status=%d body=%s", resp.StatusCode, body)
+	}
+}
+
+// A run that asks a question waiting on issues leaves the job waiting on
+// them, and a person can change what it waits on, or stop it waiting.
+func TestAQuestionsWaitsOnCanBeSetAndCleared(t *testing.T) {
+	f := newFixture(t)
+	run := f.queueRun(t)
+	ticketPath := "/api/v1/tickets/" + run.TicketID
+	if response, body := f.call(t, http.MethodPut, ticketPath+"/waits-on", f.token, map[string]any{"waits_on": []int{7}}); response.StatusCode != http.StatusConflict {
+		t.Fatalf("waits-on while the job runs = %d: %s", response.StatusCode, body)
+	}
+	completion := protocol.Completion{State: tickets.RunSucceeded, Report: &protocol.Report{Outcome: protocol.OutcomeNeedsInput, Summary: "The skeleton is not on main.", WaitsOn: []int{7, 8}}}
+	if response, body := f.call(t, http.MethodPost, "/api/v1/runs/"+run.RunID+"/complete", f.token, completion); response.StatusCode != http.StatusNoContent {
+		t.Fatalf("complete = %d: %s", response.StatusCode, body)
+	}
+	response, body := f.call(t, http.MethodGet, ticketPath, f.token, nil)
+	var detail struct {
+		Ticket tickets.Ticket `json:"ticket"`
+	}
+	if response.StatusCode != http.StatusOK || json.Unmarshal(body, &detail) != nil || detail.Ticket.State != tickets.StateNeedsInput || !slices.Equal(detail.Ticket.WaitsOn, []int{7, 8}) {
+		t.Fatalf("job = %d: %s", response.StatusCode, body)
+	}
+
+	response, body = f.call(t, http.MethodPut, ticketPath+"/waits-on", f.token, map[string]any{"waits_on": []int{9, 9, 10}})
+	if response.StatusCode != http.StatusOK || !slices.Equal(decodeTicket(t, body).WaitsOn, []int{9, 10}) {
+		t.Fatalf("set = %d: %s", response.StatusCode, body)
+	}
+	if response, body := f.call(t, http.MethodPut, ticketPath+"/waits-on", f.token, map[string]any{"waits_on": []int{0}}); response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("waits on #0 = %d: %s", response.StatusCode, body)
+	}
+	response, body = f.call(t, http.MethodPut, ticketPath+"/waits-on", f.token, map[string]any{"waits_on": []int{}})
+	if response.StatusCode != http.StatusOK || len(decodeTicket(t, body).WaitsOn) != 0 {
+		t.Fatalf("clear = %d: %s", response.StatusCode, body)
+	}
+	entries, err := f.store.Entries(t.Context(), run.TicketID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if log := tickets.RenderLog(entries); !strings.Contains(log, "Waits on #9 and #10.") || !strings.Contains(log, "Stopped waiting.") {
+		t.Fatalf("log:\n%s", log)
 	}
 }

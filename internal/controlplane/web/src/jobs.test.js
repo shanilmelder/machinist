@@ -288,3 +288,21 @@ test("a job that asks a person waits in Review, and in Needs a person, until som
   assert.equal(board.done.length, 0);
   assert.deepEqual(filterJobs([asked, { id: "t_d", state: "done" }], { quick: "needs_person" }).map(ticket => ticket.id), ["t_a"]);
 });
+
+test("what a job waits on links beside its own issue, reads as words, and parses as a person types it", async () => {
+  const { blockerLink, blockerStateLabel, formatWaitsOn, parseWaitsOn, waitedOnce } = await import("./jobs.js");
+  assert.equal(blockerLink({ source_url: "https://dev.azure.com/TIQRI-Corp/knowledge-assistant/_workitems/edit/17110" }, 16674), "https://dev.azure.com/TIQRI-Corp/knowledge-assistant/_workitems/edit/16674");
+  assert.equal(blockerLink({ source_url: "https://github.com/acme/app/issues/9" }, 7), "https://github.com/acme/app/issues/7");
+  assert.equal(blockerLink({ source_url: "https://linear.app/acme/issue/ENG-9" }, 7), "");
+  assert.equal(blockerLink({}, 7), "");
+  assert.equal(blockerStateLabel("pr_open"), "pull request open");
+  assert.equal(blockerStateLabel(undefined), "");
+  assert.deepEqual(parseWaitsOn("#16674, 16679\nAB#16687 16674"), { numbers: [16674, 16679, 16687], error: "" });
+  assert.deepEqual(parseWaitsOn(""), { numbers: [], error: "" });
+  assert.equal(parseWaitsOn("#16674, skeleton").error, "skeleton is not an issue or work item number.");
+  assert.equal(parseWaitsOn("#0").error, "#0 is not an issue or work item number.");
+  assert.equal(formatWaitsOn([1, 2]), "#1, #2");
+  assert.equal(waitedOnce({ waits_on: [1, 2], waits_on_restarted: [1, 2] }), true);
+  assert.equal(waitedOnce({ waits_on: [1, 2], waits_on_restarted: [1] }), false);
+  assert.equal(waitedOnce({ waits_on: [], waits_on_restarted: [] }), false);
+});

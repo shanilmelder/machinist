@@ -321,9 +321,11 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 	steps := newStepFlow(workspace.Control, request.Inputs)
 	// stoppedBy names the step that wrote MACHINIST_STOP or MACHINIST_ASK,
 	// and stopReason is what it wrote. Every step after it is skipped. asked
-	// says it was MACHINIST_ASK: the run waits for a person's answer.
+	// says it was MACHINIST_ASK: the run waits for a person's answer, or for
+	// the issues in waitsOn to be done.
 	var stoppedBy, stopReason string
 	var asked bool
+	var waitsOn []int
 	// fail ends the run at a step for a reason of the runner's own, not the
 	// step's command.
 	fail := func(index int, message string) {
@@ -497,7 +499,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			if done.state == StateSucceeded {
 				done.state = StateFailed
 			}
-			done.continued, done.stop, done.ask = false, "", false
+			done.continued, done.stop, done.ask, done.waitsOn = false, "", false, nil
 			entry.State, entry.Outcome, entry.Detail = string(done.state), "", ""
 			entry.Error = done.err.Error()
 		}
@@ -550,7 +552,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 			}
 		}
 		if done.stop != "" {
-			stoppedBy, stopReason, asked = done.by, done.stop, done.ask
+			stoppedBy, stopReason, asked, waitsOn = done.by, done.stop, done.ask, done.waitsOn
 			_ = log.append("run.stopped", "", "name="+done.by)
 		}
 	}
@@ -575,7 +577,7 @@ func RunSteps(ctx context.Context, request RunRequest, workspace Workspace, data
 		if output.Report != nil && asked {
 			// A question is what the person must answer, so it is the
 			// summary even when a step left result.md.
-			output.Report.Outcome, output.Report.Summary = protocol.OutcomeNeedsInput, stopReason
+			output.Report.Outcome, output.Report.Summary, output.Report.WaitsOn = protocol.OutcomeNeedsInput, stopReason, waitsOn
 		}
 	}
 	if err := log.close(); err != nil && output.Error == "" {
@@ -778,6 +780,8 @@ type stepDone struct {
 	// group's branch. ask says it was MACHINIST_ASK, a question for a person.
 	stop, by string
 	ask      bool
+	// waitsOn are the issues the question waits on, from MACHINIST_WAIT_ON.
+	waitsOn []int
 	// skipped is a group none of whose branches ran.
 	skipped bool
 	// gate is where a loop paused the run, at one of its gates.
@@ -867,6 +871,11 @@ func runCommand(ctx context.Context, request RunRequest, step Step, workspace Wo
 		}
 		if question != "" {
 			done.stop, done.ask = question, true
+			waitsOn, waitErr := stepWaitOn(dir)
+			if waitErr != nil {
+				done.state, done.err = StateFailed, fmt.Errorf("read MACHINIST_WAIT_ON: %w", waitErr)
+			}
+			done.waitsOn = waitsOn
 		}
 	}
 	entry.State = string(done.state)
@@ -967,7 +976,7 @@ func runGroup(ctx context.Context, request RunRequest, group Step, workspace Wor
 			groupDone.skipped = false
 			outcome = flow.OutcomeSuccess
 			if done[index].stop != "" && groupDone.stop == "" {
-				groupDone.stop, groupDone.by, groupDone.ask = done[index].stop, branch.Name, done[index].ask
+				groupDone.stop, groupDone.by, groupDone.ask, groupDone.waitsOn = done[index].stop, branch.Name, done[index].ask, done[index].waitsOn
 			}
 		default:
 			outcome = flow.OutcomeFailure
@@ -1125,7 +1134,7 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 			done := runCommand(ctx, request, step, round, dataDirectory, view, deadline, workspace.Control, stage())
 			if restoreErr := restoreHidden(); restoreErr != nil {
 				done.err = errors.Join(done.err, restoreErr)
-				done.state, done.continued, done.stop, done.ask = StateFailed, false, "", false
+				done.state, done.continued, done.stop, done.ask, done.waitsOn = StateFailed, false, "", false, nil
 				stage().State, stage().Outcome, stage().Detail, stage().Error = string(StateFailed), "", "", done.err.Error()
 			}
 			outcome := flow.OutcomeSuccess
@@ -1145,7 +1154,7 @@ func runLoop(ctx context.Context, request RunRequest, loop Step, workspace Works
 			}
 			if done.stop != "" {
 				// The run ends here, so the loop does too, having done its work.
-				return finish(stepDone{outputs: outputs(), stop: done.stop, by: step.Name, ask: done.ask}, StateSucceeded, fmt.Sprintf("Stopped by %s the %s time round.", step.Name, ordinal(iteration)))
+				return finish(stepDone{outputs: outputs(), stop: done.stop, by: step.Name, ask: done.ask, waitsOn: done.waitsOn}, StateSucceeded, fmt.Sprintf("Stopped by %s the %s time round.", step.Name, ordinal(iteration)))
 			}
 		}
 		if until.Eval(steps.state) {
@@ -1202,6 +1211,7 @@ func runStep(ctx context.Context, request RunRequest, step Step, workspace Works
 		"MACHINIST_OUTPUT="+filepath.Join(dir, stepOutputFile),
 		"MACHINIST_STOP="+filepath.Join(dir, stepStopFile),
 		"MACHINIST_ASK="+filepath.Join(dir, stepAskFile),
+		"MACHINIST_WAIT_ON="+filepath.Join(dir, stepWaitOnFile),
 		"MACHINIST_USAGE="+filepath.Join(dir, harness.UsageFile),
 	)
 	args, err := stepArgs(step, workspace)

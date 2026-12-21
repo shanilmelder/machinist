@@ -101,6 +101,11 @@ person who approved for its task's team), and counts against
 `max_jobs_per_hour`. Starting it adds the trigger label, as for any job, so the issue shows
 Machinist has it.
 
+A task can also wait on issues or work items from outside the plan, such as another plan's
+foundations, with a `Waits on: #16674, #16679` line under its `Blocked by:` line. Its issue says
+so, is linked to them as predecessors on Azure Boards, and starts only once they are done, as it
+does for the plan's own.
+
 A closed issue counts as done, whoever closed it: close one to skip it, and a blocked issue
 closed before its turn never starts. A job that fails leaves its issue open, so the issues
 waiting on it wait until you finish or close it. An issue you hand to Machinist yourself
