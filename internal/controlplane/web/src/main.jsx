@@ -20,6 +20,7 @@ import { SettingsPage } from "./settings-page.jsx";
 import { clearSettingsCache } from "./settings-pages.jsx";
 import { isNewJobShortcut } from "./shortcuts.js";
 import { SignIn } from "./sign-in.jsx";
+import { TwoFactorGate } from "./two-factor.jsx";
 import "./styles.css";
 
 const pollMillis = 2000;
@@ -148,6 +149,12 @@ function App() {
       }
       const me = await api("/api/v1/me");
       const nextRole = me?.role || "admin";
+      // An admin requires two-factor authentication, and this member has no
+      // app yet: nothing else works until they set one up.
+      if (me?.two_factor_setup_required) {
+        setSession({ checked: true, signedIn: false, settingUpTwoFactor: true, me });
+        return;
+      }
       setSession({ checked: true, signedIn: true, me });
       setRoute(routeFromHash(followRedirect(nextRole), nextRole));
     } catch (failure) {
@@ -218,6 +225,7 @@ function App() {
   }
 
   if (!session.checked) return <AppBootSkeleton />;
+  if (session.settingUpTwoFactor && !resetting) return <TwoFactorGate onDone={checkSession} onSignOut={signOut} signingOut={signingOut} />;
   // A reset link opens on the sign-in card even in a browser signed in as
   // someone: whoever follows it chooses that account's password.
   if (!session.signedIn || resetting) return <SignIn authStatus={authStatus} error={bootError} onRetry={checkSession} onSignedIn={() => { setResetting(false); return checkSession(); }} onResetDone={() => setResetting(false)} />;

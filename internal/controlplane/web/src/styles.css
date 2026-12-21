@@ -659,6 +659,16 @@ a.waits-on-number:hover { text-decoration: underline; }
 .sign-in-panel { display: flex; flex-direction: column; align-items: stretch; }
 .sign-in-title { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .sign-in-lead { margin: 0 0 14px; line-height: 1.5; }
+.two-factor-mark { display: grid; place-items: center; width: 36px; height: 36px; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--muted); color: var(--foreground); }
+.two-factor-input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 17px; letter-spacing: .22em; font-variant-numeric: tabular-nums; }
+.two-factor-input::placeholder { color: var(--faint); letter-spacing: .22em; }
+.two-factor-input-recovery, .two-factor-confirm .two-factor-input { font-size: 14px; letter-spacing: .06em; }
+.two-factor-input-recovery::placeholder, .two-factor-confirm .two-factor-input::placeholder { letter-spacing: .06em; }
+.sign-in .two-factor-switch { align-self: center; margin-top: 14px; }
+.sign-in-card.two-factor-gate { width: min(100%, 580px); }
+.two-factor-gate .two-factor-setup, .two-factor-gate .two-factor-codes { padding-top: 6px; }
+.sign-in-card.two-factor-gate form.two-factor-setup { display: grid; }
+.two-factor-gate form button { margin-top: 0; }
 .field-hint-problem { color: var(--danger); }
 .field-optional { margin-left: 4px; color: var(--faint); font-weight: 400; }
 
@@ -1023,6 +1033,26 @@ a.waits-on-number:hover { text-decoration: underline; }
 .linked-token-form .field-hint { margin: 0; line-height: 1.5; }
 .linked-token-form .sign-in-field-gap { margin-top: 0; }
 .linked-token-actions { display: flex; gap: 8px; align-items: center; }
+.two-factor-mark-on { color: var(--success); }
+.two-factor-low { color: var(--warning); }
+.two-factor-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.two-factor-row-body { grid-column: 2 / -1; }
+.two-factor-setup { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 20px; align-items: start; padding: 4px 0 2px; }
+.two-factor-qr { width: 168px; height: 168px; border: 1px solid var(--border); border-radius: 10px; background: #fff; padding: 6px; }
+.two-factor-qr svg { display: block; width: 100%; height: 100%; }
+.two-factor-setup-steps { display: flex; min-width: 0; flex-direction: column; gap: 8px; }
+.two-factor-setup-steps .field-hint { margin: 0; line-height: 1.5; }
+.two-factor-setup-steps .two-factor-input { max-width: 200px; }
+.two-factor-step-title { margin: 0; font-size: 13px; font-weight: 600; }
+.two-factor-step-title:not(:first-child) { margin-top: 6px; }
+.two-factor-key { display: flex; align-items: center; gap: 4px; }
+.two-factor-key code { border-radius: 6px; background: var(--muted); padding: 4px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; letter-spacing: .04em; overflow-wrap: anywhere; }
+.two-factor-confirm .two-factor-input { max-width: 260px; }
+.two-factor-codes { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 2px; }
+.two-factor-codes .field-hint { margin: 0; line-height: 1.5; }
+.recovery-code-list { display: grid; grid-template-columns: repeat(2, minmax(0, max-content)); gap: 6px 28px; margin: 0; padding: 12px 16px; border: 1px dashed var(--border); border-radius: 10px; background: var(--muted); list-style: none; }
+.recovery-code-list code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13.5px; letter-spacing: .04em; }
+.team-status-cell { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .linked-notice { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: 13px; }
 .linked-notice svg { color: var(--success, currentColor); }
 @media (max-width: 640px) {
@@ -1030,6 +1060,9 @@ a.waits-on-number:hover { text-decoration: underline; }
   .linked-item { grid-template-columns: 32px minmax(0, 1fr); }
   .linked-actions { grid-column: 2; justify-content: flex-start; }
   .linked-token-form { grid-column: 1 / -1; }
+  .two-factor-row-body { grid-column: 1 / -1; }
+  .two-factor-setup { grid-template-columns: minmax(0, 1fr); }
+  .two-factor-actions { justify-content: flex-start; }
 }
 .team-invite-url-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .team-invite-url { flex: 1; min-width: 0; overflow-x: auto; padding: 6px 8px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; }

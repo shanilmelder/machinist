@@ -205,18 +205,10 @@ func (s *Server) microsoftOAuthCallback(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	sessionSecret, _, err := s.store.CreateUserSession(r.Context(), resolved.User.ID, r.UserAgent(), clientIP(r, cfg.Server.TrustedProxyHops))
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err)
-		return
-	}
-	s.setSessionCookie(w, r, sessionSecret, sessionMaxAge)
-	name := memberName(resolved.User)
 	if resolved.Outcome == "invited" {
-		s.audit(r, "invite.accepted", resolved.User.ID, name, resolved.InviteID, "succeeded", slog.String("role", resolved.User.Role))
+		s.audit(r, "invite.accepted", resolved.User.ID, memberName(resolved.User), resolved.InviteID, "succeeded", slog.String("role", resolved.User.Role))
 	}
-	s.audit(r, "auth.login.succeeded", resolved.User.ID, name, resolved.User.ID, "succeeded", slog.String("method", "microsoft"))
-	http.Redirect(w, r, sanitizeReturnTo(tx.ReturnTo), http.StatusFound)
+	s.finishSignIn(w, r, resolved.User, "microsoft", tx.ReturnTo)
 }
 
 // memberName is how a member is named in the audit log.

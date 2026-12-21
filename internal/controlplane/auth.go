@@ -174,12 +174,27 @@ func (s *Server) requireToken(next authenticatedHandler) http.HandlerFunc {
 }
 
 // requireScope lets an authenticated operator or human user with at least
-// wantScope through.
+// wantScope through. A member who must set up two-factor authentication first
+// is refused until they do.
 func (s *Server) requireScope(wantScope string, next authenticatedHandler) http.HandlerFunc {
+	return s.scoped(wantScope, true, next)
+}
+
+// requireSignedIn lets anyone signed in through, even a member who must still
+// set up two-factor authentication: for the pages that let them do so, and
+// signing out.
+func (s *Server) requireSignedIn(next authenticatedHandler) http.HandlerFunc {
+	return s.scoped(tickets.ScopeRead, false, next)
+}
+
+func (s *Server) scoped(wantScope string, needsTwoFactor bool, next authenticatedHandler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, status, err := s.authenticateRequest(r)
 		if err != nil {
 			writeError(w, status, err)
+			return
+		}
+		if needsTwoFactor && !s.allowWithoutSetup(w, r, p) {
 			return
 		}
 		if p.Kind == "token" {

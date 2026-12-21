@@ -98,8 +98,11 @@ type User struct {
 	InvitedBy   string     `json:"invited_by,omitempty"`
 	DisabledAt  *time.Time `json:"disabled_at"`
 	LastSeenAt  *time.Time `json:"last_seen_at,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at,omitempty"`
+	// TwoFactor says whether signing in asks for a code from an
+	// authenticator app; ListUsers fills it in.
+	TwoFactor bool      `json:"two_factor"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at,omitempty"`
 }
 
 // Invite is a pending or completed targeted team invitation.
@@ -1011,7 +1014,8 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 		SELECT
 			u.id, u.role, u.github_id, u.github_login, u.email, u.name, u.avatar_url,
 			u.invited_by, u.disabled_at, u.created_at, u.updated_at,
-			(SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id)
+			(SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id),
+			(SELECT COUNT(*) FROM two_factor t WHERE t.user_id = u.id AND t.confirmed_at IS NOT NULL)
 		FROM users u
 		ORDER BY CASE WHEN u.disabled_at IS NULL THEN 0 ELSE 1 END ASC, u.created_at ASC, u.id ASC`)
 	if err != nil {
@@ -1027,13 +1031,15 @@ func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
 			createdStr string
 			updatedStr string
 			lastSeen   sql.NullString
+			twoFactor  int
 		)
-		if err := rows.Scan(&u.ID, &u.Role, &ghID, &u.GitHubLogin, &u.Email, &u.Name, &u.AvatarURL, &u.InvitedBy, &disabled, &createdStr, &updatedStr, &lastSeen); err != nil {
+		if err := rows.Scan(&u.ID, &u.Role, &ghID, &u.GitHubLogin, &u.Email, &u.Name, &u.AvatarURL, &u.InvitedBy, &disabled, &createdStr, &updatedStr, &lastSeen, &twoFactor); err != nil {
 			return nil, err
 		}
 		u.GitHubID = ghID.String
 		u.DisabledAt = parseTime(disabled)
 		u.LastSeenAt = parseTime(lastSeen)
+		u.TwoFactor = twoFactor > 0
 		u.CreatedAt = *parseTime(sql.NullString{String: createdStr, Valid: true})
 		u.UpdatedAt = *parseTime(sql.NullString{String: updatedStr, Valid: true})
 		users = append(users, u)
@@ -1190,8 +1196,8 @@ func (s *Store) UpdateUser(ctx context.Context, id string, role *string, disable
 	return updated, nil
 }
 
-// PruneExpiredAuth removes expired OAuth transactions and password reset
-// links, and aged expired/revoked sessions.
+// PruneExpiredAuth removes expired OAuth transactions, password reset links
+// and sign-ins waiting for a code, and aged expired/revoked sessions.
 func (s *Store) PruneExpiredAuth(ctx context.Context) error {
 	now := s.now().UTC()
 	nowStamp := stamp(now)
@@ -1200,6 +1206,9 @@ func (s *Store) PruneExpiredAuth(ctx context.Context) error {
 		return err
 	}
 	if _, err := s.q().ExecContext(ctx, `DELETE FROM password_resets WHERE expires_at < ?`, nowStamp); err != nil {
+		return err
+	}
+	if _, err := s.q().ExecContext(ctx, `DELETE FROM two_factor_challenges WHERE expires_at < ?`, nowStamp); err != nil {
 		return err
 	}
 	_, err := s.q().ExecContext(ctx, `DELETE FROM sessions WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?`, oldStamp, oldStamp)

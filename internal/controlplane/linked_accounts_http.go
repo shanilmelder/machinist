@@ -506,6 +506,10 @@ func (s *Server) linkTarget(w http.ResponseWriter, r *http.Request) (userID stri
 		http.Redirect(w, r, "/#/sign-in", http.StatusFound)
 		return "", false
 	}
+	if needed, err := s.twoFactorSetupNeeded(r.Context(), p); err != nil || needed {
+		http.Redirect(w, r, "/#/settings/account", http.StatusFound)
+		return "", false
+	}
 	return p.UserID, true
 }
 

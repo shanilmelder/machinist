@@ -82,6 +82,27 @@ export function resetSecret(hash) {
   return hash.startsWith("#/reset-password#") ? hash.slice("#/reset-password#".length).trim() : "";
 }
 
+// twoFactorPending reports whether the address asks for the code of a
+// sign-in that waits for one, as GitHub and Microsoft sign-ins come back.
+export function twoFactorPending(hash) {
+  const query = hash.indexOf("?");
+  return hash.startsWith("#/sign-in") && query >= 0 && new URLSearchParams(hash.slice(query + 1)).get("two_factor") === "1";
+}
+
+// codeReady reports whether a code is complete: six digits from an
+// authenticator app, or a recovery code's twelve letters.
+export function codeReady(code, recovery) {
+  const plain = code.replace(/[\s-]/g, "");
+  return recovery ? plain.length === 12 : /^\d{6}$/.test(plain);
+}
+
+// recoveryCodesText is a member's recovery codes as a file to keep, saying
+// which Machinist they are for.
+export function recoveryCodesText(codes, host) {
+  const where = host ? ` for ${host}` : "";
+  return [`Machinist recovery codes${where}`, "Each code signs you in once, in place of a code from your authenticator app.", "", ...codes, ""].join("\n");
+}
+
 // githubTokenLink is where a person makes a GitHub token for their jobs.
 export const githubTokenLink = "https://github.com/settings/personal-access-tokens/new";
 

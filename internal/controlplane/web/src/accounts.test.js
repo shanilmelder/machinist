@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { accountNotice, azureTokenLink, memberHandle, memberName, passwordProblem, passwordReady, resetSecret, signInMethods } from "./accounts.js";
+import { accountNotice, azureTokenLink, codeReady, memberHandle, memberName, passwordProblem, passwordReady, recoveryCodesText, resetSecret, signInMethods, twoFactorPending } from "./accounts.js";
 
 test("account notices say what linking did", () => {
   assert.deepEqual(accountNotice("#/settings/account?linked=github"), { ok: true, message: "GitHub is linked. You can sign in with it too." });
@@ -47,4 +47,25 @@ test("a reset link's secret is read from its address alone", () => {
   assert.equal(resetSecret("#/reset-password#mpwr_abc"), "mpwr_abc");
   assert.equal(resetSecret("#/invite#minv_abc"), "");
   assert.equal(resetSecret("#/sign-in"), "");
+});
+test("a sign-in that comes back for its code is read from the address", () => {
+  assert.equal(twoFactorPending("#/sign-in?two_factor=1"), true);
+  assert.equal(twoFactorPending("#/sign-in?error=oauth_failed"), false);
+  assert.equal(twoFactorPending("#/sign-in"), false);
+  assert.equal(twoFactorPending("#/jobs?two_factor=1"), false);
+});
+
+test("a code is sent once it is whole", () => {
+  assert.equal(codeReady("123456", false), true);
+  assert.equal(codeReady("123 456", false), true);
+  assert.equal(codeReady("12345", false), false);
+  assert.equal(codeReady("abcdef", false), false);
+  assert.equal(codeReady("k7mq-2xhp-9tra", true), true);
+  assert.equal(codeReady("k7mq-2xhp", true), false);
+});
+
+test("saved recovery codes say which Machinist they are for", () => {
+  const text = recoveryCodesText(["aaaa-bbbb-cccc", "dddd-eeee-ffff"], "machinist.example.com");
+  assert.match(text, /^Machinist recovery codes for machinist\.example\.com\n/);
+  assert.match(text, /\naaaa-bbbb-cccc\ndddd-eeee-ffff\n$/);
 });
