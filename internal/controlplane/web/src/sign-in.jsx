@@ -28,7 +28,9 @@ function parseHashError(hash) {
 
 function parseInviteSecret(hash) {
   if (!hash.startsWith("#/invite#")) return "";
-  return hash.slice("#/invite#".length).trim();
+  // Auth0 may add a query to the address it returns to after someone
+  // chooses a password; the secret never has one.
+  return hash.slice("#/invite#".length).split(/[?&]/)[0].trim();
 }
 
 function buildOAuthStartURL(base, hash) {
@@ -56,13 +58,19 @@ export function ProviderMark({ provider, className = "size-4" }) {
   return null;
 }
 
-export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn, onResetDone }) {
+// goTo leaves the app for another page, such as a sign-in provider's.
+function goTo(url) {
+  window.location.assign(url);
+}
+
+export function SignIn({ authStatus = { methods: [], token_signin_enabled: true }, error: initialError = "", onRetry, onSignedIn, onResetDone, navigate = goTo }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState(() => parseHashError(window.location.hash) || initialError);
   const [showingBootError, setShowingBootError] = useState(() => !parseHashError(window.location.hash) && Boolean(initialError));
   const [retrying, setRetrying] = useState(false);
   const [invite, setInvite] = useState(null);
-  const [preparingInvite, setPreparingInvite] = useState(false);
+  // An invite link is read before anything else happens.
+  const [preparingInvite, setPreparingInvite] = useState(() => Boolean(parseInviteSecret(window.location.hash)));
   const [pending, setPending] = useState(false);
   // view is what the card shows: signing in, asking for a reset link, or
   // choosing a new password through one.
@@ -141,6 +149,26 @@ export function SignIn({ authStatus = { methods: [], token_signin_enabled: true 
   const invitePassword = Boolean(invite?.password);
   const passwordForm = passwordEnabled && !invite;
   const anyAccount = accountsEnabled || passwordForm || invitePassword;
+  // With Auth0 the only way in, its login page is the sign-in page: go
+  // straight there. An error stays on this page, with its button to try
+  // again, so a refusal cannot send the browser round in a loop.
+  const auth0Only = methods.length === 1 && methods[0].method === "auth0" && !tokenEnabled && !passwordEnabled && !invitePassword;
+  const goToAuth0 = auth0Only && view === "sign-in" && !error && !preparingInvite;
+  useEffect(() => {
+    if (goToAuth0) navigate(buildOAuthStartURL(methods[0].start, window.location.hash));
+  }, [goToAuth0]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (goToAuth0 || (auth0Only && preparingInvite)) {
+    return <main className="sign-in">
+      <div className="sign-in-card">
+        <Brand />
+        <p className="sign-in-invite sign-in-redirect" role="status">
+          <LoaderCircle className="size-4 state-working" aria-hidden="true" />
+          {preparingInvite ? "Checking invite link…" : "Taking you to sign in…"}
+        </p>
+      </div>
+    </main>;
+  }
 
   if (view === "reset") {
     return <main className="sign-in">

@@ -50,8 +50,14 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   gives each person their Machinist role from their Auth0 roles, and with `teams_claim` their
   teams, again at every sign-in. Invites are by email and still needed; existing members are
   matched by their verified email at their first Auth0 sign-in; signing out of Machinist signs
-  out of Auth0 too. `auth.bootstrap_admin` takes `email:<address>`. See
+  out of Auth0 too. Opening Machinist signed out goes straight to Auth0's login page.
+  `auth.bootstrap_admin` takes `email:<address>`. See
   [Sign in with Auth0](docs/sign-in.md#sign-in-with-auth0)
+- With `auth.auth0.manage_users`, Machinist keeps its people in Auth0: **Settings → Members**
+  still invites people and sets their roles, and an invite makes the Auth0 user and emails a
+  link to choose a password; roles, teams and disabling are written to Auth0. **Move to Auth0**
+  gives existing members Auth0 users, keeping their history. See
+  [Keep people in Auth0](docs/sign-in.md#keep-people-in-auth0)
 - Teams: several groups can share one Machinist without working on each other's issues. An
   admin makes teams on **Settings → Teams**, each with a label such as `team:video`, and puts
   people in them; one person can be in several. With teams on, an issue on GitHub or Azure

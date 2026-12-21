@@ -189,3 +189,44 @@ auth:
 		})
 	}
 }
+
+func TestAuth0CanKeepMachinistsPeople(t *testing.T) {
+	t.Setenv(Auth0ClientIDEnv, "")
+	t.Setenv(Auth0ClientSecretEnv, "")
+	t.Setenv(BootstrapAdminEnv, "")
+	path := writeTempConfig(t, `
+server:
+  public_url: https://machinist.example.com
+auth:
+  auth0:
+    enabled: true
+    domain: login.example.com
+    management_domain: https://Acme.EU.auth0.com/
+    manage_users: true
+    roles: { machinist-admin: admin, engineer: member, guest: viewer }
+    teams_claim: https://machinist/teams
+`)
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := cfg.Auth.Auth0
+	if !a.KeepsUsers() || a.ManagesRoles() || a.TeamsReadOnly() || !a.ManagesTeams() || a.Connection != DefaultAuth0Connection || a.ManagementDomain != "acme.eu.auth0.com" {
+		t.Fatalf("auth0 = %+v", a)
+	}
+	if a.AuthRole("member") != "engineer" || a.AuthRole("viewer") != "guest" || strings.Join(a.AuthRoles(), ",") != "engineer,guest,machinist-admin" {
+		t.Fatalf("roles = %q %q %v", a.AuthRole("member"), a.AuthRole("viewer"), a.AuthRoles())
+	}
+	if unmapped := (AuthAuth0{}); unmapped.AuthRole("admin") != "admin" || len(unmapped.AuthRoles()) != 3 {
+		t.Fatalf("unmapped roles = %v", unmapped.AuthRoles())
+	}
+	twice := writeTempConfig(t, "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    manage_users: true\n    roles: { lead: admin, owner: admin }\n")
+	if _, err := LoadConfig(twice); err == nil || !strings.Contains(err.Error(), `"lead" and "owner" both give admin`) {
+		t.Fatalf("two Auth0 roles for admin = %v", err)
+	}
+	// Without manage_users, several Auth0 roles may give one Machinist role.
+	plain := writeTempConfig(t, "auth:\n  auth0:\n    enabled: true\n    domain: acme.auth0.com\n    roles: { lead: admin, owner: admin }\n")
+	if _, err := LoadConfig(plain); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 
 	"github.com/owainlewis/machinist/internal/tickets"
@@ -34,8 +33,28 @@ func (s *Server) listTeamMembers(w http.ResponseWriter, r *http.Request, _ strin
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	settings := s.state().config.Auth.Auth0
+	reply := map[string]any{
+		"members":       members,
+		"roles_managed": settings.ManagesRoles(),
+		// Auth0 signs people in by email address, never a GitHub login.
+		"email_only": settings.Enabled,
+	}
+	if settings.KeepsUsers() {
+		without, err := s.membersWithoutAuth0(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		ids := make([]string, 0, len(without))
+		for _, member := range without {
+			ids = append(ids, member.ID)
+		}
+		reply["keeps_users"] = true
+		reply["without_auth0"] = ids
+	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"members": members, "roles_managed": s.state().config.Auth.Auth0.ManagesRoles()})
+	writeJSON(w, http.StatusOK, reply)
 }
 
 // errRolesFromAuth0 refuses a change Auth0 owns.
@@ -63,6 +82,19 @@ func (s *Server) updateTeamMember(w http.ResponseWriter, r *http.Request, tokenN
 		return
 	}
 
+	cfg := s.state().config
+	var before tickets.User
+	if cfg.Auth.Auth0.KeepsUsers() {
+		var err error
+		if before, err = s.store.FindUserByIDOrLogin(r.Context(), id); errors.Is(err, tickets.ErrNotFound) {
+			writeError(w, http.StatusNotFound, errors.New("member not found"))
+			return
+		} else if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		id = before.ID
+	}
 	updated, err := s.store.UpdateUser(r.Context(), id, req.Role, req.Disabled)
 	if errors.Is(err, tickets.ErrNotFound) {
 		writeError(w, http.StatusNotFound, errors.New("member not found"))
@@ -75,6 +107,19 @@ func (s *Server) updateTeamMember(w http.ResponseWriter, r *http.Request, tokenN
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err)
 		return
+	}
+
+	if cfg.Auth.Auth0.KeepsUsers() {
+		// Machinist checked the change (the last admin stays); Auth0 now
+		// takes it, or it is undone.
+		if err := s.writeMemberToAuth0(r.Context(), cfg, updated, req.Role, req.Disabled); err != nil {
+			wasDisabled := before.DisabledAt != nil
+			if _, undoErr := s.store.UpdateUser(r.Context(), id, &before.Role, &wasDisabled); undoErr != nil {
+				err = errors.Join(err, undoErr)
+			}
+			auth0Failed(w, err)
+			return
+		}
 	}
 
 	actorID, actorName := s.actorInfo(r, tokenName)
@@ -139,6 +184,17 @@ func (s *Server) createTeamInvite(w http.ResponseWriter, r *http.Request, tokenN
 		return
 	}
 
+	link, how := s.buildInviteURL(secret), s.signInChoices()
+	if cfg := s.state().config; cfg.Auth.Auth0.KeepsUsers() {
+		if link, how, err = s.auth0InviteLink(r.Context(), cfg, inv, link); err != nil {
+			if revokeErr := s.store.RevokeInvite(r.Context(), inv.ID); revokeErr != nil {
+				err = errors.Join(err, revokeErr)
+			}
+			auth0Failed(w, err)
+			return
+		}
+	}
+
 	target := "github:" + inv.GitHubLogin
 	if inv.GitHubLogin == "" {
 		target = inv.Email
@@ -146,14 +202,14 @@ func (s *Server) createTeamInvite(w http.ResponseWriter, r *http.Request, tokenN
 	s.audit(r, "invite.created", actorID, actorName, inv.ID, "succeeded", slog.String("role", inv.Role), slog.String("invite_target", target))
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusCreated, s.inviteReply(r, inv, secret, actorID, actorName))
+	writeJSON(w, http.StatusCreated, s.inviteReply(r, inv, link, how, actorID, actorName))
 }
 
 // inviteReply is the answer to making an invite link: the invite and its link,
 // and, for an email invite when Machinist sends mail, whether the link went
-// out by email. A link that could not be sent is still good to copy.
-func (s *Server) inviteReply(r *http.Request, inv tickets.Invite, secret, actorID, actorName string) map[string]any {
-	link := s.buildInviteURL(secret)
+// out by email. A link that could not be sent is still good to copy. how
+// says, for the email, what the person does with the link.
+func (s *Server) inviteReply(r *http.Request, inv tickets.Invite, link, how, actorID, actorName string) map[string]any {
 	reply := map[string]any{"invite": inv, "invite_url": link}
 	if inv.Email == "" {
 		return reply
@@ -171,15 +227,12 @@ func (s *Server) inviteReply(r *http.Request, inv tickets.Invite, secret, actorI
 		reply["email_setup_needed"] = true
 		return reply
 	}
-	instance := ""
-	if parsed, err := url.Parse(s.state().config.Server.PublicURL); err == nil {
-		instance = parsed.Host
-	}
+	instance := instanceName(s.state().config)
 	role := inv.Role
 	if s.state().config.Auth.Auth0.ManagesRoles() {
 		role = ""
 	}
-	subject, body := inviteEmail(instance, role, s.signInChoices(), link, inv.ExpiresAt)
+	subject, body := inviteEmail(instance, role, how, link, inv.ExpiresAt)
 	if err := sender.Send(r.Context(), inv.Email, subject, body); err != nil {
 		s.audit(r, "invite.email_failed", actorID, actorName, inv.ID, "failed", slog.String("error", err.Error()))
 		reply["emailed"] = false
@@ -202,15 +255,40 @@ func (s *Server) regenerateTeamInvite(w http.ResponseWriter, r *http.Request, to
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
+	link, how := s.buildInviteURL(secret), s.signInChoices()
+	if cfg := s.state().config; cfg.Auth.Auth0.KeepsUsers() && inv.Email != "" {
+		if link, how, err = s.auth0InviteLink(r.Context(), cfg, inv, link); err != nil {
+			auth0Failed(w, err)
+			return
+		}
+	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "invite.regenerated", actorID, actorName, inv.ID, "succeeded")
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.inviteReply(r, inv, secret, actorID, actorName))
+	writeJSON(w, http.StatusOK, s.inviteReply(r, inv, link, how, actorID, actorName))
 }
 
 func (s *Server) revokeTeamInvite(w http.ResponseWriter, r *http.Request, tokenName string) {
 	id := r.PathValue("id")
+	if cfg := s.state().config; cfg.Auth.Auth0.KeepsUsers() {
+		// Take back in Auth0 what the invite gave first, so a refusal
+		// leaves the invite to try again.
+		pending, err := s.store.ListPendingInvites(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		for _, inv := range pending {
+			if inv.ID != id || inv.Email == "" {
+				continue
+			}
+			if err := s.forgetAuth0Invitee(r.Context(), cfg, inv.Email); err != nil {
+				auth0Failed(w, err)
+				return
+			}
+		}
+	}
 	if err := s.store.RevokeInvite(r.Context(), id); errors.Is(err, tickets.ErrNotFound) {
 		writeError(w, http.StatusNotFound, errors.New("invite not found"))
 		return

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -431,6 +432,10 @@ func (m AuthMicrosoft) AllowsTenant(tenant string) bool {
 // Action adds it; Auth0 keeps unnamespaced custom claims out of ID tokens.
 const DefaultAuth0RolesClaim = "https://machinist/roles"
 
+// DefaultAuth0Connection is the database connection every Auth0 tenant
+// starts with.
+const DefaultAuth0Connection = "Username-Password-Authentication"
+
 // machinistRoles ranks Machinist's roles: a person with several gets the most.
 var machinistRoles = map[string]int{"viewer": 1, "member": 2, "admin": 3}
 
@@ -451,9 +456,21 @@ type AuthAuth0 struct {
 	// TeamsClaim, when set, is the ID token claim that lists the Machinist
 	// teams, by name or label, the person is in. Machinist's teams then take
 	// their members from Auth0 alone.
-	TeamsClaim   string `yaml:"teams_claim"`
-	ClientID     string `yaml:"-"`
-	ClientSecret string `yaml:"-"`
+	TeamsClaim string `yaml:"teams_claim"`
+	// ManageUsers makes Machinist keep its people in Auth0: an invite makes
+	// the Auth0 user, and roles, teams and disabling set in Machinist are
+	// written to Auth0. It needs the application to be allowed the
+	// Management API.
+	ManageUsers bool `yaml:"manage_users"`
+	// Connection is the Auth0 database connection invited people are made
+	// in.
+	Connection string `yaml:"connection"`
+	// ManagementDomain is the tenant's own domain, such as
+	// acme.eu.auth0.com, when Domain is a custom domain: the Management API
+	// answers only there. It defaults to Domain.
+	ManagementDomain string `yaml:"management_domain"`
+	ClientID         string `yaml:"-"`
+	ClientSecret     string `yaml:"-"`
 }
 
 // Role is the Machinist role the person's Auth0 roles give them, the
@@ -474,10 +491,43 @@ func (a AuthAuth0) Role(auth0Roles []string) string {
 }
 
 // ManagesRoles reports whether Auth0 decides people's roles.
-func (a AuthAuth0) ManagesRoles() bool { return a.Enabled }
+func (a AuthAuth0) ManagesRoles() bool { return a.Enabled && !a.ManageUsers }
 
-// ManagesTeams reports whether Auth0 decides who is in which team.
+// ManagesTeams reports whether Auth0's teams claim decides who is in which
+// team at each sign-in.
 func (a AuthAuth0) ManagesTeams() bool { return a.Enabled && a.TeamsClaim != "" }
+
+// TeamsReadOnly reports whether team members can be changed only in Auth0.
+func (a AuthAuth0) TeamsReadOnly() bool { return a.ManagesTeams() && !a.ManageUsers }
+
+// KeepsUsers reports whether Machinist keeps its people in Auth0.
+func (a AuthAuth0) KeepsUsers() bool { return a.Enabled && a.ManageUsers }
+
+// AuthRole is the Auth0 role that gives a Machinist role.
+func (a AuthAuth0) AuthRole(machinistRole string) string {
+	if len(a.Roles) == 0 {
+		return machinistRole
+	}
+	for name, role := range a.Roles {
+		if role == machinistRole {
+			return name
+		}
+	}
+	return ""
+}
+
+// AuthRoles are the Auth0 roles that stand for Machinist roles.
+func (a AuthAuth0) AuthRoles() []string {
+	if len(a.Roles) == 0 {
+		return []string{"admin", "member", "viewer"}
+	}
+	names := make([]string, 0, len(a.Roles))
+	for name := range a.Roles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
 
 // AuthPassword configures signing in with an email address and a password.
 // People get a password through an email invite, or set one on My Account.
@@ -859,6 +909,33 @@ func applyAuth0Defaults(auth Auth) (AuthAuth0, error) {
 		roles[key] = role
 	}
 	a.Roles = roles
+	a.Connection = strings.TrimSpace(a.Connection)
+	if a.Connection == "" {
+		a.Connection = DefaultAuth0Connection
+	}
+	management := strings.TrimRight(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(a.ManagementDomain)), "https://"), "/")
+	if management == "" {
+		management = a.Domain
+	}
+	if !auth0Domain.MatchString(management) {
+		return AuthAuth0{}, fmt.Errorf("auth.auth0.management_domain: %q is not a domain; give the tenant's own, such as acme.eu.auth0.com", a.ManagementDomain)
+	}
+	a.ManagementDomain = management
+	if a.ManageUsers {
+		// Machinist gives each role through one Auth0 role, so it must know
+		// which.
+		given := map[string]string{}
+		for name, role := range roles {
+			if other, ok := given[role]; ok {
+				first, second := other, name
+				if second < first {
+					first, second = second, first
+				}
+				return AuthAuth0{}, fmt.Errorf("auth.auth0.roles: with manage_users, each Machinist role comes from one Auth0 role, but %q and %q both give %s", first, second, role)
+			}
+			given[role] = name
+		}
+	}
 	return a, nil
 }
 

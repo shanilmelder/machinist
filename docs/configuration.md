@@ -95,6 +95,9 @@ github:
 | `auth.auth0.roles_claim` | The ID token claim listing the person's Auth0 roles. Default `https://machinist/roles` |
 | `auth.auth0.roles` | Map of Auth0 role names to Machinist roles (`admin`, `member`, `viewer`). Empty: Auth0 roles named `admin`, `member` and `viewer` count. A person with several gets the greatest; one with none cannot sign in |
 | `auth.auth0.teams_claim` | Optional. The ID token claim listing the person's Machinist teams, by name or label. Set, teams take their members from Auth0 alone, at each sign-in |
+| `auth.auth0.manage_users` | Keep Machinist's people [in Auth0](sign-in.md#keep-people-in-auth0): an invite makes the Auth0 user, and roles, teams and disabling set on **Settings** are written to Auth0. Each Machinist role must then come from one Auth0 role in `roles`. The application needs the Management API |
+| `auth.auth0.connection` | The Auth0 database connection invited people are made in. Default `Username-Password-Authentication` |
+| `auth.auth0.management_domain` | The tenant's own domain, such as `acme.eu.auth0.com`, when `domain` is a custom domain: the Management API answers only there. Default `domain` |
 | `auth.microsoft.enabled` | Turn on [Microsoft sign-in](sign-in.md#sign-in-with-microsoft) for people. Needs `MICROSOFT_OAUTH_CLIENT_ID` and `MICROSOFT_OAUTH_CLIENT_SECRET` in the environment. People join through an email invite's link |
 | `auth.password.enabled` | Turn on [email and password sign-in](sign-in.md#sign-in-with-an-email-and-password). People choose a password through an email invite's link, or add one on My Account. Reset links go out by email when a mail server is set up, or come from `machinist user reset-password` |
 | `auth.microsoft.tenants` | Optional. The tenant IDs whose accounts may sign in with Microsoft. `9188040d-6c67-4c5b-b112-36a304b66dad` stands for personal Microsoft accounts. Empty lets any account try |
@@ -277,7 +280,12 @@ removes one with `DELETE /api/v1/me/linked-accounts/{password|github|github-toke
 person. With Auth0 on, `DELETE /api/v1/session` answers `{"logout_url"}` for a signed-in member:
 the browser goes there to sign out of Auth0 too. Changing a role with
 `PATCH /api/v1/team/members/{id}`, and a team's members with `POST /api/v1/teams/{id}/members`
-and `DELETE /api/v1/teams/{id}/members/{user}`, answer `409` when Auth0 decides them.
+and `DELETE /api/v1/teams/{id}/members/{user}`, answer `409` when Auth0 decides them. With
+`manage_users` they write the change to Auth0 instead, and answer `502` with nothing changed when
+Auth0 refuses it; so do creating, regenerating and revoking an invite. `GET /api/v1/team/members`
+then also lists `without_auth0`, the members who have no Auth0 user yet, and
+`POST /api/v1/team/members/auth0` moves them: it answers `{"moves": [...]}`, one per member, with
+an `outcome` of `made`, `found`, `skipped` or `failed`.
 
 An admin reads the mail server invites go through at `GET /api/v1/settings/email`, sets it
 with `PUT /api/v1/settings/email` and `{"smtp_host", "smtp_port", "from", "username",

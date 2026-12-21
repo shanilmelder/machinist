@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/auth0"
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/engine"
 	"github.com/owainlewis/machinist/internal/factory"
@@ -89,7 +90,12 @@ type Server struct {
 	microsoftLoginBase string
 	// auth0BaseOverride stands in for https://<auth.auth0.domain> in tests.
 	auth0BaseOverride string
-	oauthHTTPClient   *http.Client
+	// auth0Mgmt is the Management API client, made for the credentials in
+	// auth0MgmtKey; see auth0Users.
+	auth0MgmtMu     sync.Mutex
+	auth0Mgmt       *auth0.Management
+	auth0MgmtKey    string
+	oauthHTTPClient *http.Client
 	// secrets seal the tokens people link to their accounts; nil without
 	// MACHINIST_SECRET_KEY, which turns linking tokens off.
 	secrets *secretbox.Box
@@ -764,6 +770,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/tokens/{name}", s.requireToken(s.revokeToken))
 	mux.HandleFunc("GET /api/v1/team/members", s.requireToken(s.listTeamMembers))
 	mux.HandleFunc("PATCH /api/v1/team/members/{id}", s.requireToken(s.updateTeamMember))
+	mux.HandleFunc("POST /api/v1/team/members/auth0", s.requireToken(s.moveMembersToAuth0))
 	mux.HandleFunc("GET /api/v1/team/invites", s.requireToken(s.listTeamInvites))
 	mux.HandleFunc("POST /api/v1/team/invites", s.requireToken(s.createTeamInvite))
 	mux.HandleFunc("POST /api/v1/team/invites/{id}/regenerate", s.requireToken(s.regenerateTeamInvite))

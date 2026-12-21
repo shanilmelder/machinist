@@ -105,6 +105,9 @@ github:
 #     domain: <tenant>.auth0.com
 #     roles: { machinist-admin: admin, machinist-member: member, machinist-viewer: viewer }
 #     teams_claim: https://machinist/teams   # optional
+#     # Keep people in Auth0: invites make Auth0 users, and roles, teams and
+#     # disabling set in Machinist are written there. Needs the Management API.
+#     manage_users: true
 #   # Or with an email address and a password chosen through an email invite.
 #   # People link GitHub and Azure DevOps tokens on My Account, which needs
 #   # MACHINIST_SECRET_KEY.

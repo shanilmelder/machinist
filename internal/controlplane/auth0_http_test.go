@@ -25,12 +25,18 @@ type fakeAuth0 struct {
 	// asked is the nonce, and challenge the PKCE challenge, of the last
 	// authorize request.
 	asked, challenge string
+	// mgmt, when set, answers the Management API.
+	mgmt http.Handler
 }
 
 func newFakeAuth0(t *testing.T) *fakeAuth0 {
 	t.Helper()
 	fa := &fakeAuth0{}
 	fa.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fa.mgmt != nil && (strings.HasPrefix(r.URL.Path, "/api/v2/") || (r.URL.Path == "/oauth/token" && strings.HasPrefix(r.Header.Get("Content-Type"), "application/json"))) {
+			fa.mgmt.ServeHTTP(w, r)
+			return
+		}
 		fa.mu.Lock()
 		defer fa.mu.Unlock()
 		if r.URL.Path != "/oauth/token" || r.FormValue("client_secret") != "a0-secret" || r.FormValue("grant_type") != "authorization_code" ||
@@ -75,7 +81,7 @@ type auth0Fixture struct {
 
 // newAuth0Fixture is a Machinist where people sign in through Auth0 alone,
 // and ada@example.com is the admin to bootstrap.
-func newAuth0Fixture(t *testing.T) *auth0Fixture {
+func newAuth0Fixture(t *testing.T, tweaks ...func(*config.Config)) *auth0Fixture {
 	t.Helper()
 	store := openTestStore(t)
 	fa := newFakeAuth0(t)
@@ -90,6 +96,9 @@ func newAuth0Fixture(t *testing.T) *auth0Fixture {
 		TeamsClaim:   "https://machinist/teams",
 		ClientID:     "a0-client",
 		ClientSecret: "a0-secret",
+	}
+	for _, tweak := range tweaks {
+		tweak(&cfg)
 	}
 	logs := &bytes.Buffer{}
 	srv, err := New(cfg, store, testFactory(), "v1.2.3", logs)

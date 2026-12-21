@@ -507,3 +507,23 @@ func userInTx(ctx context.Context, tx querier, id string) (User, error) {
 	u.UpdatedAt = *parseTime(sql.NullString{String: updated, Valid: true})
 	return u, nil
 }
+
+// AccountSubjects maps each member who has an account at provider to that
+// account's subject. Azure DevOps, linked once for each organization, is not
+// asked for.
+func (s *Store) AccountSubjects(ctx context.Context, provider string) (map[string]string, error) {
+	rows, err := s.q().QueryContext(ctx, `SELECT user_id, subject FROM linked_accounts WHERE provider = ?`, provider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	subjects := map[string]string{}
+	for rows.Next() {
+		var userID, subject string
+		if err := rows.Scan(&userID, &subject); err != nil {
+			return nil, err
+		}
+		subjects[userID] = subject
+	}
+	return subjects, rows.Err()
+}

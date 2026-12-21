@@ -206,7 +206,7 @@ func (s *Server) listTeams(w http.ResponseWriter, r *http.Request, _ string) {
 		views[i] = teamView{Team: team, ActiveJobs: active[team.ID]}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"enabled": on, "teams": views, "members_managed": s.state().config.Auth.Auth0.ManagesTeams()})
+	writeJSON(w, http.StatusOK, map[string]any{"enabled": on, "teams": views, "members_managed": s.state().config.Auth.Auth0.TeamsReadOnly()})
 }
 
 // listMyTeams lists the teams the caller is in, which any member may read
@@ -302,10 +302,27 @@ func (s *Server) updateTeam(w http.ResponseWriter, r *http.Request, tokenName st
 		writeError(w, http.StatusBadRequest, errors.New("specify name or label"))
 		return
 	}
-	team, err := s.store.UpdateTeam(r.Context(), r.PathValue("id"), tickets.TeamChange{Name: req.Name, Label: req.Label})
+	before, err := s.store.Team(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeTeamError(w, err)
 		return
+	}
+	team, err := s.store.UpdateTeam(r.Context(), before.ID, tickets.TeamChange{Name: req.Name, Label: req.Label})
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	if team.Name != before.Name {
+		// Auth0 knows each member's teams by name.
+		if err := s.writeTeamsToAuth0(r.Context(), s.state().config, team.Members...); err != nil {
+			if _, undoErr := s.store.UpdateTeam(r.Context(), team.ID, tickets.TeamChange{Name: &before.Name, Label: &before.Label}); undoErr != nil {
+				err = errors.Join(err, undoErr)
+			} else if undoErr := s.writeTeamsToAuth0(r.Context(), s.state().config, team.Members...); undoErr != nil {
+				err = errors.Join(err, undoErr)
+			}
+			auth0Failed(w, err)
+			return
+		}
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "team.updated", actorID, actorName, team.ID, "succeeded", slog.String("name", team.Name), slog.String("label", team.Label))
@@ -315,18 +332,28 @@ func (s *Server) updateTeam(w http.ResponseWriter, r *http.Request, tokenName st
 
 func (s *Server) deleteTeam(w http.ResponseWriter, r *http.Request, tokenName string) {
 	id := r.PathValue("id")
-	if err := s.store.DeleteTeam(r.Context(), id); err != nil {
+	team, err := s.store.Team(r.Context(), id)
+	if err != nil {
+		writeTeamError(w, err)
+		return
+	}
+	if err := s.store.DeleteTeam(r.Context(), team.ID); err != nil {
 		writeTeamError(w, err)
 		return
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
-	s.audit(r, "team.deleted", actorID, actorName, id, "succeeded")
+	s.audit(r, "team.deleted", actorID, actorName, team.ID, "succeeded")
+	if err := s.writeTeamsToAuth0(r.Context(), s.state().config, team.Members...); err != nil {
+		// The team is gone either way; a name Auth0 still lists matches
+		// no team, so the next sign-in skips it.
+		s.audit(r, "team.auth0_update_failed", actorID, actorName, team.ID, "failed", slog.String("error", truncateForLog(err.Error())))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // teamsFromAuth0 refuses to change a team's members when Auth0 decides them.
 func (s *Server) teamsFromAuth0(w http.ResponseWriter) bool {
-	if !s.state().config.Auth.Auth0.ManagesTeams() {
+	if !s.state().config.Auth.Auth0.TeamsReadOnly() {
 		return false
 	}
 	writeError(w, http.StatusConflict, errors.New("team members come from Auth0 on this Machinist; change them there, and they apply at each person's next sign-in"))
@@ -348,9 +375,17 @@ func (s *Server) addTeamMember(w http.ResponseWriter, r *http.Request, tokenName
 		return
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
-	team, err := s.store.AddTeamMember(r.Context(), r.PathValue("id"), strings.TrimSpace(req.UserID), actorName)
+	userID := strings.TrimSpace(req.UserID)
+	team, err := s.store.AddTeamMember(r.Context(), r.PathValue("id"), userID, actorName)
 	if err != nil {
 		writeTeamError(w, err)
+		return
+	}
+	if err := s.writeTeamsToAuth0(r.Context(), s.state().config, userID); err != nil {
+		if _, undoErr := s.store.RemoveTeamMember(r.Context(), team.ID, userID); undoErr != nil {
+			err = errors.Join(err, undoErr)
+		}
+		auth0Failed(w, err)
 		return
 	}
 	s.audit(r, "team.member_added", actorID, actorName, team.ID, "succeeded", slog.String("user_id", req.UserID))
@@ -366,6 +401,14 @@ func (s *Server) removeTeamMember(w http.ResponseWriter, r *http.Request, tokenN
 	team, err := s.store.RemoveTeamMember(r.Context(), r.PathValue("id"), userID)
 	if err != nil {
 		writeTeamError(w, err)
+		return
+	}
+	if err := s.writeTeamsToAuth0(r.Context(), s.state().config, userID); err != nil {
+		_, actorName := s.actorInfo(r, tokenName)
+		if _, undoErr := s.store.AddTeamMember(r.Context(), team.ID, userID, actorName); undoErr != nil {
+			err = errors.Join(err, undoErr)
+		}
+		auth0Failed(w, err)
 		return
 	}
 	actorID, actorName := s.actorInfo(r, tokenName)
