@@ -1,6 +1,7 @@
 package sources
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -112,6 +113,15 @@ type Tracker interface {
 	Finish(ctx context.Context, issue string) error
 	// States reads issues by ID. An issue missing from the answer is gone.
 	States(ctx context.Context, issues []string) (map[string]IssueState, error)
+}
+
+// Reassigner is a tracker that gives an issue to whoever's runner runs its
+// job, as Azure Boards does when a teammate's runner takes a job.
+type Reassigner interface {
+	// Reassign gives issue to the member to, while it is still the member
+	// from's, the one Machinist gave it to before (empty for no one): a
+	// person's own choice stands. It comments on the issue when it cannot.
+	Reassign(ctx context.Context, issue, from, to string) error
 }
 
 // TrackerRules decide which assignments start jobs, and where.
@@ -287,7 +297,10 @@ type Poller struct {
 	Store        *tickets.Store
 	// Interval is the time between polls while the tracker answers.
 	Interval time.Duration
-	// MaxJobsPerHour caps the jobs the tracker can start in any hour.
+	// MaxJobsPerHour caps the jobs the tracker can start in any hour for
+	// each team, apart from every other team's, and for the jobs of no
+	// team. A team's own jobs per hour, set in the web app, replaces it for
+	// that team.
 	MaxJobsPerHour int
 	// PublicURL is the control plane's base URL, used to link to jobs in
 	// tracker comments (such as gate approval alerts).
@@ -296,8 +309,10 @@ type Poller struct {
 	now       func() time.Time
 	sleep     func(context.Context, time.Duration) bool
 
-	mu      sync.Mutex
-	started []time.Time
+	mu sync.Mutex
+	// started holds when each job counted against the hourly cap started,
+	// by team ID ("" for jobs of no team).
+	started map[string][]time.Time
 }
 
 // Run polls at once, then after every interval until ctx ends. After a
@@ -380,16 +395,25 @@ func (p *Poller) Poll(ctx context.Context) error {
 	}
 	started := 0
 	advanced := since
+	// An assignment whose team has reached its hourly cap holds the cursor
+	// where it is, so the next poll reads it again, but not the assignments
+	// after it, which may be other teams'. Those read again are skipped then:
+	// each already has its job.
+	held := false
 	for i, assignment := range assignments {
 		outcome, err := p.handle(ctx, assignment)
 		if err != nil {
 			return err
 		}
 		if outcome == handledLater {
-			break
+			held = true
+			continue
 		}
 		if outcome == handledStarted {
 			started++
+		}
+		if held {
+			continue
 		}
 		advanced = maxTime(advanced, assignment.UpdatedAt)
 		if i+1 < len(assignments) && !assignments[i+1].UpdatedAt.After(advanced) {
@@ -405,7 +429,7 @@ func (p *Poller) Poll(ctx context.Context) error {
 	fmt.Fprintf(p.log(), "machinist: %s: %d assignments, %d jobs started\n", name, len(assignments), started)
 	// A tracker that will not answer about replies must not stop the news
 	// about every job.
-	return errors.Join(p.replies(ctx), p.sync(ctx), p.plans(ctx))
+	return errors.Join(p.replies(ctx), p.sync(ctx), p.plans(ctx), p.unblock(ctx))
 }
 
 // repliesCursor keeps how far the tracker's replies have been read, beside
@@ -443,6 +467,7 @@ func (p *Poller) replies(ctx context.Context) error {
 	var order []string
 	batches := map[string][]tickets.Comment{}
 	first := map[string]time.Time{}
+	teams := map[string]string{}
 	for _, reply := range replies {
 		ticket, err := p.Store.TicketBySourceKey(ctx, reply.Key)
 		if errors.Is(err, tickets.ErrNotFound) {
@@ -466,37 +491,40 @@ func (p *Poller) replies(ctx context.Context) error {
 			fmt.Fprintf(p.log(), "machinist: %s reply on job %s ignored: user %q may not start jobs\n", name, ticket.ID, reply.Author)
 		case ticket.State == tickets.StateWorking || ticket.State == tickets.StateWaiting || ticket.State == tickets.StatePaused:
 			cursor = minTime(cursor, reply.CreatedAt.Add(-time.Nanosecond))
-			return p.runReplies(ctx, order, batches, first, cursor)
+			return p.runReplies(ctx, order, batches, first, teams, cursor)
 		default:
 			if _, seen := batches[ticket.ID]; !seen {
 				order = append(order, ticket.ID)
 				first[ticket.ID] = reply.CreatedAt
+				teams[ticket.ID] = ticket.TeamID
 			}
 			batches[ticket.ID] = append(batches[ticket.ID], tickets.Comment{Body: strings.TrimSpace(reply.Body), Key: key})
 		}
 		cursor = maxTime(cursor, reply.CreatedAt)
 	}
-	return p.runReplies(ctx, order, batches, first, cursor)
+	return p.runReplies(ctx, order, batches, first, teams, cursor)
 }
 
 // runReplies runs each job with its replies. A job that cannot run now,
-// because the hourly cap is reached or it was started another way meanwhile,
-// keeps its replies for a later poll: the cursor moves back before them.
-func (p *Poller) runReplies(ctx context.Context, order []string, batches map[string][]tickets.Comment, first map[string]time.Time, cursor time.Time) error {
+// because its team's hourly cap is reached or it was started another way
+// meanwhile, keeps its replies for a later poll: the cursor moves back before
+// them. teams holds each job's team.
+func (p *Poller) runReplies(ctx context.Context, order []string, batches map[string][]tickets.Comment, first map[string]time.Time, teams map[string]string, cursor time.Time) error {
 	name := p.Tracker.Name()
 	for _, ticketID := range order {
 		wait := func(reason string) {
 			cursor = minTime(cursor, first[ticketID].Add(-time.Nanosecond))
 			fmt.Fprintf(p.log(), "machinist: %s replies on job %s wait: %s\n", name, ticketID, reason)
 		}
-		if !p.allow(p.clock()) {
-			wait(fmt.Sprintf("%d jobs started in the last hour", p.MaxJobsPerHour))
+		team := teams[ticketID]
+		if ok, why := p.allow(ctx, team); !ok {
+			wait(why)
 			continue
 		}
 		_, err := p.Store.Reply(ctx, ticketID, name, batches[ticketID])
 		switch {
 		case errors.Is(err, tickets.ErrStillWorking):
-			p.unallow()
+			p.unallow(team)
 			wait("the job is running")
 		case err != nil:
 			return err
@@ -529,8 +557,8 @@ const (
 	handledSkipped
 )
 
-// handle starts an assignment's job. handledLater means the hourly cap is
-// reached and the assignment waits for a later poll.
+// handle starts an assignment's job. handledLater means its team's hourly
+// cap is reached and the assignment waits for a later poll.
 func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, error) {
 	name := p.Tracker.Name()
 	repository, routeReason := p.Rules.Route(assignment)
@@ -570,8 +598,8 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %s\n", name, assignment.Identifier, validationReason)
 		return handledSkipped, p.invalidPipeline(ctx, assignment, validationReason, fromLabel)
 	}
-	if !p.allow(p.clock()) {
-		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %d jobs started in the last hour\n", name, assignment.Identifier, p.MaxJobsPerHour)
+	if ok, why := p.allow(ctx, team); !ok {
+		fmt.Fprintf(p.log(), "machinist: %s issue %s waits: %s\n", name, assignment.Identifier, why)
 		return handledLater, nil
 	}
 	// A tracker's jobs take its name as their source, so a new tracker shows
@@ -594,16 +622,16 @@ func (p *Poller) handle(ctx context.Context, assignment Assignment) (handled, er
 	}
 	ticket, created, err := p.Intake.start(ctx, job)
 	if errors.Is(err, ErrInvalidRequest) {
-		p.unallow()
+		p.unallow(team)
 		fmt.Fprintf(p.log(), "machinist: %s issue %s ignored: %v\n", name, assignment.Identifier, err)
 		return handledSkipped, nil
 	}
 	if err != nil {
-		p.unallow()
+		p.unallow(team)
 		return handledLater, err
 	}
 	if !created {
-		p.unallow()
+		p.unallow(team)
 		return handledSkipped, nil
 	}
 	fmt.Fprintf(p.log(), "machinist: %s issue %s started job %s\n", name, assignment.Identifier, ticket.ID)
@@ -702,30 +730,61 @@ func (p *Poller) unrouted(ctx context.Context, assignment Assignment, reason str
 	return p.Store.SetCursor(ctx, name, unroutedCursor+assignment.Issue, assignment.GivenAt)
 }
 
-// allow counts a job against the hourly cap, if there is room.
-func (p *Poller) allow(now time.Time) bool {
+// allow counts a job of team against its team's hourly cap, if there is
+// room. Each team has a cap of its own, so one team's busy hour never holds
+// up another's work. When there is no room, why says so for the log.
+func (p *Poller) allow(ctx context.Context, team string) (ok bool, why string) {
+	limit := p.hourlyLimit(ctx, team)
+	now := p.clock()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	kept := p.started[:0]
-	for _, at := range p.started {
+	if p.started == nil {
+		p.started = map[string][]time.Time{}
+	}
+	kept := p.started[team][:0]
+	for _, at := range p.started[team] {
 		if now.Sub(at) < time.Hour {
 			kept = append(kept, at)
 		}
 	}
-	p.started = kept
-	if p.MaxJobsPerHour > 0 && len(p.started) >= p.MaxJobsPerHour {
-		return false
+	p.started[team] = kept
+	if limit > 0 && len(kept) >= limit {
+		if team == "" {
+			return false, fmt.Sprintf("%d jobs started in the last hour", limit)
+		}
+		return false, fmt.Sprintf("%d jobs of its team started in the last hour", limit)
 	}
-	p.started = append(p.started, now)
-	return true
+	p.started[team] = append(kept, now)
+	return true, ""
 }
 
-// unallow takes back the newest job counted against the hourly cap.
-func (p *Poller) unallow() {
+// hourlyLimit is how many jobs of team may start in an hour: the team's own
+// jobs per hour when an admin set one, else MaxJobsPerHour. A team that
+// cannot be read gets MaxJobsPerHour, so the store failing never lifts the
+// cap.
+func (p *Poller) hourlyLimit(ctx context.Context, team string) int {
+	if team == "" || p.Store == nil {
+		return p.MaxJobsPerHour
+	}
+	found, err := p.Store.Team(ctx, team)
+	if err != nil {
+		if !errors.Is(err, tickets.ErrNotFound) {
+			fmt.Fprintf(p.log(), "machinist: %s: reading team %s's jobs per hour: %v\n", p.Tracker.Name(), team, err)
+		}
+		return p.MaxJobsPerHour
+	}
+	if found.JobsPerHour > 0 {
+		return found.JobsPerHour
+	}
+	return p.MaxJobsPerHour
+}
+
+// unallow takes back the newest job of team counted against its hourly cap.
+func (p *Poller) unallow(team string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if len(p.started) > 0 {
-		p.started = p.started[:len(p.started)-1]
+	if started := p.started[team]; len(started) > 0 {
+		p.started[team] = started[:len(started)-1]
 	}
 }
 
@@ -780,6 +839,9 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		if err := report(tickets.ReportStarted, func() error { return p.Tracker.Start(ctx, issue, job.OwnerUserID) }); err != nil {
 			return fmt.Errorf("move to In Progress: %w", err)
 		}
+		if err := p.followRunner(ctx, issue, job); err != nil {
+			return fmt.Errorf("assign the runner's owner: %w", err)
+		}
 	}
 	if job.State == tickets.StateWaiting {
 		comment := gateComment(job.TicketID, job.GateMessage, p.PublicURL)
@@ -821,7 +883,7 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		if err != nil {
 			return err
 		}
-		comment := questionComment(job.TicketID, question, p.PublicURL)
+		comment := questionComment(job.TicketID, question, p.PublicURL, job.WaitsOn)
 		if err := report(tickets.ReportFinished, func() error { return p.Tracker.Return(ctx, issue, comment) }); err != nil {
 			return fmt.Errorf("ask for input: %w", err)
 		}
@@ -837,6 +899,28 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 		}
 	}
 	return nil
+}
+
+// followRunner gives a started job's issue to the person whose runner runs
+// it now, in a tracker that assigns work: a teammate whose runner, shared
+// with the job's team, took it, or the owner again when theirs did.
+func (p *Poller) followRunner(ctx context.Context, issue string, job tickets.TrackerJob) error {
+	reassigner, ok := p.Tracker.(Reassigner)
+	if !ok || job.Runner == "" {
+		return nil
+	}
+	assignee := cmp.Or(job.Assignee, job.OwnerUserID)
+	if job.Runner == assignee {
+		return nil
+	}
+	if err := reassigner.Reassign(ctx, issue, assignee, job.Runner); err != nil {
+		return err
+	}
+	record := job.Runner
+	if record == job.OwnerUserID {
+		record = ""
+	}
+	return p.Store.SetTrackerAssignee(ctx, job.TicketID, record)
 }
 
 // clip bounds text Machinist writes on an issue, or gives fallback if empty.
@@ -857,7 +941,7 @@ const maxQuestion = 4000
 
 // questionComment builds the comment posted to a tracker when a job stops to
 // ask a person something. A reply to it runs the job again.
-func questionComment(ticketID, question, publicURL string) string {
+func questionComment(ticketID, question, publicURL string, waitsOn []int) string {
 	question = strings.TrimSpace(question)
 	if question == "" {
 		question = "The job stopped to ask a person something."
@@ -866,6 +950,14 @@ func questionComment(ticketID, question, publicURL string) string {
 		question = string(runes[:maxQuestion-1]) + "…"
 	}
 	comment := "Machinist needs your input before it goes on.\n\n" + question + "\n\nReply here with your answer, and it will run again."
+	if len(waitsOn) > 0 {
+		verb := "are"
+		if len(waitsOn) == 1 {
+			verb = "is"
+		}
+		comment = "Machinist is waiting on other work before it goes on.\n\n" + question + "\n\nIt runs again by itself once " +
+			tickets.HashNumbers(waitsOn) + " " + verb + " done. Or reply here with an answer, and it runs again now."
+	}
 	if base := strings.TrimRight(strings.TrimSpace(publicURL), "/"); base != "" {
 		comment += " Or answer in Machinist: " + base + "/#/jobs/" + url.PathEscape(ticketID)
 	}

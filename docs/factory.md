@@ -289,6 +289,31 @@ build the skeleton itself?
 EOF
 ```
 
+**Waiting on other work.** When the question is only "this needs other work first", such as a
+story whose foundations are not on the base branch yet, the step also writes the issues or work
+items it waits on to `MACHINIST_WAIT_ON`, by number:
+
+```sh
+printf '#16674\n#16679\n' > "$MACHINIST_WAIT_ON"
+cat > "$MACHINIST_ASK" <<'EOF'
+This story builds on the Platform foundations skeleton (#16674, #16679), which is not on main yet.
+EOF
+```
+
+The job still needs input, and its page shows what it waits on and how far along each one is.
+On a job from GitHub issues or Azure Boards, Machinist checks them on each poll. Once every one
+is done (closed, or, for an issue a plan filed, its pull request merged), it answers the
+question itself, saying they are done, and runs the job again from the start, as a person's
+reply would. That answer counts against `max_jobs_per_hour`, and is no person's touch.
+
+It does so once for the same issues: if the job asks again, waiting on the same ones, it waits
+for a person. A person's answer, or **Run again**, ends the wait. On the job's page a person can
+also name what a job waits on when its question did not, change it, or **Stop waiting**, as can
+`PUT /machinist/jobs/{id}/waits-on` with `{"waits_on": [16674, 16679]}`; an empty list stops the
+wait. Machinist reads each number from what the step wrote (`#16674`, `AB#16674` or `16674`,
+separated by commas, spaces or lines) and leaves anything else out; at most 20 count. A step that
+writes `MACHINIST_WAIT_ON` without asking anything waits on nothing.
+
 The question is the job's result, even if a step wrote `result.md`, so put what the person
 needs to answer it in the question. If the job has an open pull request, it stays with the pull
 request, in Review, and the question is its result.
@@ -1326,6 +1351,7 @@ that is not Claude Code's stream passes through unchanged.
 | `MACHINIST_OUTPUT` | A file the step appends `name=value` outputs to. See [Conditions, outputs and early stops](#conditions-outputs-and-early-stops) |
 | `MACHINIST_STOP` | A file the step writes a reason to, to end the run early and successfully |
 | `MACHINIST_ASK` | A file the step writes a question to, to end the run and wait for a person's answer |
+| `MACHINIST_WAIT_ON` | A file the step writes the numbers of the issues or work items its question waits on to, so Machinist runs the job again once they are done |
 | `MACHINIST_ITERATION` | In a [loop](#loops)'s steps only: the time round, from 1 |
 | `GH_TOKEN` | The runner's GitHub token, for `gh` and `git` |
 | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` | The bot's name and email |

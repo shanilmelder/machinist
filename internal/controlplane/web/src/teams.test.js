@@ -4,7 +4,7 @@ import { act } from "react";
 import { JSDOM } from "jsdom";
 import { createServer } from "vite";
 import { runRequest } from "./new-job.js";
-import { jobTeamChoice, suggestTeamLabel, teamName, teamsStatus } from "./teams.js";
+import { jobsPerHourText, jobTeamChoice, parseJobsPerHour, suggestTeamLabel, teamName, teamsStatus } from "./teams.js";
 
 async function eventually(check, attempts = 60) {
   for (let i = 0; i < attempts; i++) {
@@ -152,4 +152,20 @@ test("Admin Settings -> Teams makes a team, adds a member and turns teams on", {
   await act(async () => toggle().click());
   await eventually(() => assert.match(document.querySelector("#teams-switch-heading").textContent, /on/));
   assert.deepEqual(calls[2], ["PUT", "/api/v1/settings/teams", { enabled: true }]);
+});
+
+test("jobsPerHourText names a team's own hourly limit, or the tracker's", () => {
+  assert.equal(jobsPerHourText(0), "Tracker's hourly limit");
+  assert.equal(jobsPerHourText(undefined), "Tracker's hourly limit");
+  assert.equal(jobsPerHourText(1), "1 job an hour");
+  assert.equal(jobsPerHourText(25), "25 jobs an hour");
+});
+
+test("parseJobsPerHour takes empty as the tracker's limit and refuses what the server would", () => {
+  assert.deepEqual(parseJobsPerHour(""), { value: 0, error: "" });
+  assert.deepEqual(parseJobsPerHour(" 25 "), { value: 25, error: "" });
+  assert.deepEqual(parseJobsPerHour("1000"), { value: 1000, error: "" });
+  for (const bad of ["0", "1001", "-3", "2.5", "ten"]) {
+    assert.ok(parseJobsPerHour(bad).error, `${bad} was accepted`);
+  }
 });

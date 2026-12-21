@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Check, LoaderCircle, Pencil, Plus, Tag, Trash2, UsersRound, X } from "lucide-react";
+import { Check, Gauge, LoaderCircle, Pencil, Plus, Tag, Trash2, UsersRound, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { Select } from "@/components/ui/select";
@@ -7,7 +7,7 @@ import { memberHandle, memberName } from "./accounts.js";
 import { api, SignedOutError } from "./api.js";
 import { useResource } from "./settings-pages.jsx";
 import { SettingsHead } from "./setup-page.jsx";
-import { suggestTeamLabel, teamsStatus } from "./teams.js";
+import { jobsPerHourText, maxTeamJobsPerHour, parseJobsPerHour, suggestTeamLabel, teamsStatus } from "./teams.js";
 
 function TeamsSkeleton() {
   return <div className="settings-skeleton" role="status" aria-busy="true">
@@ -148,6 +148,7 @@ function TeamCard({ team, people, busy, membersManaged, onUpdate, onDelete, onAd
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(team.name);
   const [label, setLabel] = useState(team.label);
+  const [perHour, setPerHour] = useState(team.jobs_per_hour > 0 ? String(team.jobs_per_hour) : "");
   const [adding, setAdding] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
   const byID = new Map(people.map(person => [person.id, person]));
@@ -158,11 +159,22 @@ function TeamCard({ team, people, busy, membersManaged, onUpdate, onDelete, onAd
   const deleting = busy === `delete:${team.id}`;
   const busyTeam = busy.includes(team.id);
 
+  const parsedPerHour = parseJobsPerHour(perHour);
+
+  function cancel() {
+    setEditing(false);
+    setName(team.name);
+    setLabel(team.label);
+    setPerHour(team.jobs_per_hour > 0 ? String(team.jobs_per_hour) : "");
+  }
+
   async function save(event) {
     event.preventDefault();
+    if (parsedPerHour.error) return;
     const change = {};
     if (name.trim() !== team.name) change.name = name.trim();
     if (label.trim() !== team.label) change.label = label.trim();
+    if (parsedPerHour.value !== (team.jobs_per_hour || 0)) change.jobs_per_hour = parsedPerHour.value;
     if (Object.keys(change).length === 0 || await onUpdate(change)) setEditing(false);
   }
 
@@ -173,7 +185,7 @@ function TeamCard({ team, people, busy, membersManaged, onUpdate, onDelete, onAd
 
   return <section className="panel team-card" aria-labelledby={headingID} data-team={team.id}>
     {editing
-      ? <form className="teams-form" onSubmit={save}>
+      ? <form className="teams-form teams-form-edit" onSubmit={save}>
         <div>
           <label className="field-label" htmlFor={`${team.id}-name`}>Name</label>
           <input id={`${team.id}-name`} className="field-control" value={name} disabled={updating} onChange={event => setName(event.target.value)} />
@@ -182,24 +194,35 @@ function TeamCard({ team, people, busy, membersManaged, onUpdate, onDelete, onAd
           <label className="field-label" htmlFor={`${team.id}-label`}>Label</label>
           <input id={`${team.id}-label`} className="field-control" value={label} disabled={updating} onChange={event => setLabel(event.target.value)} />
         </div>
+        <div>
+          <label className="field-label" htmlFor={`${team.id}-per-hour`}>Jobs per hour</label>
+          <input id={`${team.id}-per-hour`} className="field-control" type="number" inputMode="numeric" min="1" max={maxTeamJobsPerHour} step="1"
+            placeholder="Tracker's" value={perHour} disabled={updating}
+            aria-invalid={parsedPerHour.error ? true : undefined} aria-describedby={`${team.id}-per-hour-hint`}
+            onChange={event => setPerHour(event.target.value)} />
+        </div>
         <div className="team-actions">
-          <Button type="submit" size="sm" disabled={Boolean(busy) || !name.trim() || !label.trim()} aria-busy={updating || undefined}>
+          <Button type="submit" size="sm" disabled={Boolean(busy) || !name.trim() || !label.trim() || Boolean(parsedPerHour.error)} aria-busy={updating || undefined}>
             {updating ? <LoaderCircle className="size-3.5 state-working" aria-hidden="true" /> : <Check className="size-3.5" aria-hidden="true" />}
             Save
           </Button>
-          <Button type="button" size="sm" variant="ghost" disabled={updating} onClick={() => { setEditing(false); setName(team.name); setLabel(team.label); }}>Cancel</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={updating} onClick={cancel}>Cancel</Button>
         </div>
+        <p id={`${team.id}-per-hour-hint`} className={parsedPerHour.error ? "field-hint teams-form-hint text-danger" : "field-hint teams-form-hint"}>
+          {parsedPerHour.error || "The most jobs each tracker starts for this team in an hour, apart from other teams. Empty uses the tracker's max_jobs_per_hour."}
+        </p>
       </form>
       : <div className="team-card-head">
         <div>
           <h2 id={headingID} className="team-card-name">{team.name}</h2>
           <div className="team-card-meta">
             <span className="pill"><Tag className="size-3" aria-hidden="true" /><code>{team.label}</code></span>
+            <span className="pill" title="The most jobs each tracker starts for this team in an hour"><Gauge className="size-3" aria-hidden="true" />{jobsPerHourText(team.jobs_per_hour)}</span>
             <span className="ticket-meta">{team.active_jobs ? `${team.active_jobs} job${team.active_jobs === 1 ? "" : "s"} going` : "No jobs going"}</span>
           </div>
         </div>
         <div className="team-actions">
-          <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => setEditing(true)} aria-label={`Rename or relabel ${team.name}`}>
+          <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => setEditing(true)} aria-label={`Edit ${team.name}`}>
             <Pencil className="size-3.5" aria-hidden="true" /> Edit
           </Button>
           {confirmDelete

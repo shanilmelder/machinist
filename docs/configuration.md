@@ -115,7 +115,7 @@ github:
 | `github_issues.pipeline` | Optional pipeline for GitHub Issues jobs (legacy alias: `github_issues.preset`). Defaults to the default pipeline. Cannot declare required [pipeline inputs](factory.md#pipeline-inputs) (inputs with no `default:`) |
 | `github_issues.in_progress_label` | Optional label added while Machinist is actively working on an issue and removed when the job returns, fails, or finishes |
 | `github_issues.poll_seconds` | How often Machinist polls GitHub Issues, in seconds. Minimum `10`, defaults to `60` |
-| `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour. Defaults to `10` |
+| `github_issues.max_jobs_per_hour` | Maximum number of jobs GitHub Issues can start per hour, for each [team](teams.md#jobs-per-hour). Defaults to `10` |
 | `azure_devops.organization` | The dev.azure.com organization Machinist connects to: its own sign-in, `user_pats` and Azure Boards are for it. Repositories in other organizations are reached with the token each job's owner links for that organization on My Account. Azure DevOps is off until it is set. Changing `azure_devops` needs a restart. See [Azure DevOps](azure-devops.md) |
 | `azure_devops.repositories` | Optional. Azure Repos repositories Machinist works on, as `project/repository` or a clone address. Each is named in full, `dev.azure.com/<organization>/<project>/<repository>`. They can also be added on Settings → Repositories |
 | `azure_devops.pat_env` | The environment variable holding a personal access token with Code read and write scope. Defaults to `AZURE_DEVOPS_PAT`. Set this or `service_principal`, not both. May be left unset with `user_pats` |
@@ -213,6 +213,7 @@ See [Runners](runners.md) for each type.
 | `login` | Give steps the OS user's home, so a tool can use its login. Local runners only |
 | `docker.*` | Makes this a hardened Docker container runner (with optional `runtime: runsc` for gVisor) |
 | `docker.allowed_images` | The images this runner may run jobs, steps and services in, for projects and pipelines: exact references, or ones ending in `*`. See [Project images](runners.md#project-images) and [Step images and services](runners.md#step-images-and-services) |
+| `docker.lend_tools` | On unless `false`: the runner mounts its own `machinist` and agent CLIs, read-only, into every job and step container, so a job image needs only its toolchain. See [Lent tools](runners.md#lent-tools) |
 | `kubernetes.*` | Makes this a Kubernetes runner |
 
 ## Tokens, invites and users

@@ -659,8 +659,33 @@ var postgresMigrations = []postgresMigration{
 		},
 	},
 	{
-		// Signing in through Auth0.
+		// Runners shared with their owner's teams, whose account each run
+		// acts as, and whom Machinist last gave a job's tracker issue to.
 		version: 30,
+		statements: []string{
+			`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS team_shared INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE runs ADD COLUMN IF NOT EXISTS acting_user_id TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tracker_assignee TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		// What a job's question waits on, and what last ran it again.
+		version: 31,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on_restarted TEXT NOT NULL DEFAULT ''`,
+		},
+	},
+	{
+		// How many jobs a tracker may start for each team in an hour.
+		version: 32,
+		statements: []string{
+			`ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`,
+		},
+	},
+	{
+		// Signing in through Auth0.
+		version: 33,
 		statements: []string{
 			`ALTER TABLE oauth_transactions DROP CONSTRAINT IF EXISTS oauth_transactions_provider_check`,
 			`ALTER TABLE oauth_transactions ADD CONSTRAINT oauth_transactions_provider_check CHECK (provider IN ('github', 'microsoft', 'mcp', 'auth0'))`,

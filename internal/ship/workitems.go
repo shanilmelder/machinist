@@ -227,8 +227,8 @@ func createWorkItem(ctx context.Context, options FileWorkItemsOptions, workItemT
 		if template := taskTemplate(options.Template, task); template != nil && len(template.Labels) > 0 {
 			patch = append(patch, azdo.PatchOperation{Op: "add", Path: "/fields/System.Tags", Value: azdo.JoinTags(template.Labels)})
 		}
-		for _, blocker := range task.BlockedBy {
-			patch = append(patch, options.Client.AddRelation(organization, azdo.LinkPredecessor, filed[blocker-1].Number))
+		for _, number := range blockerNumbers(task, filed) {
+			patch = append(patch, options.Client.AddRelation(organization, azdo.LinkPredecessor, number))
 		}
 		if parent != 0 {
 			patch = append(patch, options.Client.AddRelation(organization, azdo.LinkParent, parent))
@@ -264,8 +264,8 @@ func linkWorkItem(ctx context.Context, client *azdo.Client, organization string,
 			failures = append(failures, err)
 		}
 	}
-	for _, blocker := range task.BlockedBy {
-		link(azdo.LinkPredecessor, filed[blocker-1].Number)
+	for _, number := range blockerNumbers(task, filed) {
+		link(azdo.LinkPredecessor, number)
 	}
 	link(azdo.LinkParent, parent)
 	return errors.Join(failures...)
@@ -276,11 +276,7 @@ func linkWorkItem(ctx context.Context, client *azdo.Client, organization string,
 func workItemText(task Task, filed []filedIssue, parent int, jobID string) string {
 	var body strings.Builder
 	body.WriteString(task.Body)
-	if len(task.BlockedBy) > 0 {
-		var blockers []string
-		for _, blocker := range task.BlockedBy {
-			blockers = append(blockers, fmt.Sprintf("#%d", filed[blocker-1].Number))
-		}
+	if blockers := hashed(blockerNumbers(task, filed)); len(blockers) > 0 {
 		fmt.Fprintf(&body, "\n\nWaits on %s. Machinist starts this once %s done.", strings.Join(blockers, ", "), plural(len(blockers), "it is", "they are"))
 	}
 	if parent != 0 {
@@ -312,10 +308,10 @@ func workItemsSummary(filed []filedIssue, workItemType string) string {
 	for _, issue := range filed {
 		fmt.Fprintf(&summary, "- [ ] [%s %d](%s) %s", workItemType, issue.Number, issue.URL, issue.Task.Title)
 		var notes []string
-		if len(issue.Task.BlockedBy) > 0 {
-			var blockers []string
-			for _, blocker := range issue.Task.BlockedBy {
-				blockers = append(blockers, strconv.Itoa(filed[blocker-1].Number))
+		if numbers := blockerNumbers(issue.Task, filed); len(numbers) > 0 {
+			blockers := make([]string, len(numbers))
+			for i, number := range numbers {
+				blockers[i] = strconv.Itoa(number)
 			}
 			notes = append(notes, "waits on "+strings.Join(blockers, ", "))
 		} else if !issue.Earlier {

@@ -27,6 +27,19 @@ Only admins manage teams, on **Settings → Teams**:
 4. **Turn teams on.** Teams cannot be turned on before there is a team.
 
 Teams can be renamed or relabelled at any time. A team with jobs going cannot be deleted.
+
+### Jobs per hour
+
+Each tracker (GitHub Issues, Azure Boards, Linear) starts at most its `max_jobs_per_hour` jobs
+in any hour **for each team**, counted apart from every other team. A busy hour for one team
+never holds up another's work: once Video has started its 10, Platform's issues still start.
+Jobs of no team share one more budget of the same size.
+
+To give a team a different limit, choose **Edit** on its card and set **Jobs per hour**. Leave
+it empty to use each tracker's own `max_jobs_per_hour`. Every job start counts: a newly handed
+over issue, an issue a plan filed, a reply that runs a job again, and a job whose
+[blockers](factory.md#conditions-outputs-and-early-stops) are done. A job past the limit waits for a later poll. The counts
+start again when the control plane restarts or its config reloads.
 When a team is deleted, its ended jobs stay, and only admins see them.
 
 The same is in the API, for admins:
@@ -36,7 +49,7 @@ The same is in the API, for admins:
 | `GET /api/v1/teams` | Whether teams are on, and every team with its members and how many jobs it has going |
 | `PUT /api/v1/settings/teams` | `{"enabled": true}` turns teams on, `false` turns them off |
 | `POST /api/v1/teams` | `{"name": "Video", "label": "team:video"}` makes a team |
-| `PATCH /api/v1/teams/{id}` | `{"name": …, "label": …}` renames or relabels it |
+| `PATCH /api/v1/teams/{id}` | `{"name": …, "label": …, "jobs_per_hour": …}` renames or relabels it, or sets its [jobs per hour](#jobs-per-hour) (`0` for the tracker's own) |
 | `DELETE /api/v1/teams/{id}` | Deletes it; `409` while it has jobs going |
 | `POST /api/v1/teams/{id}/members` | `{"user_id": "usr_…"}` adds a member |
 | `DELETE /api/v1/teams/{id}/members/{user}` | Takes a member out |
@@ -78,7 +91,9 @@ Team: team:video
 ...
 ```
 
-A task with no `Team:` line is the plan's team's. A `Tags: mod-shared, pipeline:fast` line, there
+A task with no `Team:` line is the plan's team's. A task that needs another plan's work first
+names those issues or work items on a `Waits on: #16674, #16679` line there too, and starts only
+once they are done. A `Tags: mod-shared, pipeline:fast` line, there
 too, gives that task's issue more labels, next to the template's. It may not name a team's label,
 or more than one `pipeline:` label, and the label that hands work to Machinist is left off. The runner gets every team's label in
 `$MACHINIST_TEAM_LABELS`, and the planner's brief asks it to give each task the team whose people

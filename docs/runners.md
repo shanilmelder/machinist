@@ -112,11 +112,43 @@ A runner takes a job when:
 | The runner is | It takes |
 |---|---|
 | Someone's own | only that person's jobs |
-| Someone's own, **shared with teammates** | that person's jobs, jobs of people who have no runner of their own, and jobs no one started |
+| Someone's own, **Help people without a runner** on | that person's jobs, jobs of people who have no runner of their own, and jobs no one started |
+| Someone's own, **Share with my teams** on | that person's jobs, and their teams' jobs when the job owner's own runners can't take them now, run as the runner's owner |
 | Shared (made on Tokens or with `machinist token create --runner`) | jobs of people who have no runner of their own, and jobs no one started |
 
-Once someone has a runner of their own, their jobs wait for it even while it is offline; no
-other machine takes them. Remove the runner to send their jobs back to shared runners.
+Once someone has a runner of their own, their jobs never run with their accounts on anyone
+else's machine. They wait for their own runner, even while it is offline, unless a teammate's
+runner shared with the job's team takes them. Remove the runner to send their jobs back to
+shared runners.
+
+#### Sharing a runner with your teams
+
+With [teams](teams.md) on, **Share with my teams** on a runner in **My runners** lets it run
+the jobs of every team its owner is in. A job of the team goes to:
+
+1. its owner's own runner, when one is online with a free slot and can run the job;
+2. otherwise the first free runner shared with the team that can run it.
+
+A runner only asks for work when it has a free slot, so a busy runner never takes a job. The
+labels, images, harnesses and features a job needs still decide which runners can take it.
+
+A teammate's runner runs the job **as its own owner**, never as the job's:
+
+- the token for the repository, the git identity and MCP sign-ins are the runner owner's, so
+  the job owner's credentials never leave the control plane. The commits and the pull request
+  show the runner's owner. Machinist only lets the runner take the job when it has an account
+  for the repository to run it as the runner's owner: their own linked token, or one
+  Machinist uses for anyone. If it has none, the job page names the teammate and says to link
+  one on **My Account**;
+- the agents use the runner's own logins, such as its Claude subscription;
+- on [Azure Boards](azure-devops.md), the work item is assigned to the runner's owner, with a
+  comment saying so, while it is still assigned to whoever Machinist gave it to. Someone who
+  reassigned it by hand keeps it. A retry that runs on another runner moves the work item to
+  that runner's owner.
+
+The job itself stays its owner's and its team's: it stays in their list, and Machinist keeps
+reading its pull request with the job owner's accounts. The job page says which runner ran
+each attempt, and as whom.
 
 A job belongs to whoever started it:
 
@@ -132,8 +164,8 @@ A job belongs to whoever started it:
 
 Replies, reruns and CI fixes keep the job's owner. Runners made before personal runners, and
 every runner on an install without GitHub sign-in, are shared, so nothing changes until
-someone adds a runner of their own. The Runners page shows whose each runner is, and says
-when queued runs wait for a person's runner or for a shared one.
+someone adds a runner of their own. The Runners page shows whose each runner is and whether
+it is shared, and says when queued runs wait for a person's runner or for a shared one.
 
 ## Docker runner
 
@@ -310,10 +342,31 @@ Kubernetes runners allow no image: a job whose project names one waits for a Doc
 allows it, and the Runners page and the job's page say which image it waits for. A job whose
 project names no image runs on any runner, in that runner's own image.
 
-The image must be built on the runner image: the job's container starts `machinist`, and the
-agents need `claude`, `gh` and `git`. A job in an image that has no `machinist` fails with
-`build it FROM the Machinist runner image`. Docker pulls the image the first time a job needs
-it, and the pull counts against the job's timeout.
+The job's container starts `machinist`, and the agents need `claude`, `gh` and `git`. The
+runner lends the image its own `machinist` and agent CLIs (see [Lent tools](#lent-tools)), so
+the image needs `git`, `gh`, `curl`, `ps` and its toolchain, on a glibc Linux such as Debian or
+Ubuntu. Building on the runner image or a language image gives it all of these.
+
+The runner pulls an image the first time a job needs it, and says so in its log
+(`machinist: pulling ...`). The pull counts against the job's timeout. A private registry needs
+`docker login` on the machine first.
+
+### Lent tools
+
+A Docker runner copies its own `machinist` and the agent CLIs it has (`claude`, and `codex` in the
+published images; only those in `docker.harnesses` when it names some) into
+`<data_directory>/tools/` when it starts, and mounts them read-only at `/usr/local/bin` in every
+job, step and harness-probe container, over any copies the image has. So:
+
+- A job image never needs rebuilding for a new Machinist release. Upgrading the runner upgrades
+  `machinist` and the agent CLIs in every job.
+- An image built on an older runner image keeps working: the runner's copies replace its own.
+- Services, such as a database, get nothing lent.
+
+The runner lends only when it is a Linux binary of the Docker daemon's architecture, as it is in
+the published `runner-docker` image; otherwise it says why in its log, and the image's own copies
+run. Set `docker.lend_tools: false` to always use the image's own. A job in an image that then
+has no `machinist` fails with `build the image FROM the Machinist runner image`.
 
 ### An image of your own
 
@@ -352,8 +405,8 @@ ENV CARGO_HOME=/home/agent/.cargo
 
 End as user `1000`, keep the image's entrypoint, and install tools outside `/home/agent`: a job
 gets a fresh home there, which hides whatever the image put in it. Push the image to a registry
-the runner can pull from, and tag it with the Machinist version it is built on, so upgrading
-Machinist means rebuilding it.
+the runner can pull from. The runner [lends](#lent-tools) it `machinist` and the agent CLIs, so
+rebuild it only to change its toolchain, not for each Machinist release.
 
 ### Step images and services
 

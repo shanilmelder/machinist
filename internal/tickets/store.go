@@ -446,6 +446,17 @@ type Ticket struct {
 	// PlanTeamIDs are the other teams whose tasks the job's plan has: they
 	// approve its gate, and see the job too.
 	PlanTeamIDs []string `json:"plan_team_ids,omitempty"`
+	// WaitsOn are the issues or work items, by number, that the job's
+	// question waits on while it needs input. Once every one is done,
+	// Machinist answers the question itself and runs the job again.
+	WaitsOn []int `json:"waits_on,omitempty"`
+	// WaitsOnRestarted are the issues whose being done last ran the job
+	// again. The same list asked again waits for a person instead, so a job
+	// is never run again and again for the same thing.
+	WaitsOnRestarted []int `json:"waits_on_restarted,omitempty"`
+	// WaitsOnState is how far along each issue in WaitsOn is, by number, as
+	// BlockerStates reads it. It is not stored; the API fills it in.
+	WaitsOnState map[string]string `json:"waits_on_state,omitempty"`
 }
 
 // Gate is the persisted approval-gate state and decision history on a ticket.
@@ -538,9 +549,12 @@ type Run struct {
 	// It stops before its next step and saves a checkpoint to resume from.
 	PauseRequested bool `json:"pause_requested,omitempty"`
 	// PausedStep names the step the run stopped before, when someone paused it.
-	PausedStep string     `json:"paused_step,omitempty"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	EndedAt    *time.Time `json:"ended_at,omitempty"`
+	PausedStep string `json:"paused_step,omitempty"`
+	// ActingUserID is the person whose accounts the run uses when it is not
+	// the job owner: the owner of a teammate's runner that took the job.
+	ActingUserID string     `json:"acting_user_id,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	EndedAt      *time.Time `json:"ended_at,omitempty"`
 }
 
 // NewTicket is one piece of intake. SourceKey makes it idempotent.
@@ -620,6 +634,9 @@ type Transition struct {
 	// Triggers, when set, are persisted in the same transaction as the state
 	// transition for durable child-job creation.
 	Triggers []PendingTrigger
+	// WaitsOn, on a move to needs_input, are the issues the question waits
+	// on. Every move sets them: a move anywhere else clears them.
+	WaitsOn []int
 }
 
 // MergeGate is the merge gate's persisted judgment on a ticket's pull request.
@@ -995,6 +1012,30 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Runners shared with their owner's teams, whose account each run acts
+	// as, and whom Machinist last gave a job's tracker issue to.
+	if err = addColumns(db, "tokens", "team_shared INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "runs", "acting_user_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = addColumns(db, "tickets", "tracker_assignee TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// What a job's question waits on, and what last ran it again.
+	if err = addColumns(db, "tickets", "waits_on TEXT NOT NULL DEFAULT ''", "waits_on_restarted TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	// How many jobs a tracker may start for each team in an hour.
+	if err = addColumns(db, "teams", "jobs_per_hour INTEGER NOT NULL DEFAULT 0"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -1129,7 +1170,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,''),COALESCE(gate_teams,''),COALESCE(plan_teams,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,''),COALESCE(gate_teams,''),COALESCE(plan_teams,''),COALESCE(waits_on,''),COALESCE(waits_on_restarted,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -1137,9 +1178,9 @@ func scanTicket(row scanner) (Ticket, error) {
 	var ticket Ticket
 	var issue, pr, commits, remainingTimeout sql.NullInt64
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
-	var runsOn, rawVars, created, updated, gateTeams, planTeams string
+	var runsOn, rawVars, created, updated, gateTeams, planTeams, waitsOn, waitsOnRestarted string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID, &gateTeams, &planTeams); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID, &gateTeams, &planTeams, &waitsOn, &waitsOnRestarted); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -1164,6 +1205,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	gate.DecidedAt = parseTime(gateDecidedAt)
 	gate.Teams = splitIDs(gateTeams)
 	ticket.PlanTeamIDs = splitIDs(planTeams)
+	ticket.WaitsOn, ticket.WaitsOnRestarted = splitNumbers(waitsOn), splitNumbers(waitsOnRestarted)
 	if !gate.isEmpty() {
 		ticket.Gate = &gate
 	}
@@ -1211,14 +1253,14 @@ const runColumns = `id,ticket_id,kind,reviewer,harness,runner,status,tokens,cost
   EXISTS(SELECT 1 FROM run_patches WHERE run_patches.run=runs.id),
   EXISTS(SELECT 1 FROM run_checkpoints WHERE run_checkpoints.run=runs.id),
   COALESCE(failed_step,''),COALESCE(resume_from_step,''),COALESCE(checkpoint_run_id,''),
-  cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL,COALESCE(paused_step,'')`
+  cancel_requested_at IS NOT NULL,pause_requested_at IS NOT NULL,COALESCE(paused_step,''),COALESCE(acting_user_id,'')`
 
 func scanRun(row scanner) (Run, error) {
 	var run Run
 	var tokens sql.NullInt64
 	var cost sql.NullFloat64
 	var report, started, ended sql.NullString
-	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &run.PauseRequested, &run.PausedStep); err != nil {
+	if err := row.Scan(&run.ID, &run.TicketID, &run.Kind, &run.Reviewer, &run.Harness, &run.Runner, &run.Status, &tokens, &cost, &report, &started, &ended, &run.Patch, &run.Checkpoint, &run.FailedStep, &run.ResumeFromStep, &run.CheckpointRunID, &run.CancelRequested, &run.PauseRequested, &run.PausedStep, &run.ActingUserID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Run{}, ErrNotFound
 		}
@@ -2367,7 +2409,7 @@ var ErrStillWorking = errors.New("the job is still running")
 // as running. The request is logged as a comment from by, so the
 // next run sees it and the lost-runner count starts again.
 func (s *Store) Rerun(ctx context.Context, ticketID, by string) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "")
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: "Run the job again."}}, "", nil)
 }
 
 // RerunFromStep resumes a failed job from fromStep using the checkpoint saved
@@ -2378,7 +2420,7 @@ func (s *Store) RerunFromStep(ctx context.Context, ticketID, by, fromStep string
 	if fromStep == "" {
 		return Ticket{}, ErrInvalidResumeStep
 	}
-	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep)
+	return s.reply(ctx, ticketID, by, TouchRerun, []Comment{{Body: fmt.Sprintf("Retry from step %s.", fromStep)}}, fromStep, nil)
 }
 
 // Comment is one comment to add to a ticket's log. Key, when set, is unique:
@@ -2392,13 +2434,17 @@ type Comment struct {
 // branch. The new run's prompt is the whole log, so it sees them. It returns
 // ErrStillWorking while any run of the ticket is queued or running.
 func (s *Store) Reply(ctx context.Context, ticketID, by string, comments []Comment) (Ticket, error) {
-	return s.reply(ctx, ticketID, by, TouchReply, comments, "")
+	return s.reply(ctx, ticketID, by, TouchReply, comments, "", nil)
 }
 
 // reply runs a ticket again and records it as one human touch of kind. When
 // fromStep is non-empty, the next run resumes from the latest failed run's
-// saved checkpoint starting at fromStep.
-func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string) (Ticket, error) {
+// saved checkpoint starting at fromStep. unblocked, when set, is Machinist
+// answering a question itself because the issues it waits on are done: the
+// job must still need input and wait on exactly those, no person touched it,
+// and the same list asked again waits for a person. A person's reply or
+// rerun clears both lists.
+func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments []Comment, fromStep string, unblocked []int) (Ticket, error) {
 	var ticket Ticket
 	err := s.inTx(ctx, func(tx querier) error {
 		var err error
@@ -2407,6 +2453,9 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		}
 		if ticket.State == StateWorking || ticket.State == StateWaiting || ticket.State == StatePaused {
 			return ErrStillWorking
+		}
+		if unblocked != nil && (ticket.State != StateNeedsInput || joinNumbers(ticket.WaitsOn) != joinNumbers(unblocked)) {
+			return ErrNoLongerBlocked
 		}
 		otherWorking, err := hasOtherWorkingScheduleTicket(ctx, tx, ticket)
 		if err != nil {
@@ -2469,7 +2518,13 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 				return err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO human_touches(ticket_id,kind,author,at) VALUES(?,?,?,?)`, ticketID, kind, by, stamp(now)); err != nil {
+		restarted := ""
+		if unblocked != nil {
+			restarted = joinNumbers(unblocked)
+		} else if _, err = tx.ExecContext(ctx, `INSERT INTO human_touches(ticket_id,kind,author,at) VALUES(?,?,?,?)`, ticketID, kind, by, stamp(now)); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET waits_on='',waits_on_restarted=? WHERE id=?`, restarted, ticketID); err != nil {
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM tracker_reports WHERE ticket_id=? AND kind IN (?,?,?,?,?,?)`, ticketID, ReportStarted, ReportGate, ReportFailed, ReportMerged, ReportClosed, ReportFinished); err != nil {
@@ -2565,6 +2620,13 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 		if _, err := q.ExecContext(ctx, `UPDATE tickets SET remaining_timeout_ms=? WHERE id=?`, *transition.RemainingTimeoutMillis, ticket.ID); err != nil {
 			return err
 		}
+	}
+	waitsOn := ""
+	if transition.State == StateNeedsInput {
+		waitsOn = joinNumbers(transition.WaitsOn)
+	}
+	if _, err := q.ExecContext(ctx, `UPDATE tickets SET waits_on=? WHERE id=?`, waitsOn, ticket.ID); err != nil {
+		return err
 	}
 	// A job that ends with an open pull request is watched until it merges or
 	// closes.
@@ -2742,28 +2804,28 @@ func (s *Store) QueueRun(ctx context.Context, ticketID, harness string) (Run, er
 
 // firstAccepted returns the first run the query lists whose ticket accept
 // allows, or ErrNotFound.
-func firstAccepted(ctx context.Context, q querier, query string, arguments []any, accept func(Ticket) bool) (Run, error) {
+func firstAccepted(ctx context.Context, q querier, query string, arguments []any, accept ClaimFilter) (Run, string, error) {
 	// Page through the queue, so runs this runner cannot take never hide a
 	// run it can behind them.
 	for offset := 0; ; offset += claimPage {
 		runs, err := queryRuns(ctx, q, query+fmt.Sprintf(" LIMIT %d OFFSET %d", claimPage, offset), arguments)
 		if err != nil {
-			return Run{}, err
+			return Run{}, "", err
 		}
 		for _, run := range runs {
 			if accept == nil {
-				return run, nil
+				return run, "", nil
 			}
 			ticket, err := loadTicket(ctx, q, run.TicketID)
 			if err != nil {
-				return Run{}, err
+				return Run{}, "", err
 			}
-			if accept(ticket) {
-				return run, nil
+			if ok, acting := accept(ticket); ok {
+				return run, acting, nil
 			}
 		}
 		if len(runs) < claimPage {
-			return Run{}, ErrNotFound
+			return Run{}, "", ErrNotFound
 		}
 	}
 }
@@ -2792,10 +2854,25 @@ const maxClaimRetries = 32
 
 var errClaimContended = errors.New("claim contended")
 
+// ClaimFilter says whether a runner may take a ticket's queued run and, when
+// it may, whose accounts the run uses: acting is empty for the ticket owner's.
+type ClaimFilter func(Ticket) (ok bool, acting string)
+
 // ClaimRun gives the oldest queued run for these harnesses whose ticket accept
 // allows to a runner, and marks waiting input as read by it. A nil accept
-// allows every ticket. It returns nil when no such run is queued.
+// allows every ticket. It returns nil when no such run is queued. The run
+// uses its ticket owner's accounts; ClaimRunAs can name someone else's.
 func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string, leaseUntil time.Time, accept func(Ticket) bool) (*Claim, error) {
+	var filter ClaimFilter
+	if accept != nil {
+		filter = func(ticket Ticket) (bool, string) { return accept(ticket), "" }
+	}
+	return s.ClaimRunAs(ctx, runner, harnesses, leaseUntil, filter)
+}
+
+// ClaimRunAs is ClaimRun with a filter that also says whose accounts the run
+// uses, which the run records as its ActingUserID.
+func (s *Store) ClaimRunAs(ctx context.Context, runner string, harnesses []string, leaseUntil time.Time, accept ClaimFilter) (*Claim, error) {
 	if len(harnesses) == 0 {
 		return nil, nil
 	}
@@ -2807,7 +2884,7 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 	selectQuery := `SELECT ` + runColumns + ` FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY seq ASC, id ASC`
 
 	for range maxClaimRetries {
-		candidate, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)
+		candidate, acting, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)
 		if errors.Is(err, ErrNotFound) {
 			return nil, nil
 		}
@@ -2825,7 +2902,7 @@ func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string,
 				return err
 			}
 			now := s.now()
-			res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,runner=?,lease_expires_at=?,started_at=? WHERE id=? AND status=?`, RunRunning, runner, stamp(leaseUntil), stamp(now), candidate.ID, RunQueued)
+			res, err := tx.ExecContext(ctx, `UPDATE runs SET status=?,runner=?,acting_user_id=?,lease_expires_at=?,started_at=? WHERE id=? AND status=?`, RunRunning, runner, acting, stamp(leaseUntil), stamp(now), candidate.ID, RunQueued)
 			if err != nil {
 				return err
 			}
@@ -3300,6 +3377,9 @@ type NewToken struct {
 	// Shareable lets a person's runner also take the jobs of people who have
 	// no runner of their own. Only for an owned runner token.
 	Shareable bool
+	// TeamShared lets a person's runner also take their teams' jobs, run as
+	// them. Only for an owned runner token.
+	TeamShared bool
 }
 
 // CreateOwnedToken stores a new token, returning its only plaintext copy.
@@ -3307,6 +3387,9 @@ func (s *Store) CreateOwnedToken(ctx context.Context, request NewToken) (string,
 	name, role, scope := strings.TrimSpace(request.Name), request.Role, request.Scope
 	if request.Shareable && (role != RoleRunner || request.OwnerUserID == "") {
 		return "", errors.New("only a person's runner token can be shareable")
+	}
+	if request.TeamShared && (role != RoleRunner || request.OwnerUserID == "") {
+		return "", errors.New("only a person's runner token can be shared with their teams")
 	}
 	if name == "" {
 		return "", errors.New("token name is required")
@@ -3344,7 +3427,7 @@ func (s *Store) CreateOwnedToken(ctx context.Context, request NewToken) (string,
 		if taken > 0 {
 			return ErrTokenExists
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope, request.OwnerUserID, boolToInt(request.Shareable))
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable,team_shared) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), stamp(s.now()), role, prefix, scope, request.OwnerUserID, boolToInt(request.Shareable), boolToInt(request.TeamShared))
 		return err
 	})
 	if err != nil {
@@ -3377,8 +3460,8 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 	}
 	err = s.inTx(ctx, func(tx querier) error {
 		var oldID, role, scope, owner string
-		var shareable bool
-		err := tx.QueryRowContext(ctx, `SELECT id,role,scope,owner_user_id,(shareable<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope, &owner, &shareable)
+		var shareable, teamShared bool
+		err := tx.QueryRowContext(ctx, `SELECT id,role,scope,owner_user_id,(shareable<>0),(team_shared<>0) FROM tokens WHERE name=? AND revoked_at IS NULL`+s.forUpdate(), name).Scan(&oldID, &role, &scope, &owner, &shareable, &teamShared)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -3395,7 +3478,7 @@ func (s *Store) RegenerateTokenWithID(ctx context.Context, name string) (string,
 		if _, err := tx.ExecContext(ctx, `DELETE FROM runners WHERE name=?`, name); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable) VALUES(?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope, owner, boolToInt(shareable))
+		_, err = tx.ExecContext(ctx, `INSERT INTO tokens(id,name,token_hash,created_at,role,prefix,scope,owner_user_id,shareable,team_shared) VALUES(?,?,?,?,?,?,?,?,?,?)`, id, name, hashToken(token), now, role, prefix, scope, owner, boolToInt(shareable), boolToInt(teamShared))
 		return err
 	})
 	if err != nil {

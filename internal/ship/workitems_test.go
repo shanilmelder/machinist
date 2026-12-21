@@ -16,6 +16,7 @@ import (
 
 	"github.com/owainlewis/machinist/internal/azdo"
 	"github.com/owainlewis/machinist/internal/forge"
+	"github.com/owainlewis/machinist/internal/protocol"
 )
 
 // fakeAzureBoards is project Platform of organization contoso, with an Agile
@@ -256,5 +257,47 @@ func TestAWorkItemTypeTheProjectLacksIsRefused(t *testing.T) {
 	}
 	if len(fake.created) != 0 {
 		t.Fatalf("filed %+v", fake.created)
+	}
+}
+
+// A task that waits on work items from before the plan, such as another
+// plan's, links them as predecessors, says so, and hands them to Machinist
+// with the plan's own, so its work item starts only once they are done.
+func TestATaskCanWaitOnWorkItemsFromBeforeThePlan(t *testing.T) {
+	fake, client := newFakeAzureBoards(t)
+	control := t.TempDir()
+	plan := "# Plan\n\n## 1. Add the notification module\nBlocked by: none\nWaits on: #16674, #16679\n\nOn the skeleton.\n\n" +
+		"## 2. Send the invite email\nBlocked by: 1\nWaits on: #16687\n\nAn email.\n"
+	if err := os.WriteFile(filepath.Join(control, PlanFile), []byte(plan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(control, "prompt.md"), []byte("Notifications.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	output := filepath.Join(t.TempDir(), "output")
+	var log bytes.Buffer
+	if err := FileWorkItems(t.Context(), FileWorkItemsOptions{
+		Control: control,
+		Repo:    forge.Repo{Provider: forge.AzureDevOps, Owner: "contoso", Project: "Platform", Name: "api"},
+		Client:  client, Output: output, Log: &log,
+	}); err != nil {
+		t.Fatalf("file: %v\n%s", err, log.String())
+	}
+	module, email := fake.created[101], fake.created[102]
+	if got := strings.Join(relations(module), ", "); got != azdo.LinkPredecessor+" 16674, "+azdo.LinkPredecessor+" 16679" {
+		t.Fatalf("module's links = %s", got)
+	}
+	if got := strings.Join(relations(email), ", "); got != azdo.LinkPredecessor+" 101, "+azdo.LinkPredecessor+" 16687" {
+		t.Fatalf("email's links = %s", got)
+	}
+	if text := field(module, "/fields/System.Description"); !strings.Contains(text, "Waits on #16674, #16679. Machinist starts this once they are done.") {
+		t.Fatalf("module's description = %q", text)
+	}
+	written, err := os.ReadFile(output)
+	if err != nil || strings.TrimSpace(string(written)) != "filed_issues=101<16674,16679 102<101,16687" {
+		t.Fatalf("output = %q, %v", written, err)
+	}
+	if _, err := protocol.ParseFiledIssues("101<16674,16679 102<101,16687"); err != nil {
+		t.Fatalf("Machinist would not take the list: %v", err)
 	}
 }

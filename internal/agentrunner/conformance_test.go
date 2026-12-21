@@ -276,6 +276,9 @@ func fakeDocker(args []string) int {
 		}
 		fmt.Print(runtimes)
 		return 0
+	case "image", "pull":
+		// Every image is already pulled.
+		return 0
 	case "ps":
 		return psFakeDocker(state, args[1:])
 	case "rm":

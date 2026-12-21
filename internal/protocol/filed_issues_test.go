@@ -21,7 +21,7 @@ func TestFiledIssuesRoundTrip(t *testing.T) {
 	}
 }
 
-func TestFiledIssuesMustNameOnlyIssuesTheyList(t *testing.T) {
+func TestABadFiledIssuesListIsRefused(t *testing.T) {
 	for _, test := range []struct{ value, want string }{
 		{"", "lists no issues"},
 		{"1 x", `"x" is not an issue number`},
@@ -29,13 +29,24 @@ func TestFiledIssuesMustNameOnlyIssuesTheyList(t *testing.T) {
 		{"1 -2", `"-2" is not an issue number`},
 		{"1 1", "lists #1 twice"},
 		{"1 2<2", "#2 waits on itself"},
-		{"1 2<3", "#2 waits on #3, which it does not list"},
 		{"1 2<", `"" is not an issue number`},
 		{strings.Repeat("9 ", MaxFiledIssues+1), "at most"},
 	} {
 		if _, err := ParseFiledIssues(test.value); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("ParseFiledIssues(%q) = %v, want %q", test.value, err, test.want)
 		}
+	}
+}
+
+// An issue may wait on one the list does not hold: an earlier batch's, or
+// another plan's.
+func TestAFiledIssueMayWaitOnAnIssueTheListDoesNotHold(t *testing.T) {
+	got, err := ParseFiledIssues("12 13<12,7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || !slices.Equal(got[1].BlockedBy, []int{12, 7}) {
+		t.Fatalf("got = %+v", got)
 	}
 }
 

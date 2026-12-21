@@ -58,6 +58,19 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
   link to choose a password; roles, teams and disabling are written to Auth0. **Move to Auth0**
   gives existing members Auth0 users, keeping their history. See
   [Keep people in Auth0](docs/sign-in.md#keep-people-in-auth0)
+- A Docker runner lends job containers its own `machinist` and agent CLIs, mounted read-only, so
+  a project's image needs only its toolchain and no rebuild for a new Machinist release; set
+  `docker.lend_tools: false` to use the image's own. The runner also pulls a missing image itself
+  and says so in its log, so setting it up no longer starts with `docker pull`. See
+  [Lent tools](docs/runners.md#lent-tools)
+- A job that stops to ask because it needs other work first can name that work: a step writes
+  the issue or work item numbers to `MACHINIST_WAIT_ON` beside its question in `MACHINIST_ASK`.
+  On a job from GitHub issues or Azure Boards, Machinist runs it again by itself once they are
+  all done, answering that they are. The job's page shows what it waits on and how far along
+  each one is, and a person can name, change or stop the wait there, or with
+  `PUT /machinist/jobs/{id}/waits-on`. See [Pipelines and agents](docs/factory.md)
+- A plan's task can wait on issues or work items from before the plan, such as another plan's,
+  with a `Waits on: #16674` line. Its issue starts only once they are done
 - Teams: several groups can share one Machinist without working on each other's issues. An
   admin makes teams on **Settings → Teams**, each with a label such as `team:video`, and puts
   people in them; one person can be in several. With teams on, an issue on GitHub or Azure
@@ -279,6 +292,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A plan filed in batches now starts a later batch's issues that wait on an earlier batch's.
+  Machinist refused the whole batch's list before, so none of them started on their own
+- An issue a plan filed that waits on one no plan filed starts once that one is closed. Before,
+  it waited for good
 - Cancelling a job no longer throws away what it did. A run cancelled after checkout saves a
   checkpoint as it stops, and the job keeps it, so its page offers **Retry from `<step>`**
   (in a loop, **Retry round N**) as a failed job's does. A job cancelled at a gate or while

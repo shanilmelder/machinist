@@ -305,6 +305,15 @@ a.source:hover span { text-decoration: underline; }
 .gate-team-name { color: var(--foreground); font-weight: 500; }
 .ask-panel-form { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .ask-panel-answer { width: 100%; min-height: 84px; resize: vertical; font-size: 13px; line-height: 1.5; }
+.waits-on { display: grid; gap: 8px; justify-items: start; }
+.waits-on-note { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.waits-on-list { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.waits-on-item { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-foreground); }
+.waits-on-number { color: var(--foreground); font-weight: 500; font-variant-numeric: tabular-nums; }
+a.waits-on-number:hover { text-decoration: underline; }
+.waits-on-done .waits-on-number { color: var(--muted-foreground); }
+.waits-on-form { display: grid; gap: 6px; justify-items: start; }
+.waits-on-input { width: min(100%, 360px); font-size: 13px; }
 .gate-panel-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .gate-reason-input { width: auto; flex: 1 1 240px; min-height: 30px; padding-block: 4px; font-size: 13px; }
 .gate-panel-buttons { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -496,7 +505,7 @@ a.source:hover span { text-decoration: underline; }
 .runner-files summary { width: fit-content; color: var(--muted-foreground); font-size: 13px; cursor: pointer; }
 .runner-files summary:hover { color: var(--foreground); }
 .runner-files .empty-panel-snippets { max-width: none; margin-top: 10px; }
-.my-runner-share { margin-top: 0; }
+.my-runner-share { margin: 0 10px 0 0; }
 .runners-fleet-title { margin: 0 0 10px; }
 .runner-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: -8px; padding: 0 16px 10px; }
 .runner-slots { display: inline-flex; align-items: center; gap: 10px; }
@@ -1618,6 +1627,8 @@ a.project-card:focus-visible { outline: 2px solid var(--primary); outline-offset
 .teams-switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .teams-switch .page-note { margin-top: 4px; }
 .teams-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 10px; align-items: end; margin-top: 8px; }
+.teams-form-edit { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 9rem auto; }
+.teams-form-hint { grid-column: 1 / -1; margin: 0; }
 .team-card { display: flex; flex-direction: column; gap: 10px; }
 .team-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .team-card-name { font-size: 15px; font-weight: 600; line-height: 22px; }

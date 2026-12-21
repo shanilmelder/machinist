@@ -1,11 +1,11 @@
 import React, { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowUpRight, Ban, Check, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, MessageCircleQuestion, Minus, Pause, Play, Repeat, RotateCcw, Send, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Ban, Check, CircleCheck, ChevronRight, CircleAlert, CircleDashed, CirclePause, Copy, Download, LoaderCircle, MessageCircleQuestion, Minus, Pause, Play, Repeat, RotateCcw, Send, ShieldAlert, ShieldCheck, Trash2, X, Zap } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { api, SignedOutError } from "./api.js";
 import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, listOf, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
-import { failureReason, formatDuration, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels } from "./jobs.js";
+import { blockerLink, blockerStateLabel, failureReason, formatDuration, formatWaitsOn, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels, parseWaitsOn, waitedOnce } from "./jobs.js";
 import { RiskBadge } from "./risk-badge.jsx";
 import { projectsHref } from "./projects.js";
 import { jobHref, projectHref } from "./routes.js";
@@ -423,7 +423,14 @@ function markHeldMerge(list, held) {
   return list.map(step => step.name === "merge" && step.state === "succeeded" ? { ...step, state: "held" } : step);
 }
 
-function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], waitingForImages = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", onSignedOut }) {
+// actingAs says whom a run acted as, when a teammate's runner took the job
+// and ran it with its owner's accounts.
+function actingAs(run, acting) {
+  if (!run.acting_user_id) return "";
+  return ` as ${acting[run.acting_user_id] || "its owner"}`;
+}
+
+function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], waitingForImages = [], held = false, ticket = null, entries = [], isLatest = false, nextExecutionStartedAt = "", acting = {}, onSignedOut }) {
   const { eventsByRun, error, loaded } = useRunsEvents(runs, onSignedOut);
   const stitched = stitchExecution(runs, eventsByRun, { ticket, entries, isLatest, nextExecutionStartedAt });
   const list = markHeldMerge(stitched.list, held);
@@ -445,7 +452,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
         ? "timed out"
         : stitched.status === "cancelled" || stitched.status === "paused"
           ? stitched.status
-          : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}`;
+          : `${stitched.status.replaceAll("_", " ")} on ${lastRun.runner || "a runner"}${actingAs(lastRun, acting)}`;
   // chosen counts each choice, so choosing the same step twice still opens it.
   const [chosen, setChosen] = useState({ name: "", times: 0 });
   const choose = name => setChosen(previous => ({ name, times: previous.times + 1 }));
@@ -764,6 +771,7 @@ function AskPanel({ ticket, question, canRun, onDone, onSignedOut }) {
   return <section className="panel gate-panel ask-panel" aria-labelledby="job-ask">
     <h2 id="job-ask" className="label"><MessageCircleQuestion className="size-3.5" aria-hidden="true" />Needs your input</h2>
     <p className="prose"><Linked text={question || "The job stopped to ask a person something."} /></p>
+    <WaitsOn ticket={ticket} canRun={canRun} onDone={onDone} onSignedOut={onSignedOut} />
     {canRun && <form className="ask-panel-form" onSubmit={reply}>
       <textarea
         className="field-control ask-panel-answer"
@@ -784,6 +792,107 @@ function AskPanel({ ticket, question, canRun, onDone, onSignedOut }) {
       {error && <p className="form-error" role="alert">{error}</p>}
     </form>}
   </section>;
+}
+
+// WaitsOn shows the issues or work items a job's question waits on, how far
+// along each is, and that Machinist runs the job again once all are done. A
+// person can name them, change them, or stop the job waiting.
+function WaitsOn({ ticket, canRun, onDone, onSignedOut }) {
+  const numbers = ticket.waits_on || [];
+  const states = ticket.waits_on_state || {};
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function save(next) {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/v1/tickets/${encodeURIComponent(ticket.id)}/waits-on`, { method: "PUT", body: { waits_on: next } });
+      setEditing(false);
+      await onDone?.();
+    } catch (failure) {
+      if (failure instanceof SignedOutError) {
+        onSignedOut?.();
+        return;
+      }
+      setError(failure.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event) {
+    event.preventDefault();
+    const parsed = parseWaitsOn(text);
+    if (parsed.error) {
+      setError(parsed.error);
+      return;
+    }
+    save(parsed.numbers);
+  }
+
+  function edit() {
+    setText(formatWaitsOn(numbers));
+    setError("");
+    setEditing(true);
+  }
+
+  if (editing) {
+    return <form className="waits-on-form" onSubmit={submit}>
+      <label className="label" htmlFor="waits-on-input">Wait on</label>
+      <input
+        id="waits-on-input"
+        className="field-control waits-on-input"
+        value={text}
+        onChange={event => setText(event.target.value)}
+        placeholder="#16674, #16679"
+        disabled={busy}
+        autoFocus
+      />
+      <p className="waits-on-note">Issue or work item numbers. Machinist runs the job again once they are all done. Leave it empty to wait for your answer.</p>
+      <div className="gate-panel-buttons">
+        <Button type="submit" variant="default" size="sm" disabled={busy} aria-busy={busy || undefined}>
+          {busy && <LoaderCircle className="size-3.5 state-working" aria-hidden="true" />}
+          {busy ? "Saving" : "Save"}
+        </Button>
+        <Button type="button" variant="ghost" size="sm" onClick={() => setEditing(false)} disabled={busy}>Cancel</Button>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+    </form>;
+  }
+
+  if (numbers.length === 0) {
+    return canRun ? <div className="waits-on">
+      <Button type="button" variant="outline" size="sm" onClick={edit}>Wait on work items</Button>
+    </div> : null;
+  }
+
+  const once = waitedOnce(ticket);
+  return <div className="waits-on">
+    <p className="waits-on-note">
+      {once
+        ? "It ran again once these were done, and asked again, so it waits for your answer."
+        : "Machinist runs this job again by itself once these are all done."}
+    </p>
+    <ul className="waits-on-list" aria-label="Waits on">
+      {numbers.map(number => {
+        const state = states[String(number)] || "";
+        const link = blockerLink(ticket, number);
+        return <li key={number} className={state === "done" ? "waits-on-item waits-on-done" : "waits-on-item"}>
+          {state === "done" ? <CircleCheck className="size-3.5 text-success" aria-hidden="true" /> : <CircleDashed className="size-3.5" aria-hidden="true" />}
+          {link ? <a className="waits-on-number" href={link} target="_blank" rel="noreferrer">#{number}</a> : <span className="waits-on-number">#{number}</span>}
+          {blockerStateLabel(state) && <span className="waits-on-state">{blockerStateLabel(state)}</span>}
+        </li>;
+      })}
+    </ul>
+    {canRun && <div className="gate-panel-buttons">
+      <Button type="button" variant="outline" size="sm" onClick={edit} disabled={busy}>{once ? "Wait on these again" : "Edit"}</Button>
+      <Button type="button" variant="ghost" size="sm" onClick={() => save([])} disabled={busy} aria-busy={busy || undefined}>Stop waiting</Button>
+    </div>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </div>;
 }
 
 // GatePanel shows a waiting job's approval gate, its details in a safe
@@ -971,10 +1080,25 @@ function CopyJobID({ jobID }) {
   </div>;
 }
 
+// runnerWaitText says which runner a queued job waits for when no online
+// runner may take it: its owner's own, or a shared one. Teammates whose
+// runners are shared with the team, but whom Machinist cannot run the job
+// as, are named, with how to fix it.
+export function runnerWaitText({ owner = "", shared = false, no_accounts: noAccounts = [] }) {
+  const waits = owner
+    ? `This job waits for ${owner}'s own runner, which is offline or busy.`
+    : shared
+      ? "No online runner may take this job: it waits for a shared runner, or one shared with its team."
+      : "No online runner may take this job.";
+  if (!noAccounts.length) return waits;
+  const them = noAccounts.length === 1 ? "them" : "each of them";
+  return `${waits} ${listOf(noAccounts)} ${noAccounts.length === 1 ? "shares a runner" : "share runners"} with the job's team, but Machinist has no account for this repository to run it as ${them}. Link one on My Account.`;
+}
+
 export function JobView({ detail, role = "admin", error = "", onRetry, retrying = false, onChange, onSignedOut }) {
   const canRun = role !== "viewer";
   const isAdmin = role === "admin";
-  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
+  const { ticket, entries = [], runs = [], figures = null, steps: presetSteps = [], waiting_for: waitingFor = [], waiting_for_labels: waitingForLabels = [], waiting_for_images: waitingForImages = [], waiting_for_runner: runnerWait = null, acting = {}, runs_on: detailRunsOn = [], parent_id: detailParentID = "", children = [] } = detail;
   const parentID = ticket.parent_ticket_id || detailParentID || "";
   const project = useProject(ticket.project_id || "");
   const team = useTeamName(ticket.team_id || "");
@@ -1004,7 +1128,9 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
   const totalElapsed = elapsedMillis > 0 ? formatDuration(elapsedMillis) : "";
   const totalCostUnknown = runs.some(run => (run.stages || []).some(stage => stage.cost_unknown));
   const totalSpend = figures ? spend({ tokens: figures.tokens, cost: figures.cost, cost_unknown: totalCostUnknown }) : "";
-  const waitingWarning = waitingForImages.length > 0
+  const waitingWarning = runnerWait
+    ? runnerWaitText(runnerWait)
+    : waitingForImages.length > 0
     ? `No online runner allows ${listOf(waitingForImages)}, ${waitingForImages.length === 1 ? "an image" : "images"} this job runs in, from its project or pipeline, so it cannot start. Add ${waitingForImages.length === 1 ? "it" : "them"} to docker.allowed_images on one Docker runner and restart the runner, or change the project's or pipeline's images.`
     : waitingFor.length > 0 && waitingForLabels.length > 0
     ? `No online runner has ${harnessList(waitingFor)} and ${labelList(waitingForLabels)}, which this job requires, so it cannot start. Configure a runner with them and restart the runner.`
@@ -1071,6 +1197,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
           entries={entries}
           isLatest={index === 0}
           nextExecutionStartedAt={nextExecutionStartedAt}
+          acting={acting}
           onSignedOut={onSignedOut}
         />
         {index === 0 && <ChainedPipelines children={children} parentTitle={ticket.title} />}

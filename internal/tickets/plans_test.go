@@ -106,6 +106,17 @@ func TestAnApprovedPlansIssuesWaitToStart(t *testing.T) {
 	}
 }
 
+// An issue may wait on one its plan did not file, such as an earlier
+// batch's or another plan's; it is kept, waiting on it.
+func TestAPlannedIssueMayWaitOnOneThePlanDidNotFile(t *testing.T) {
+	store := openStore(t)
+	finishPlan(t, store, createTicket(t, store, "api:later-batch"), true, filed("4<9"))
+	issues, err := store.OpenPlannedIssues(t.Context())
+	if err != nil || len(issues) != 1 || issues[0].Number != 4 || !slices.Equal(issues[0].BlockedBy, []int{9}) {
+		t.Fatalf("issues = %+v, err = %v", issues, err)
+	}
+}
+
 func TestOnlyAPersonApprovedPlanFromAShellStepStartsIssues(t *testing.T) {
 	store := openStore(t)
 	// No gate: nobody approved the plan.
@@ -118,7 +129,7 @@ func TestOnlyAPersonApprovedPlanFromAShellStepStartsIssues(t *testing.T) {
 	failedStages := filed("3")
 	failedStages[1].State = RunFailed
 	finishPlan(t, store, createTicket(t, store, "api:failed"), true, failedStages)
-	finishPlan(t, store, createTicket(t, store, "api:garbled"), true, filed("4<9"))
+	finishPlan(t, store, createTicket(t, store, "api:garbled"), true, filed("4<x"))
 
 	issues, err := store.OpenPlannedIssues(t.Context())
 	if err != nil || len(issues) != 0 {

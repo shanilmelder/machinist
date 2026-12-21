@@ -127,8 +127,9 @@ func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		return
 	}
 	var request struct {
-		Name      string `json:"name"`
-		Shareable bool   `json:"shareable"`
+		Name       string `json:"name"`
+		Shareable  bool   `json:"shareable"`
+		TeamShared bool   `json:"team_shared"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
@@ -138,7 +139,7 @@ func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		writeError(w, http.StatusBadRequest, errors.New("name a runner with up to 63 letters, digits, dots, dashes or underscores, starting with a letter or digit"))
 		return
 	}
-	token, err := s.store.CreateOwnedToken(r.Context(), tickets.NewToken{Name: name, Role: tickets.RoleRunner, OwnerUserID: p.UserID, Shareable: request.Shareable})
+	token, err := s.store.CreateOwnedToken(r.Context(), tickets.NewToken{Name: name, Role: tickets.RoleRunner, OwnerUserID: p.UserID, Shareable: request.Shareable, TeamShared: request.TeamShared})
 	if errors.Is(err, tickets.ErrTokenExists) {
 		writeError(w, http.StatusConflict, fmt.Errorf("a runner or token named %q already exists; choose another name", name))
 		return
@@ -147,7 +148,7 @@ func (s *Server) createMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		writeError(w, http.StatusInternalServerError, err)
 		return
 	}
-	fmt.Fprintf(s.log, "machinist: %s made runner %q (shareable: %t)\n", tokenName, name, request.Shareable)
+	fmt.Fprintf(s.log, "machinist: %s made runner %q (shareable: %t, shared with teams: %t)\n", tokenName, name, request.Shareable, request.TeamShared)
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "runner.created", actorID, actorName, name, "succeeded")
 	runners, err := s.myRunners(r.Context(), p.UserID)
@@ -183,21 +184,31 @@ func (s *Server) updateMyRunner(w http.ResponseWriter, r *http.Request, tokenNam
 		return
 	}
 	var request struct {
-		Shareable *bool `json:"shareable"`
+		Shareable  *bool `json:"shareable"`
+		TeamShared *bool `json:"team_shared"`
 	}
 	if !decodeJSON(w, r, maxRequestBytes, &request) {
 		return
 	}
-	if request.Shareable == nil {
-		writeError(w, http.StatusBadRequest, errors.New("send shareable: true or false"))
+	if request.Shareable == nil && request.TeamShared == nil {
+		writeError(w, http.StatusBadRequest, errors.New("send shareable or team_shared: true or false"))
 		return
 	}
 	name := r.PathValue("name")
-	if !s.myRunnerError(w, s.store.SetRunnerShareable(r.Context(), name, p.UserID, *request.Shareable), name) {
-		return
-	}
 	actorID, actorName := s.actorInfo(r, tokenName)
-	s.audit(r, "runner.shareable_changed", actorID, actorName, name, "succeeded")
+	if request.Shareable != nil {
+		if !s.myRunnerError(w, s.store.SetRunnerShareable(r.Context(), name, p.UserID, *request.Shareable), name) {
+			return
+		}
+		s.audit(r, "runner.shareable_changed", actorID, actorName, name, "succeeded")
+	}
+	if request.TeamShared != nil {
+		if !s.myRunnerError(w, s.store.SetRunnerTeamShared(r.Context(), name, p.UserID, *request.TeamShared), name) {
+			return
+		}
+		fmt.Fprintf(s.log, "machinist: %s set runner %q shared with teams: %t\n", tokenName, name, *request.TeamShared)
+		s.audit(r, "runner.team_shared_changed", actorID, actorName, name, "succeeded")
+	}
 	s.listMyRunners(w, r, tokenName)
 }
 

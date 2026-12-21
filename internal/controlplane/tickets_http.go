@@ -2,6 +2,7 @@ package controlplane
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,7 +34,22 @@ const maxGateReasonBytes = 1024
 var errGateUnresumable = errors.New("gate cannot be resumed")
 
 func (s *Server) writeTicket(w http.ResponseWriter, r *http.Request, status int, ticket tickets.Ticket) {
-	writeJSON(w, status, s.withGateTeams(r, ticket))
+	writeJSON(w, status, s.withWaitsOnState(r, s.withGateTeams(r, ticket)))
+}
+
+// withWaitsOnState fills in how far along each issue a job waits on is, as
+// far as Machinist knows from the plans that filed them.
+func (s *Server) withWaitsOnState(r *http.Request, ticket tickets.Ticket) tickets.Ticket {
+	if r == nil || len(ticket.WaitsOn) == 0 {
+		return ticket
+	}
+	states, err := s.store.BlockerStates(r.Context(), ticket.Repo, ticket.WaitsOn)
+	if err != nil {
+		slog.Warn("read what a job waits on", "job", ticket.ID, "err", err)
+		return ticket
+	}
+	ticket.WaitsOnState = states
+	return ticket
 }
 
 // withGateTeams fills in which teams a waiting job's gate needs, and who has
@@ -55,14 +71,14 @@ func (s *Server) withGateTeams(r *http.Request, ticket tickets.Ticket) tickets.T
 
 func writeTicketError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep):
+	case errors.Is(err, sources.ErrInvalidRequest), errors.Is(err, tickets.ErrNoCheckpoint), errors.Is(err, tickets.ErrInvalidResumeStep), errors.Is(err, tickets.ErrInvalidWaitsOn):
 		writeError(w, http.StatusBadRequest, err)
 	case errors.Is(err, tickets.ErrNotFound):
 		writeError(w, http.StatusNotFound, err)
 	case errors.As(err, new(tickets.NotGateTeamError)):
 		writeError(w, http.StatusForbidden, err)
 	case errors.Is(err, tickets.ErrTicketEnded), errors.Is(err, tickets.ErrStillWorking), errors.Is(err, tickets.ErrNotWaiting),
-		errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
+		errors.Is(err, tickets.ErrNoLongerBlocked), errors.Is(err, tickets.ErrNotWorking), errors.Is(err, tickets.ErrNotPaused), errors.Is(err, errGateUnresumable), errors.Is(err, errHiddenJob):
 		writeError(w, http.StatusConflict, err)
 	default:
 		writeError(w, http.StatusInternalServerError, err)
@@ -213,7 +229,7 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		return
 	}
 	loaded := s.factoryForTicket(ticket)
-	detail := map[string]any{"ticket": ticket, "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
+	detail := map[string]any{"ticket": s.withWaitsOnState(r, ticket), "entries": entries, "runs": runs, "figures": figures, "steps": presetStepsFrom(loaded, ticket.Agent, ticket.Harness, ticket.Model)}
 	if ticket.ParentTicketID != "" {
 		detail["parent_id"] = ticket.ParentTicketID
 	}
@@ -223,6 +239,22 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 	if runsOn := effectiveRunsOnFrom(loaded, ticket); len(runsOn) > 0 {
 		detail["runs_on"] = runsOn
 	}
+	// acting names the people runs acted as: the owners of teammates' runners
+	// that took the job.
+	if slices.ContainsFunc(runs, func(run tickets.Run) bool { return run.ActingUserID != "" }) {
+		names, err := s.personNames(r.Context())
+		if err != nil {
+			writeTicketError(w, err)
+			return
+		}
+		acting := map[string]string{}
+		for _, run := range runs {
+			if run.ActingUserID != "" {
+				acting[run.ActingUserID] = cmp.Or(names[run.ActingUserID], run.ActingUserID)
+			}
+		}
+		detail["acting"] = acting
+	}
 	if len(runs) > 0 && runs[len(runs)-1].Status == tickets.RunQueued {
 		runners, _, err := s.store.Fleet(r.Context())
 		if err != nil {
@@ -230,6 +262,40 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 			return
 		}
 		online := s.onlineRunners(runners)
+		// waiting_for_runner says the job waits for a runner it may run on:
+		// its owner's own, or a shared one. no_accounts names the teammates
+		// whose runners would take it but whom Machinist cannot run it as.
+		if len(online) > 0 {
+			rules, err := s.newClaimRules(r.Context())
+			if err != nil {
+				writeTicketError(w, err)
+				return
+			}
+			allowed, unable, err := rules.allowed(r.Context(), online, ticket.OwnerUserID, ticket.TeamID, ticket.Repo)
+			if err != nil {
+				writeTicketError(w, err)
+				return
+			}
+			if len(allowed) == 0 {
+				names, err := s.personNames(r.Context())
+				if err != nil {
+					writeTicketError(w, err)
+					return
+				}
+				wait := runnerWait{NoAccounts: []string{}}
+				if rules.withRunners[ticket.OwnerUserID] {
+					wait.Owner = cmp.Or(names[ticket.OwnerUserID], ticket.OwnerUserID)
+				} else {
+					wait.Shared = true
+				}
+				for _, id := range unable {
+					wait.NoAccounts = append(wait.NoAccounts, cmp.Or(names[id], id))
+				}
+				slices.Sort(wait.NoAccounts)
+				detail["waiting_for_runner"] = wait
+			}
+			online = allowed
+		}
 		// waiting_for_images names the images, from the project and the
 		// pipeline, that keep every online runner from taking the job.
 		projectImage := ""
@@ -252,6 +318,18 @@ func (s *Server) getTicket(w http.ResponseWriter, r *http.Request, _ string) {
 		}
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+// runnerWait says which runner a queued job waits for, when no online runner
+// may take it.
+type runnerWait struct {
+	// Owner names the job's owner, whose own runner it waits for.
+	Owner string `json:"owner,omitempty"`
+	// Shared is set when it waits for a shared or shareable runner.
+	Shared bool `json:"shared,omitempty"`
+	// NoAccounts names the people whose runners, shared with the job's team,
+	// would take it, but whom Machinist has no accounts to run it as.
+	NoAccounts []string `json:"no_accounts"`
 }
 
 // childStepView is one step in a triggered child job's current/latest pipeline.
@@ -708,6 +786,26 @@ func (s *Server) rerunTicket(w http.ResponseWriter, r *http.Request, tokenName s
 	actorID, actorName := s.actorInfo(r, tokenName)
 	s.audit(r, "job.rerun", actorID, actorName, ticket.ID, "succeeded")
 	writeJSON(w, http.StatusOK, ticket)
+}
+
+// setTicketWaitsOn sets the issues or work items, by number, that a job that
+// needs input waits on: Machinist runs it again once they are all done. An
+// empty list stops it waiting, so it waits for a person's answer.
+func (s *Server) setTicketWaitsOn(w http.ResponseWriter, r *http.Request, tokenName string) {
+	var request struct {
+		WaitsOn []int `json:"waits_on"`
+	}
+	if !decodeJSON(w, r, maxRequestBytes, &request) {
+		return
+	}
+	ticket, err := s.store.SetWaitsOn(r.Context(), r.PathValue("id"), tokenName, request.WaitsOn)
+	if err != nil {
+		writeTicketError(w, err)
+		return
+	}
+	actorID, actorName := s.actorInfo(r, tokenName)
+	s.audit(r, "job.waits_on_changed", actorID, actorName, ticket.ID, "succeeded")
+	s.writeTicket(w, r, http.StatusOK, ticket)
 }
 
 func (s *Server) cancelTicket(w http.ResponseWriter, r *http.Request, tokenName string) {

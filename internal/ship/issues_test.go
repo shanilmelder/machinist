@@ -32,6 +32,18 @@ Blocked by: 1
 Send a reset link.
 `
 
+// A task may wait on issues from before the plan, after its "Blocked by:"
+// line, beside its team and tags in any order.
+func TestATaskCanWaitOnIssuesFromBeforeThePlan(t *testing.T) {
+	tasks, err := ParsePlan("## 1. First\nBlocked by: none\nTeam: team-pw\nWaits on: #16674, #16679, #16674\nTags: mod-shared\nDo it.\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tasks) != 1 || !slices.Equal(tasks[0].WaitsOn, []int{16674, 16679}) || tasks[0].Team != "team-pw" || !slices.Equal(tasks[0].Tags, []string{"mod-shared"}) || tasks[0].Body != "Do it." {
+		t.Fatalf("tasks = %+v", tasks)
+	}
+}
+
 func TestAPlanIsReadIntoTasksThatWaitOnlyOnEarlierOnes(t *testing.T) {
 	tasks, err := ParsePlan(testPlan)
 	if err != nil {
@@ -52,6 +64,9 @@ func TestAPlanIsReadIntoTasksThatWaitOnlyOnEarlierOnes(t *testing.T) {
 		{"## 1. First\nBlocked by: 1\nDo it.\n", "can wait only on tasks before it"},
 		{"## 1. First\nBlocked by: none\nDo it.\n## 2. Second\nBlocked by: 3\nDo it.\n", "blocked by task 3"},
 		{"## 1. First\nBlocked by: none\nDo it.\n## 2. Second\nBlocked by: one\nDo it.\n", `"one", which is not a task's number`},
+		{"## 1. First\nBlocked by: none\nWaits on: 16674\nDo it.\n", `waits on "16674"; name an issue or work item by its number, as #16674`},
+		{"## 1. First\nBlocked by: none\nWaits on: #1\nWaits on: #2\nDo it.\n", `one "Waits on:" line`},
+		{"## 1. First\nBlocked by: none\nWaits on:\nDo it.\n", `names no issue`},
 	} {
 		if _, err := ParsePlan(test.plan); err == nil || !strings.Contains(err.Error(), test.want) {
 			t.Errorf("%q: err = %v, want %q", test.plan, err, test.want)

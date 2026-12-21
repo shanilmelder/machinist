@@ -1095,10 +1095,45 @@ func TestPostgresMigrationV29AddsPlanTeams(t *testing.T) {
 	}
 }
 
-func TestPostgresMigrationV30TakesAuth0Accounts(t *testing.T) {
+func TestPostgresMigrationV30AddsTeamRunners(t *testing.T) {
+	last := migrationTo(t, 30)
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tokens ADD COLUMN IF NOT EXISTS team_shared INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE runs ADD COLUMN IF NOT EXISTS acting_user_id TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS tracker_assignee TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v30 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV31AddsWaitsOn(t *testing.T) {
+	last := migrationTo(t, 31)
+	joined := strings.Join(last.statements, "\n")
+	for _, want := range []string{
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS waits_on_restarted TEXT NOT NULL DEFAULT ''`,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("v31 migration missing %q:\n%s", want, joined)
+		}
+	}
+}
+
+func TestPostgresMigrationV32AddsTeamJobsPerHour(t *testing.T) {
+	last := migrationTo(t, 32)
+	want := `ALTER TABLE teams ADD COLUMN IF NOT EXISTS jobs_per_hour INTEGER NOT NULL DEFAULT 0`
+	if joined := strings.Join(last.statements, "\n"); !strings.Contains(joined, want) {
+		t.Fatalf("v32 migration missing %q:\n%s", want, joined)
+	}
+}
+
+func TestPostgresMigrationV33TakesAuth0Accounts(t *testing.T) {
 	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 30 {
-		t.Fatalf("latest postgres migration = v%d, want v30", last.version)
+	if last.version != 33 {
+		t.Fatalf("latest postgres migration = v%d, want v33", last.version)
 	}
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
@@ -1106,7 +1141,7 @@ func TestPostgresMigrationV30TakesAuth0Accounts(t *testing.T) {
 		`CHECK (provider IN ('github', 'microsoft', 'azure_devops', 'auth0'))`,
 	} {
 		if !strings.Contains(joined, want) {
-			t.Fatalf("v30 migration missing %q:\n%s", want, joined)
+			t.Fatalf("v33 migration missing %q:\n%s", want, joined)
 		}
 	}
 }

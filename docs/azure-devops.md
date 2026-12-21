@@ -206,7 +206,7 @@ azure_devops:
     # in_progress_tag: in-progress
     # pipeline: default
     # poll_seconds: 60
-    # max_jobs_per_hour: 10
+    # max_jobs_per_hour: 10           # for each team; a team can set its own
 ```
 
 Machinist signs in to Azure Boards as itself, so `boards` needs its own sign-in, and a

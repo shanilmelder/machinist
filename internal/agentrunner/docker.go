@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/owainlewis/machinist/internal/config"
 	"github.com/owainlewis/machinist/internal/dockerrunner"
@@ -42,6 +43,20 @@ func NewDocker(ctx context.Context, runnerConfig config.Runner, log io.Writer) (
 	}
 	if err := connector.CheckRuntime(ctx, log); err != nil {
 		return nil, err
+	}
+	connector.Log = log
+	if cfg.LendsTools() {
+		dataDirectory, err := filepath.Abs(runnerConfig.DataDirectory)
+		if err != nil {
+			return nil, err
+		}
+		arch, err := connector.Architecture(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("docker is not ready: %w", err)
+		}
+		if connector.Tools, err = dockerrunner.PrepareTools(dataDirectory, cfg.Harnesses, arch, log); err != nil {
+			return nil, err
+		}
 	}
 	return &Docker{
 		connector:     connector,

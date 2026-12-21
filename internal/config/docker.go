@@ -40,6 +40,17 @@ type Docker struct {
 	// jobs in, instead of Image. See ImageAllowed for the patterns. Empty
 	// means projects that name an image never run here.
 	AllowedImages []string `yaml:"allowed_images"`
+	// LendTools, on unless set to false, mounts the runner's own machinist
+	// and agent CLIs into every container a job's steps run in, so a job
+	// image needs only its toolchain and never a rebuild for a new Machinist
+	// release. Off, the image's own copies run.
+	LendTools *bool `yaml:"lend_tools"`
+}
+
+// LendsTools reports whether the runner lends its machinist and agent CLIs
+// to job containers: true unless lend_tools is false.
+func (d Docker) LendsTools() bool {
+	return d.LendTools == nil || *d.LendTools
 }
 
 // WithDefaults returns a copy of d with hardened resource defaults applied.
