@@ -1623,13 +1623,12 @@ func decide(status string, report *protocol.Report, reason string, pr *PR) ticke
 		}
 	case protocol.OutcomeNeedsInput:
 		// A step asked a person something. The job waits for the answer,
-		// which runs it again. An open pull request already waits for a
-		// person, so the job stays with it and the question is its message.
-		// The issues it waits on, if it named them, run it again once done.
+		// which runs it again, even when it has an open pull request: that is
+		// followed until it merges or closes, but not watched for conflicts,
+		// since PR Steward cannot answer the question. The issues it waits on,
+		// if it named them, run it again once done.
 		transition.State, transition.Message, transition.WaitsOn = tickets.StateNeedsInput, report.Summary, report.WaitsOn
-		if pr != nil && !pr.Closed && !pr.Merged {
-			transition.State, transition.WaitsOn = tickets.StatePRReady, nil
-		}
+		transition.PROpen = pr != nil && !pr.Closed && !pr.Merged
 	default:
 		transition.State, transition.Message = tickets.StateFailed, report.Summary
 	}

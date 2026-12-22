@@ -878,13 +878,18 @@ func (p *Poller) syncJob(ctx context.Context, issue string, job tickets.TrackerJ
 			return fmt.Errorf("report the result: %w", err)
 		}
 	}
-	if job.State == tickets.StateNeedsInput && job.PRNumber == 0 {
+	if job.State == tickets.StateNeedsInput && (job.PRNumber == 0 || job.PRState == tickets.PROpen) {
 		question, err := p.Store.LatestMessage(ctx, job.TicketID)
 		if err != nil {
 			return err
 		}
 		comment := questionComment(job.TicketID, question, p.PublicURL, job.WaitsOn)
-		if err := report(tickets.ReportFinished, func() error { return p.Tracker.Return(ctx, issue, comment) }); err != nil {
+		// An issue with an open pull request is still in progress.
+		ask := p.Tracker.Return
+		if job.PRNumber > 0 {
+			ask = p.Tracker.Comment
+		}
+		if err := report(tickets.ReportFinished, func() error { return ask(ctx, issue, comment) }); err != nil {
 			return fmt.Errorf("ask for input: %w", err)
 		}
 	}

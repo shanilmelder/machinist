@@ -315,8 +315,10 @@ separated by commas, spaces or lines) and leaves anything else out; at most 20 c
 writes `MACHINIST_WAIT_ON` without asking anything waits on nothing.
 
 The question is the job's result, even if a step wrote `result.md`, so put what the person
-needs to answer it in the question. If the job has an open pull request, it stays with the pull
-request, in Review, and the question is its result.
+needs to answer it in the question. A job with an open pull request needs input too: the pull
+request stays open, and the job ends if a person merges or closes it. PR Steward does not work on
+it until the question is answered. The run the answer starts works on the same pull request, which
+is watched again afterwards.
 
 **Reading state from a script.** The runner keeps each step's outcome and outputs in
 `$MACHINIST_DIR/steps.json`, as `{"steps": {"plan": {"outcome": "success", "outputs":

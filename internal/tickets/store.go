@@ -644,6 +644,10 @@ type Transition struct {
 	// PROpenedAt is when GitHub says the pull request was opened. It is kept
 	// from the first time the job has a pull request.
 	PROpenedAt *time.Time
+	// PROpen, on a move to needs_input, says the job's pull request is open,
+	// so it is followed until it merges or closes. A move to pr_ready always
+	// means that.
+	PROpen bool
 	// Reviews, when set, are the people's reviews of a pull request that merged.
 	Reviews *Reviews
 	// MergeGate, when set, records the merge gate's judgment on the ticket.
@@ -2643,7 +2647,7 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	}
 	// A job that ends with an open pull request is watched until it merges or
 	// closes.
-	if transition.State == StatePRReady {
+	if transition.State == StatePRReady || (transition.State == StateNeedsInput && transition.PROpen) {
 		if _, err := q.ExecContext(ctx, `UPDATE tickets SET pr_state=?,pr_state_at=? WHERE id=?`, PROpen, stamp(now), ticket.ID); err != nil {
 			return err
 		}

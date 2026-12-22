@@ -137,3 +137,30 @@ func TestAPersonCanStopAJobWaiting(t *testing.T) {
 		t.Fatalf("state = %q", got)
 	}
 }
+
+// A question on an open pull request is commented on the issue once, and the
+// issue stays in progress.
+func TestAQuestionOnAnOpenPullRequestIsCommentedOnTheIssue(t *testing.T) {
+	p := newGHPolling(t)
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	p.fake.addIssue("owner/repo", 9, "Add a module", "On the skeleton.", "machinist", "alice", p.now)
+	p.poll(t)
+	p.now = p.now.Add(time.Minute)
+	p.poll(t)
+	job := p.jobFor(t, 9)
+	labels := slices.Clone(p.fake.issues["owner/repo#9"].labels)
+	if _, applied, err := p.store.Apply(t.Context(), job.ID, tickets.StateWorking, tickets.Transition{State: tickets.StateNeedsInput, PRNumber: 42, PROpen: true, Message: "Where does the fake live?"}); err != nil || !applied {
+		t.Fatalf("applied = %v, err = %v", applied, err)
+	}
+	for range 2 {
+		p.now = p.now.Add(time.Minute)
+		p.poll(t)
+	}
+	if comments := strings.Join(p.fake.issueComments("owner/repo", 9), "\n"); strings.Count(comments, "Where does the fake live?") != 1 {
+		t.Fatalf("comments on #9 = %q", comments)
+	}
+	if got := p.fake.issues["owner/repo#9"].labels; !slices.Equal(got, labels) {
+		t.Fatalf("labels = %v, want %v", got, labels)
+	}
+}
