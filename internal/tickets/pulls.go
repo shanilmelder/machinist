@@ -7,12 +7,12 @@ import (
 )
 
 // TicketsWithOpenPRs lists the jobs whose pull request was open when
-// Machinist last looked, including failed and cancelled jobs whose pull
-// request has not yet merged or closed. Once it merges or closes, the job
-// leaves this list.
+// Machinist last looked, including failed and cancelled jobs, and jobs that
+// need input, whose pull request has not yet merged or closed. Once it merges
+// or closes, the job leaves this list.
 func (s *Store) TicketsWithOpenPRs(ctx context.Context) ([]Ticket, error) {
-	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE state IN (?,?,?) AND COALESCE(pr_number,0)>0 AND COALESCE(pr_state,'') IN ('',?) ORDER BY created_at`,
-		StatePRReady, StateFailed, StateCancelled, PROpen)
+	rows, err := s.q().QueryContext(ctx, `SELECT `+ticketColumns+` FROM tickets WHERE COALESCE(pr_number,0)>0 AND ((state IN (?,?,?) AND COALESCE(pr_state,'') IN ('',?)) OR (state=? AND pr_state=?)) ORDER BY created_at`,
+		StatePRReady, StateFailed, StateCancelled, PROpen, StateNeedsInput, PROpen)
 	if err != nil {
 		return nil, err
 	}
@@ -28,12 +28,19 @@ func (s *Store) TicketsWithOpenPRs(ctx context.Context) ([]Ticket, error) {
 	return found, rows.Err()
 }
 
-func tracksOpenPR(state string) bool {
-	return state == StatePRReady || state == StateFailed || state == StateCancelled
-}
-
-func openPRState(prState string) bool {
-	return prState == "" || prState == PROpen
+// followsOpenPR reports whether a job's pull request is still to be followed
+// until it merges or closes. A job that needs input is followed only when its
+// pull request was seen open: one that asked after its pull request merged or
+// closed keeps its question.
+func followsOpenPR(ticket Ticket) bool {
+	switch ticket.State {
+	case StatePRReady, StateFailed, StateCancelled:
+		return ticket.PRState == "" || ticket.PRState == PROpen
+	case StateNeedsInput:
+		return ticket.PRState == PROpen
+	default:
+		return false
+	}
 }
 
 // PRUpdate is what GitHub says about a job's pull request.
@@ -53,8 +60,8 @@ type PRUpdate struct {
 }
 
 // SetPRState records what GitHub says about a job's pull request. listed is
-// the job as TicketsWithOpenPRs returned it. For a pr_ready job, a merged or
-// closed pull request ends the job as done. For a failed job, a merged pull
+// the job as TicketsWithOpenPRs returned it. For a pr_ready job, or one that
+// needs input, a merged or closed pull request ends the job as done. For a failed job, a merged pull
 // request transitions the job to done, while a closed pull request keeps it
 // failed and marks pr_state closed. For a cancelled job, a merged or closed
 // pull request updates pr_state (and merged_at/reviews if merged) while
@@ -75,7 +82,7 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			return err
 		}
 		current = ticket
-		if !tracksOpenPR(ticket.State) || ticket.State != listed.State || !openPRState(ticket.PRState) || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
+		if !followsOpenPR(ticket) || ticket.State != listed.State || !sameTime(ticket.PRStateAt, listed.PRStateAt) {
 			return nil
 		}
 		same = true
@@ -95,7 +102,7 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 		} else {
 			nextState := ticket.State
 			switch {
-			case ticket.State == StatePRReady:
+			case ticket.State == StatePRReady || ticket.State == StateNeedsInput:
 				nextState = StateDone
 			case ticket.State == StateFailed && update.State == PRMerged:
 				nextState = StateDone
@@ -104,7 +111,7 @@ func (s *Store) SetPRState(ctx context.Context, listed Ticket, update PRUpdate) 
 			if update.State == PRMerged {
 				merged = stamp(update.At)
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(?,merged_at),shipping=NULL,updated_at=? WHERE id=?`,
+			if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_number=?,pr_state=?,pr_state_at=?,merged_at=COALESCE(?,merged_at),shipping=NULL,waits_on='',updated_at=? WHERE id=?`,
 				nextState, update.Number, update.State, stamp(update.At), merged, stamp(s.now()), ticketID); err != nil {
 				return err
 			}

@@ -776,3 +776,50 @@ func TestRerunAfterEndedPRHandlesNewPRAndMultipleReruns(t *testing.T) {
 		}
 	})
 }
+
+// A job that asks a question on its open pull request needs input. PR Steward
+// leaves it alone, and the pull request is still followed until it merges.
+func TestAQuestionOnAnOpenPullRequestNeedsInput(t *testing.T) {
+	e := newEngine(t)
+	github := &githubPRs{pr: PR{Number: 42}}
+	e.FindPR = github.find
+	e.PullRequests = func(string, int) ship.PullRequestHost {
+		t.Fatal("looked at the checks of a pull request whose job asked a question")
+		return nil
+	}
+	ticket := newTicket(t, e, "api")
+	request := assignRun(t, e)
+	completion := succeed("needs_input", "Where does the fake live?")
+	completion.Report.WaitsOn = []int{7}
+	if err := e.Complete(t.Context(), request.RunID, completion); err != nil {
+		t.Fatal(err)
+	}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateNeedsInput || got.PRNumber != 42 || got.PRState != tickets.PROpen || len(got.WaitsOn) != 1 {
+		t.Fatalf("after the question: %+v", got)
+	}
+
+	merged := time.Date(2026, 11, 26, 11, 0, 0, 0, time.UTC)
+	github.pr = PR{Number: 42, Merged: true, ChangedAt: merged}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateDone || got.PRState != tickets.PRMerged || got.MergedAt == nil || len(got.WaitsOn) != 0 {
+		t.Fatalf("after a person merged it: %+v", got)
+	}
+}
+
+// A question asked after the pull request closed stays open: that pull request
+// must not end the job.
+func TestAQuestionAfterAClosedPullRequestKeepsWaiting(t *testing.T) {
+	e := newEngine(t)
+	github := &githubPRs{pr: PR{Number: 42, Closed: true}}
+	e.FindPR = github.find
+	ticket := newTicket(t, e, "api")
+	request := assignRun(t, e)
+	if err := e.Complete(t.Context(), request.RunID, succeed("needs_input", "Which API?")); err != nil {
+		t.Fatal(err)
+	}
+	checkPRs(t, e)
+	if got := ticketOf(t, e, ticket.ID); got.State != tickets.StateNeedsInput {
+		t.Fatalf("job = %+v", got)
+	}
+}

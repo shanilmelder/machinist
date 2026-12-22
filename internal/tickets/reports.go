@@ -47,7 +47,7 @@ type TrackerJob struct {
 }
 
 // TrackerJobs lists a source's tickets that are working, waiting at a gate or paused,
-// or whose pull request, its merge or close, or a failure has not been reported
+// or whose pull request, its merge or close, a question or a failure has not been reported
 // to the source yet.
 func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, error) {
 	unreported := `NOT EXISTS (SELECT 1 FROM tracker_reports r WHERE r.ticket_id=t.id AND r.kind=?)`
@@ -62,8 +62,8 @@ func (s *Store) TrackerJobs(ctx context.Context, source string) ([]TrackerJob, e
     OR (t.state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
     OR (t.pr_state=? AND `+unreported+`)
-    OR (t.state IN (?,?) AND COALESCE(t.pr_number,0)=0 AND `+unreported+`))
-  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, StatePaused, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, StateNeedsInput, ReportFinished)
+    OR (((t.state IN (?,?) AND COALESCE(t.pr_number,0)=0) OR (t.state=? AND t.pr_state=?)) AND `+unreported+`))
+  ORDER BY t.created_at`, EntryRequest, source, StateWorking, StateWaiting, StatePaused, ReportPR, StateFailed, ReportFailed, PRMerged, ReportMerged, PRClosed, ReportClosed, StateDone, StateNeedsInput, StateNeedsInput, PROpen, ReportFinished)
 		if err != nil {
 			return err
 		}

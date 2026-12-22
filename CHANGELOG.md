@@ -287,6 +287,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A job with an open pull request that asks a question now shows as **Needs input**, with the
+  question and a place to answer it, and comments it on its issue or work item. It showed as in
+  review before, so nobody saw the question, and PR Steward stopped resolving the pull request's
+  merge conflicts. Once answered, the job works on the same pull request, which is watched again
 - A plan filed in batches now starts a later batch's issues that wait on an earlier batch's.
   Machinist refused the whole batch's list before, so none of them started on their own
 - An issue a plan filed that waits on one no plan filed starts once that one is closed. Before,
