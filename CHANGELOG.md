@@ -124,6 +124,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - The job's page and the Runners page name every image a waiting job needs that no online
   runner allows. The job detail's `waiting_for_image` is now `waiting_for_images`, a list, and a
   blocked queue entry's `image` is now `images`
+- PR Steward's fixes go first: a queued job that resolves a merge conflict or a failed check on
+  its open pull request runs before every other queued job. It shows **Conflict fix** or
+  **Check fix** while it waits, and the run API gives the reason as `pr_fix`. Runners need no
+  update. See [PR Steward](docs/factory.md#pr-steward)
 - PR Steward keeps a pull request that waits for a person mergeable. Once its checks pass, a
   pull request held by the merge gate or by `github.auto_merge: false` is watched for a merge
   conflict with its base branch, which PR Steward resolves as it does for one waiting to merge.

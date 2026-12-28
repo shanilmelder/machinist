@@ -624,6 +624,9 @@ func TestPRStewardRequeuesMergeConflicts(t *testing.T) {
 			if got.State != tickets.StateWorking || got.Shipping != "" || got.StewardRetries != 1 {
 				t.Fatalf("ticket = %+v", got)
 			}
+			if got.PRFix != tickets.PRFixConflict {
+				t.Fatalf("pr fix = %q, want %q", got.PRFix, tickets.PRFixConflict)
+			}
 			if !strings.Contains(log.String(), "steward attempt 1/2: merge conflict") {
 				t.Fatalf("log = %q", log.String())
 			}
@@ -663,7 +666,7 @@ func TestPRStewardExhaustionFallsBackToFailedOrLeftOpen(t *testing.T) {
 		for attempt := 1; attempt <= 2; attempt++ {
 			checkPRs(t, e)
 			got := ticketOf(t, e, ticket.ID)
-			if got.State != tickets.StateWorking || got.StewardRetries != attempt {
+			if got.State != tickets.StateWorking || got.StewardRetries != attempt || got.PRFix != tickets.PRFixCheck {
 				t.Fatalf("attempt %d: ticket = %+v", attempt, got)
 			}
 			run := assignRun(t, e)

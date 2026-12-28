@@ -6,6 +6,7 @@ import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, listOf, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { blockerLink, blockerStateLabel, failureReason, formatDuration, formatWaitsOn, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels, parseWaitsOn, waitedOnce } from "./jobs.js";
+import { PRFixBadge } from "./pr-fix-badge.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
 import { projectsHref } from "./projects.js";
 import { jobHref, projectHref } from "./routes.js";
@@ -1149,6 +1150,7 @@ export function JobView({ detail, role = "admin", error = "", onRetry, retrying 
       </div>
       <div className="job-actions">
         <State value={state} />
+        <PRFixBadge ticket={ticket} state={state} />
         {canRun && finished && <RunAgain ticketID={ticket.id} retries={retries} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canPause && <PauseJob ticketID={ticket.id} pausing={pausing} onDone={onChange} onSignedOut={onSignedOut} />}
         {canRun && canCancel && <CancelJob ticketID={ticket.id} onDone={onChange} onSignedOut={onSignedOut} />}

@@ -332,6 +332,19 @@ export function mergeGate(ticket) {
   return { decision, risk, reason };
 }
 
+// What PR Steward sent a job back to its open pull request for.
+const prFixes = {
+  merge_conflict: { label: "Conflict fix", title: "Resolves a merge conflict on its pull request, so it runs before other queued jobs" },
+  check_failed: { label: "Check fix", title: "Fixes a failed check on its pull request, so it runs before other queued jobs" },
+};
+
+// prFix says why a queued job runs before the others, or null when it waits
+// its turn.
+export function prFix(ticket, state) {
+  if (state !== "queued" || !Object.hasOwn(prFixes, ticket?.pr_fix || "")) return null;
+  return { kind: ticket.pr_fix, ...prFixes[ticket.pr_fix] };
+}
+
 // blockerLink links to an issue or work item a job waits on, in the same
 // place as the job's own: its source link with the last number swapped. A job
 // from elsewhere has none.

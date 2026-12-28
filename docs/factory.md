@@ -1240,6 +1240,10 @@ of immediately failing or abandoning it:
 - The follow-up prompt tells the agent to fetch `origin`, merge the job's target base ref (`origin/<base_branch>` when `base_branch` is set, or `origin/HEAD` otherwise), resolve any
   conflicts, inspect and fix the failing check, run local checks, and commit on the branch so
   the run pushes the update and re-runs `merge-gate` (and `review`, when configured).
+- **Fixes go first:** a runner takes a queued PR Steward run before any other queued run it may
+  take, however long the others have waited, so open pull requests merge before new work can
+  conflict with them. Running jobs are not interrupted. The job shows **Conflict fix** or
+  **Check fix** while it is queued, and keeps its place if it is paused or its runner is lost.
 - **Pull requests waiting for a person:** a pull request that stays open for review, because
   the merge gate asked for a person or `github.auto_merge` is off, is still watched once its
   checks pass, for one thing only: a merge conflict with its base branch, such as after another

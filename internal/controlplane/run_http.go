@@ -60,6 +60,9 @@ type job struct {
 	PRNumber int            `json:"pr_number,omitempty"`
 	// PRState is open, merged or closed, once the job has a pull request.
 	PRState string `json:"pr_state,omitempty"`
+	// PRFix is merge_conflict or check_failed while PR Steward has the job
+	// fixing its open pull request. Such a job runs before other queued ones.
+	PRFix string `json:"pr_fix,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason are the merge
 	// gate's judgment, once the merge-gate step ran.
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`
@@ -143,6 +146,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		ParentID:          ticket.ParentTicketID,
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
+		PRFix:             ticket.PRFix,
 		MergeGateDecision: ticket.MergeGateDecision,
 		MergeGateRisk:     ticket.MergeGateRisk,
 		MergeGateReason:   ticket.MergeGateReason,

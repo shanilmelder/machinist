@@ -306,3 +306,12 @@ test("what a job waits on links beside its own issue, reads as words, and parses
   assert.equal(waitedOnce({ waits_on: [1, 2], waits_on_restarted: [1] }), false);
   assert.equal(waitedOnce({ waits_on: [], waits_on_restarted: [] }), false);
 });
+
+test("A queued pull request fix says why it goes first", async () => {
+  const { prFix } = await import("./jobs.js");
+  assert.equal(prFix({ pr_fix: "merge_conflict" }, "queued").label, "Conflict fix");
+  assert.equal(prFix({ pr_fix: "check_failed" }, "queued").label, "Check fix");
+  assert.equal(prFix({ pr_fix: "merge_conflict" }, "running"), null);
+  assert.equal(prFix({ pr_fix: "toString" }, "queued"), null);
+  assert.equal(prFix({}, "queued"), null);
+});

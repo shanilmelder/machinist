@@ -234,6 +234,12 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
       title: "Plain queued job",
     },
     {
+      ...makeTicket(6, { state: "working", source: "web", minutesAgo: 6 }),
+      title: "Queued conflict fix",
+      pr_number: 106,
+      pr_fix: "merge_conflict",
+    },
+    {
       ...makeTicket(5, { state: "pr_ready", source: "api", minutesAgo: 5 }),
       title: "Legacy PR without merge gate",
       pr_number: 105,
@@ -270,6 +276,12 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(plainCard.querySelector(".pr-chip"), null);
   assert.equal(plainCard.querySelector(".risk-badge"), null);
 
+  assert.equal(plainCard.querySelector(".pr-fix-badge"), null);
+
+  const fixBadge = cardByTitle("Queued conflict fix").querySelector(".board-card-foot .pr-fix-badge");
+  assert.equal(fixBadge?.textContent, "Conflict fix");
+  assert.match(fixBadge.getAttribute("title"), /before other queued jobs/);
+
   const legacyCard = cardByTitle("Legacy PR without merge gate");
   assert.ok(legacyCard.querySelector(".board-card-foot .pr-chip"));
   assert.equal(legacyCard.querySelector(".risk-badge"), null, "card without merge_gate_risk shows no risk badge");
@@ -285,6 +297,8 @@ test("Board cards and List rows show Low, Medium, and High merge-gate risk badge
   assert.equal(rowByTitle("Held medium risk").querySelector('.job-risk .risk-badge[data-risk="medium"]')?.textContent, "Medium");
   assert.equal(rowByTitle("Held high risk").querySelector('.job-risk .risk-badge[data-risk="high"]')?.textContent, "High");
   assert.equal(rowByTitle("Plain queued job").querySelector(".job-risk .risk-badge"), null);
+  assert.equal(rowByTitle("Plain queued job").querySelector(".pr-fix-badge"), null);
+  assert.equal(rowByTitle("Queued conflict fix").querySelector(".job-status .pr-fix-badge")?.textContent, "Conflict fix");
   assert.equal(rowByTitle("Legacy PR without merge gate").querySelector(".job-risk .risk-badge"), null);
 });
 
