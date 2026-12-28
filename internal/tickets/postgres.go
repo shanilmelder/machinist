@@ -713,6 +713,13 @@ var postgresMigrations = []postgresMigration{
 			`CREATE INDEX IF NOT EXISTS idx_two_factor_challenges_user ON two_factor_challenges(user_id)`,
 		},
 	},
+	{
+		// Why PR Steward sent a job back to its pull request.
+		version: 34,
+		statements: []string{
+			`ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pr_fix TEXT NOT NULL DEFAULT ''`,
+		},
+	},
 }
 
 func postgresMaxOpenConns() (int, error) {

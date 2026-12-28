@@ -97,7 +97,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   gate_waiting_since TEXT, gate_timeout_at TEXT, gate_decided_by TEXT NOT NULL DEFAULT '', gate_decided_at TEXT,
   gate_decision TEXT NOT NULL DEFAULT '', gate_reason TEXT NOT NULL DEFAULT '', remaining_timeout_ms BIGINT,
   parent_ticket_id TEXT NOT NULL DEFAULT '', merge_sha TEXT NOT NULL DEFAULT '',
-  seq INTEGER NOT NULL DEFAULT 0);
+  pr_fix TEXT NOT NULL DEFAULT '', seq INTEGER NOT NULL DEFAULT 0);
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_ticket_per_issue ON tickets(repo, issue_number)
   WHERE issue_number IS NOT NULL AND state IN ('working','waiting','needs_you','pr_ready');
 CREATE INDEX IF NOT EXISTS tickets_created_at ON tickets(created_at DESC, id DESC);
@@ -436,9 +436,13 @@ type Ticket struct {
 	MergeGateReason   string `json:"merge_gate_reason,omitempty"`
 	// StewardRetries is how many times PR Steward has automatically requeued
 	// this job after a failing check or merge conflict.
-	StewardRetries int       `json:"steward_retries,omitempty"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	StewardRetries int `json:"steward_retries,omitempty"`
+	// PRFix is why PR Steward sent the job back to its open pull request:
+	// PRFixConflict or PRFixCheck. It is empty for any other work. Queued runs
+	// of such a job go to runners before all others.
+	PRFix     string    `json:"pr_fix,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Shipping is what the control plane keeps while it waits for the pull
 	// request's checks, to merge it or report a failed one. It is empty when
 	// nothing waits. Exposed in JSON so the UI can distinguish PRs waiting on
@@ -1053,6 +1057,11 @@ func openSQLite(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Why PR Steward sent a job back to its pull request.
+	if err = addColumns(db, "tickets", "pr_fix TEXT NOT NULL DEFAULT ''"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	// Backfill monotonic seq for upgraded SQLite databases, reconcile any
 	// pre-existing duplicate working scheduled tickets before creating the
 	// partial unique index, and install seq indexes (including leading seq
@@ -1187,7 +1196,7 @@ func decodeVars(raw string) (map[string]string, error) {
 	return vars, nil
 }
 
-const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,''),COALESCE(gate_teams,''),COALESCE(plan_teams,''),COALESCE(waits_on,''),COALESCE(waits_on_restarted,'')`
+const ticketColumns = `id,source,origin,source_url,repo,COALESCE(base_branch,''),issue_number,title,state,agent,COALESCE(harness,''),COALESCE(model,''),COALESCE(runs_on,''),COALESCE(vars,''),pr_number,COALESCE(previous_pr_number,0),created_by,human_commits,merged_at,created_at,updated_at,COALESCE(pr_state,''),pr_state_at,COALESCE(shipping,''),COALESCE(merge_gate_decision,''),COALESCE(merge_gate_risk,''),COALESCE(merge_gate_reason,''),COALESCE(steward_retries,0),COALESCE(gate_step,''),COALESCE(gate_message,''),COALESCE(gate_details,''),gate_waiting_since,gate_timeout_at,COALESCE(gate_decided_by,''),gate_decided_at,COALESCE(gate_decision,''),COALESCE(gate_reason,''),remaining_timeout_ms,COALESCE(parent_ticket_id,''),COALESCE(merge_sha,''),COALESCE(project_id,''),COALESCE(kind,''),COALESCE(branch,''),COALESCE(owner_user_id,''),COALESCE(team_id,''),COALESCE(gate_teams,''),COALESCE(plan_teams,''),COALESCE(waits_on,''),COALESCE(waits_on_restarted,''),COALESCE(pr_fix,'')`
 
 type scanner interface{ Scan(...any) error }
 
@@ -1197,7 +1206,7 @@ func scanTicket(row scanner) (Ticket, error) {
 	var merged, prStateAt, gateWaitingSince, gateTimeoutAt, gateDecidedAt sql.NullString
 	var runsOn, rawVars, created, updated, gateTeams, planTeams, waitsOn, waitsOnRestarted string
 	var gate Gate
-	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID, &gateTeams, &planTeams, &waitsOn, &waitsOnRestarted); err != nil {
+	if err := row.Scan(&ticket.ID, &ticket.Source, &ticket.Origin, &ticket.SourceURL, &ticket.Repo, &ticket.BaseBranch, &issue, &ticket.Title, &ticket.State, &ticket.Agent, &ticket.Harness, &ticket.Model, &runsOn, &rawVars, &pr, &ticket.PreviousPRNumber, &ticket.CreatedBy, &commits, &merged, &created, &updated, &ticket.PRState, &prStateAt, &ticket.Shipping, &ticket.MergeGateDecision, &ticket.MergeGateRisk, &ticket.MergeGateReason, &ticket.StewardRetries, &gate.Step, &gate.Message, &gate.Details, &gateWaitingSince, &gateTimeoutAt, &gate.DecidedBy, &gateDecidedAt, &gate.Decision, &gate.Reason, &remainingTimeout, &ticket.ParentTicketID, &ticket.MergeSHA, &ticket.ProjectID, &ticket.Kind, &ticket.BranchName, &ticket.OwnerUserID, &ticket.TeamID, &gateTeams, &planTeams, &waitsOn, &waitsOnRestarted, &ticket.PRFix); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Ticket{}, ErrNotFound
 		}
@@ -2516,7 +2525,7 @@ func (s *Store) reply(ctx context.Context, ticketID, by, kind string, comments [
 		// again that it started and how it ends. A pull request that merged or
 		// closed is finished with, so the new run opens and counts its own. An
 		// open one stays, so the new run keeps working on it.
-		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE tickets SET state=?,pr_state=NULL,pr_state_at=NULL,shipping=NULL,merge_gate_decision='',merge_gate_risk='',merge_gate_reason='',steward_retries=0,pr_fix='',resume_from_step=?,resume_checkpoint_run=?,gate_step='',gate_message='',gate_details='',gate_waiting_since=NULL,gate_timeout_at=NULL,gate_decided_by='',gate_decided_at=NULL,gate_decision='',gate_reason='',remaining_timeout_ms=NULL,updated_at=? WHERE id=?`, StateWorking, fromStep, checkpointRunID, stamp(now), ticketID); err != nil {
 			return err
 		}
 		if ticket.MergedAt != nil || ticket.PRState == PRMerged || ticket.PRState == PRClosed {
@@ -2588,6 +2597,12 @@ func deleteTicketCheckpoints(ctx context.Context, q querier, ticketID, keepRunID
 	return err
 }
 
+// stillWorking says whether a ticket in this state goes on with the work it
+// was doing: it runs, or picks up again where it stopped.
+func stillWorking(state string) bool {
+	return state == StateWorking || state == StateWaiting || state == StatePaused
+}
+
 func applyTransition(ctx context.Context, q querier, ticket Ticket, transition Transition, now time.Time, clearResume bool) error {
 	var shipping any
 	if transition.State == StatePRReady {
@@ -2641,6 +2656,13 @@ func applyTransition(ctx context.Context, q querier, ticket Ticket, transition T
 	waitsOn := ""
 	if transition.State == StateNeedsInput {
 		waitsOn = joinNumbers(transition.WaitsOn)
+	}
+	// A pull request fix keeps its place in the queue through a lost runner, a
+	// pause or a gate, and is over once the job stops for any other reason.
+	if !stillWorking(transition.State) {
+		if _, err := q.ExecContext(ctx, `UPDATE tickets SET pr_fix='' WHERE id=?`, ticket.ID); err != nil {
+			return err
+		}
 	}
 	if _, err := q.ExecContext(ctx, `UPDATE tickets SET waits_on=? WHERE id=?`, waitsOn, ticket.ID); err != nil {
 		return err
@@ -2875,8 +2897,13 @@ var errClaimContended = errors.New("claim contended")
 // it may, whose accounts the run uses: acting is empty for the ticket owner's.
 type ClaimFilter func(Ticket) (ok bool, acting string)
 
-// ClaimRun gives the oldest queued run for these harnesses whose ticket accept
-// allows to a runner, and marks waiting input as read by it. A nil accept
+// claimOrder is the order runners take queued runs in: fixes to open pull
+// requests first, so they merge before new work can conflict with them, then
+// the oldest.
+const claimOrder = `(SELECT CASE WHEN tickets.pr_fix<>'' THEN 0 ELSE 1 END FROM tickets WHERE tickets.id=runs.ticket_id), seq ASC, id ASC`
+
+// ClaimRun gives the first queued run, in claimOrder, for these harnesses whose
+// ticket accept allows to a runner, and marks waiting input as read by it. A nil accept
 // allows every ticket. It returns nil when no such run is queued. The run
 // uses its ticket owner's accounts; ClaimRunAs can name someone else's.
 func (s *Store) ClaimRun(ctx context.Context, runner string, harnesses []string, leaseUntil time.Time, accept func(Ticket) bool) (*Claim, error) {
@@ -2898,7 +2925,7 @@ func (s *Store) ClaimRunAs(ctx context.Context, runner string, harnesses []strin
 	for _, harness := range harnesses {
 		arguments = append(arguments, harness)
 	}
-	selectQuery := `SELECT ` + runColumns + ` FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY seq ASC, id ASC`
+	selectQuery := `SELECT ` + runColumns + ` FROM runs WHERE status=? AND kind='agent' AND harness IN (` + placeholders + `) ORDER BY ` + claimOrder
 
 	for range maxClaimRetries {
 		candidate, acting, err := firstAccepted(ctx, s.q(), selectQuery, arguments, accept)

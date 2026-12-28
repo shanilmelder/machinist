@@ -1130,11 +1130,19 @@ func TestPostgresMigrationV32AddsTeamJobsPerHour(t *testing.T) {
 	}
 }
 
-func TestPostgresMigrationV33AddsTwoFactor(t *testing.T) {
+func TestPostgresMigrationV34AddsPRFix(t *testing.T) {
 	last := postgresMigrations[len(postgresMigrations)-1]
-	if last.version != 33 {
-		t.Fatalf("latest postgres migration = v%d, want v33", last.version)
+	if last.version != 34 {
+		t.Fatalf("latest postgres migration = v%d, want v34", last.version)
 	}
+	want := `ALTER TABLE tickets ADD COLUMN IF NOT EXISTS pr_fix TEXT NOT NULL DEFAULT ''`
+	if joined := strings.Join(last.statements, "\n"); !strings.Contains(joined, want) {
+		t.Fatalf("v34 migration missing %q:\n%s", want, joined)
+	}
+}
+
+func TestPostgresMigrationV33AddsTwoFactor(t *testing.T) {
+	last := migrationTo(t, 33)
 	joined := strings.Join(last.statements, "\n")
 	for _, want := range []string{
 		`CREATE TABLE IF NOT EXISTS two_factor (`,

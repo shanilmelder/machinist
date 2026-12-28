@@ -768,3 +768,84 @@ func TestSetPRStateReconcilesFailedAndCancelledJobs(t *testing.T) {
 		}
 	})
 }
+
+func TestPullRequestFixesAreClaimedBeforeOlderRuns(t *testing.T) {
+	ctx := t.Context()
+	store := openStore(t)
+	// queue makes a job and queues its run, first sending it back to its pull
+	// request when fix says why.
+	queue := func(key, fix string) Ticket {
+		t.Helper()
+		ticket := createTicket(t, store, key)
+		if fix != "" {
+			if _, _, err := store.Apply(ctx, ticket.ID, StateWorking, Transition{State: StatePRReady, PRNumber: 42, Shipping: `{"head":"sha1"}`}); err != nil {
+				t.Fatal(err)
+			}
+			listed, err := store.Ticket(ctx, ticket.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, requeued, err := store.StewardRequeue(ctx, listed, StewardRequeueRequest{MaxRetries: 2, Fix: fix, Prompt: "Fix it."}); err != nil || !requeued {
+				t.Fatalf("requeued = %v, err = %v", requeued, err)
+			}
+		}
+		if _, err := store.QueueRun(ctx, ticket.ID, "steps"); err != nil {
+			t.Fatal(err)
+		}
+		return ticket
+	}
+	claim := func(want Ticket) *Claim {
+		t.Helper()
+		got, err := store.ClaimRun(ctx, "runner-1", []string{"steps"}, time.Now().Add(time.Hour), nil)
+		if err != nil || got == nil || got.Ticket.ID != want.ID {
+			t.Fatalf("claim = %+v, err = %v, want ticket %s", got, err, want.ID)
+		}
+		return got
+	}
+	oldest := queue("k-1", "")
+	newer := queue("k-2", "")
+	conflict := queue("k-3", PRFixConflict)
+	check := queue("k-4", PRFixCheck)
+
+	// A pause gives up the queued run. The fix still goes first once resumed.
+	if _, err := store.Pause(ctx, conflict.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Resume(ctx, conflict.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.QueueRun(ctx, conflict.ID, "steps"); err != nil {
+		t.Fatal(err)
+	}
+	// Among fixes, the longest queued goes first.
+	claim(check)
+	lost := claim(conflict)
+
+	// So does a fix whose runner was lost.
+	if _, _, err := store.CompleteRun(ctx, RunCompletion{RunID: lost.Run.ID, Status: RunInterrupted}, func(Ticket, string) Transition {
+		return Transition{State: StateWorking}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.QueueRun(ctx, conflict.ID, "steps"); err != nil {
+		t.Fatal(err)
+	}
+	again := claim(conflict)
+
+	// Once the fix is done, the job is like any other.
+	done, _, err := store.CompleteRun(ctx, RunCompletion{RunID: again.Run.ID, Status: RunSucceeded}, func(Ticket, string) Transition {
+		return Transition{State: StateFailed}
+	})
+	if err != nil || done.PRFix != "" {
+		t.Fatalf("pr fix = %q, err = %v, want none", done.PRFix, err)
+	}
+	if _, err := store.Rerun(ctx, conflict.ID, "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.QueueRun(ctx, conflict.ID, "steps"); err != nil {
+		t.Fatal(err)
+	}
+	claim(oldest)
+	claim(newer)
+	claim(conflict)
+}

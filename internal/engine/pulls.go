@@ -258,6 +258,7 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 			prompt := stewardPrompt(ticket.Repo, number, attempt, maxRetries, ticket.BaseBranch, look.Steward)
 			_, requeued, err := e.Store.StewardRequeue(ctx, ticket, tickets.StewardRequeueRequest{
 				MaxRetries: maxRetries,
+				Fix:        prFix(look.Steward),
 				Prompt:     prompt,
 			})
 			if err != nil {
@@ -347,6 +348,14 @@ func (e *Engine) lookAt(ctx context.Context, ticket tickets.Ticket, number int) 
 		e.deliverTriggersBestEffort(ctx, updated.ID)
 	}
 	return nil
+}
+
+// prFix is what a job goes back to its pull request for.
+func prFix(s *ship.Steward) string {
+	if s.Reason == ship.StewardMergeConflict {
+		return tickets.PRFixConflict
+	}
+	return tickets.PRFixCheck
 }
 
 func sameTime(a, b *time.Time) bool {
