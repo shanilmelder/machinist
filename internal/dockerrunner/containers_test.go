@@ -252,7 +252,7 @@ func TestAStepsServicesStartOnTheJobsNetworkAndStopAfter(t *testing.T) {
 
 	stop()
 	for _, service := range []string{"db", "api"} {
-		if _, _, ok := f.command("rm", "-f", f.host.containerName(askOf(t, f.exchange), roleService, service)); !ok {
+		if _, _, ok := f.command("rm", "-f", "-v", f.host.containerName(askOf(t, f.exchange), roleService, service)); !ok {
 			t.Errorf("%s was not removed: %v", service, f.commands)
 		}
 	}
@@ -306,6 +306,9 @@ func TestARunWithStepImagesServesItsAsksAndCleansUp(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			commands = append(commands, slices.Clone(args))
+			if args[0] == "ps" {
+				return []byte("leftover\n"), nil
+			}
 			return nil, nil
 		},
 		startContainer: func(_ []string, args ...string) (containerProcess, error) {
@@ -330,5 +333,10 @@ func TestARunWithStepImagesServesItsAsksAndCleansUp(t *testing.T) {
 		return slices.Equal(args, []string{"network", "rm", containerNamePrefix + fixtureRun})
 	}) {
 		t.Fatalf("the run's network was not removed: %v", commands)
+	}
+	if !slices.ContainsFunc(commands, func(args []string) bool {
+		return slices.Equal(args, []string{"rm", "-f", "-v", "leftover"})
+	}) {
+		t.Fatalf("a leftover container was not removed with its volumes: %v", commands)
 	}
 }

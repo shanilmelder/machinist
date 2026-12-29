@@ -572,15 +572,15 @@ func (h *containerHost) serviceArgs(name, network string, service runner.Service
 	return args, mergeEnv(h.connector.baseEnv(), overrides)
 }
 
-// cleanUpRun removes every container the run's steps asked for and the job's
-// network, whatever is left once the job's container is gone.
+// cleanUpRun removes every container the run's steps asked for, with its
+// anonymous volumes, and the job's network, whatever is left once the job's container is gone.
 func (c Connector) cleanUpRun(runID string) {
 	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
 	defer cancel()
 	out, err := c.command(ctx, nil, 1<<20, "ps", "-aq", "--filter", "label="+managedByLabel, "--filter", "label=machinist.run-id="+runID, "--filter", "label="+roleLabel)
 	if err == nil {
 		for _, container := range strings.Fields(string(out)) {
-			_, _ = c.command(ctx, nil, maxDiagnosticBytes, "rm", "-f", container)
+			_, _ = c.command(ctx, nil, maxDiagnosticBytes, "rm", "-f", "-v", container)
 		}
 	}
 	_, _ = c.command(ctx, nil, maxDiagnosticBytes, "network", "rm", containerNamePrefix+runID)
