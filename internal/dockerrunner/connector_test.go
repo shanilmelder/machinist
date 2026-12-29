@@ -459,7 +459,7 @@ func TestExecuteCancellationStopsThenRemovesTheContainer(t *testing.T) {
 			name := ContainerName(fixtureRun)
 			mu.Lock()
 			defer mu.Unlock()
-			if len(calls) < 2 || calls[0] != "stop -t 3 "+name || calls[1] != "rm -f "+name {
+			if len(calls) < 2 || calls[0] != "stop -t 3 "+name || calls[1] != "rm -f -v "+name {
 				t.Fatalf("docker calls = %q, want stop then rm -f", calls)
 			}
 			if got := strings.Contains(result.Error, "may still be running"); got != rmFails {
@@ -979,7 +979,7 @@ func TestExecuteCancellationBeforeContainerCreationRemovesOrphan(t *testing.T) {
 				cancelGrace: 20 * time.Millisecond,
 				getenv:      func(k string) string { return map[string]string{"GH_TOKEN": "tok"}[k] },
 				runCmd: func(_ context.Context, _ []string, _ int, args ...string) ([]byte, error) {
-					want := "rm -f " + ContainerName(fixtureRun)
+					want := "rm -f -v " + ContainerName(fixtureRun)
 					if strings.Join(args, " ") != want {
 						return nil, fmt.Errorf("unexpected docker args: %v", args)
 					}
@@ -1291,8 +1291,8 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 					// Include a leading slash, duplicates, a non-machinist name, and two orphans.
 					return []byte("/machinist-run_111111111111111111111111\nunrelated-db\nmachinist-run_222222222222222222222222\nmachinist-run_111111111111111111111111\n"), nil
 				}
-				if len(args) == 3 && args[0] == "rm" && args[1] == "-f" {
-					return []byte(args[2] + "\n"), nil
+				if len(args) == 4 && args[0] == "rm" && args[1] == "-f" && args[2] == "-v" {
+					return []byte(args[3] + "\n"), nil
 				}
 				return nil, fmt.Errorf("unexpected docker args: %v", args)
 			},
@@ -1323,8 +1323,8 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 				t.Fatalf("ps args missing %q: %s", want, psLine)
 			}
 		}
-		if strings.Join(calls[1], " ") != "rm -f machinist-run_111111111111111111111111" ||
-			strings.Join(calls[2], " ") != "rm -f machinist-run_222222222222222222222222" {
+		if strings.Join(calls[1], " ") != "rm -f -v machinist-run_111111111111111111111111" ||
+			strings.Join(calls[2], " ") != "rm -f -v machinist-run_222222222222222222222222" {
 			t.Fatalf("rm calls = %v", calls[1:])
 		}
 		for _, name := range wantRemoved {
@@ -1364,7 +1364,7 @@ func TestSweepOrphansRemovesOnlyScopedManagedContainers(t *testing.T) {
 				if args[0] == "ps" {
 					return []byte("machinist-run_fail\nmachinist-run_ok\n"), nil
 				}
-				if args[2] == "machinist-run_fail" {
+				if args[len(args)-1] == "machinist-run_fail" {
 					return nil, errors.New("permission denied")
 				}
 				return nil, nil

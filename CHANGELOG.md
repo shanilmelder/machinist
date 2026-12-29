@@ -291,6 +291,8 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 
 ### Fixes
 
+- A Docker runner removes a service's anonymous volumes with its container. Every run of a
+  service such as Postgres used to leave its data volume on the host
 - A job with an open pull request that asks a question now shows as **Needs input**, with the
   question and a place to answer it, and comments it on its issue or work item. It showed as in
   review before, so nobody saw the question, and PR Steward stopped resolving the pull request's

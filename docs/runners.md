@@ -428,7 +428,8 @@ so no token is written to disk:
   first starts services. Services get the job's limits and `no-new-privileges`, and run as their
   image says, so a database can set up its data.
 - The runner removes a step's container when the step ends, is cancelled or times out, and a
-  step's services after the step. It removes the job's network and anything left when the job
+  step's services after the step, along with the anonymous volumes their images declare, such as a
+  database's data. It removes the job's network and anything left when the job
   ends, and `docker ps --filter label=machinist.role` shows what a run started.
 
 The first step or service that needs an image waits while Docker pulls it, and the pull counts

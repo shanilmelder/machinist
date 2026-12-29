@@ -820,6 +820,8 @@ func (c Connector) stopContainer(name string, grace time.Duration) {
 	_, _ = c.command(ctx, nil, 64<<10, "stop", "-t", strconv.Itoa(seconds), name)
 }
 
+// removeContainer removes a container and the anonymous volumes its image
+// declares, as a database's does. Named volumes stay.
 func (c Connector) removeContainer(name string) (bool, error) {
 	return c.removeContainerContext(context.Background(), name)
 }
@@ -827,7 +829,7 @@ func (c Connector) removeContainer(name string) (bool, error) {
 func (c Connector) removeContainerContext(ctx context.Context, name string) (bool, error) {
 	cleanup, cancel := context.WithTimeout(ctx, cleanupTimeout)
 	defer cancel()
-	_, err := c.command(cleanup, nil, 64<<10, "rm", "-f", name)
+	_, err := c.command(cleanup, nil, 64<<10, "rm", "-f", "-v", name)
 	if err == nil {
 		return true, nil
 	}
