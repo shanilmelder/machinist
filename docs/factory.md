@@ -244,6 +244,19 @@ line, at most 1 KiB. A step sets at most 32 outputs, and the last value for a na
 malformed file fails the step. Outputs are kept even when the step fails, and the job page
 shows them under the step.
 
+**Holding the pull request.** A step that sets the output `hold_reason` keeps the job's pull
+request open for a person, whatever `github.auto_merge` says, and gives the reason:
+
+```sh
+echo "hold_reason=Checks failed" >> "$MACHINIST_OUTPUT"
+```
+
+Use it when a job goes on after a failure, so a run that succeeded does not look as if all went
+well: the reason shows next to the attempt on the job page, and on the job in the list and on
+the board while the pull request waits. A step that runs more than once counts as it last ran.
+The pull request must be handed over by `machinist merge`. The hold works with every runner that
+supports outputs.
+
 **Conditions.** `if` is a condition. When it is false, the step is skipped and the job page
 says why. It works on every kind of step: a gate whose condition is false does not pause, and
 a trigger whose condition is false starts nothing. A condition reads:

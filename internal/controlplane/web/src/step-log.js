@@ -475,6 +475,20 @@ export function runSpend(stages = []) {
   return spend({ tokens, cost, cost_unknown: unknown });
 }
 
+// runHold is why a run's own steps held its pull request for a person, from
+// their hold_reason output, or empty. As in protocol.HoldReason, a step that
+// ran more than once counts as it last ran, and the last step that holds wins.
+export function runHold(stages = []) {
+  const seen = new Set();
+  for (const stage of [...stages].reverse()) {
+    if (seen.has(stage.name) || (stage.state === "skipped" && !Object.keys(stage.outputs || {}).length)) continue;
+    seen.add(stage.name);
+    const reason = (stage.outputs?.hold_reason || "").trim();
+    if (reason) return reason;
+  }
+  return "";
+}
+
 // spendTitle explains a cost that leaves part of the spend out.
 export function spendTitle(unknown) {
   return unknown ? "An agent here reports no cost, so its spend is not counted" : undefined;

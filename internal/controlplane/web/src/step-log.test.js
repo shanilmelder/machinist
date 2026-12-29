@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, outputLimit, pipeline, pollEvents, runSpend, spend, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, outputLimit, pipeline, pollEvents, runHold, runSpend, spend, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
 
 const output = (text, stream = "stdout") => ({ type: "process.output", stream, encoding: "base64", data: Buffer.from(text).toString("base64") });
 const started = name => ({ type: "step.started", message: `name=${name}`, time: "2026-11-17T21:24:57Z" });
@@ -618,4 +618,13 @@ test("a paused run and the run that resumes it are one attempt, marking where it
 
   // The graph shows the steps a paused job has yet to run as pending.
   assert.deepEqual(pipeline(["a", "b"], [{ name: "a", state: "succeeded" }], "paused").map(step => step.state), ["succeeded", "pending"]);
+});
+
+test("a run says why its own steps held the pull request", () => {
+  const held = (name, reason) => ({ name, state: "succeeded", outputs: reason ? { hold_reason: reason } : {} });
+  assert.equal(runHold([held("check"), { name: "merge", state: "succeeded" }]), "");
+  assert.equal(runHold([{ name: "check", state: "failed", outcome: "continued", outputs: { hold_reason: " Checks failed " } }, held("merge")]), "Checks failed");
+  assert.equal(runHold([held("check", "Checks failed"), held("check")]), "", "a step counts as it last ran");
+  assert.equal(runHold([held("review", "Not reviewed"), held("check", "Checks failed"), held("check")]), "Not reviewed");
+  assert.equal(runHold([held("check", "Checks failed"), { name: "check", state: "skipped" }]), "Checks failed");
 });

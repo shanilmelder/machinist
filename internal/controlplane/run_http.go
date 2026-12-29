@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/owainlewis/machinist/internal/ship"
 	"github.com/owainlewis/machinist/internal/sources"
 	"github.com/owainlewis/machinist/internal/tickets"
 )
@@ -63,6 +64,9 @@ type job struct {
 	// PRFix is merge_conflict or check_failed while PR Steward has the job
 	// fixing its open pull request. Such a job runs before other queued ones.
 	PRFix string `json:"pr_fix,omitempty"`
+	// HoldReason is why the job's own steps hold its pull request for a
+	// person, such as checks that failed.
+	HoldReason string `json:"hold_reason,omitempty"`
 	// MergeGateDecision, MergeGateRisk and MergeGateReason are the merge
 	// gate's judgment, once the merge-gate step ran.
 	MergeGateDecision string `json:"merge_gate_decision,omitempty"`
@@ -147,6 +151,7 @@ func (s *Server) job(r *http.Request, ticket tickets.Ticket) (job, error) {
 		PRNumber:          ticket.PRNumber,
 		PRState:           ticket.PRState,
 		PRFix:             ticket.PRFix,
+		HoldReason:        ship.HoldReason(ticket.Shipping),
 		MergeGateDecision: ticket.MergeGateDecision,
 		MergeGateRisk:     ticket.MergeGateRisk,
 		MergeGateReason:   ticket.MergeGateReason,

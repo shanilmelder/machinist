@@ -101,12 +101,16 @@ func Merge(ctx context.Context, options MergeOptions) error {
 	return writeResult(options.Control, "Merges once its checks pass: "+pr.URL)
 }
 
+// autoMergeOff is why a pull request stays open when auto-merge is off, for the
+// control plane or for the step.
+const autoMergeOff = "auto-merge is off"
+
 // shipRequest is what the step found: the review's verdict, the merge gate's
 // judgment when present, or why the pull request must stay open.
 func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 	request := protocol.Ship{WithoutReview: options.WithoutReview}
 	if !options.AutoMerge {
-		request.Hold = "auto-merge is off"
+		request.Hold = autoMergeOff
 	}
 	review, err := ReadReview(options.Control)
 	switch {
@@ -147,7 +151,7 @@ func shipRequest(options MergeOptions) (protocol.Ship, Gate, bool) {
 // its own github.auto_merge, so no step can merge what the settings forbid.
 func Blocker(autoMerge bool, request protocol.Ship) string {
 	if !autoMerge {
-		return "auto-merge is off"
+		return autoMergeOff
 	}
 	if request.Hold != "" {
 		return request.Hold

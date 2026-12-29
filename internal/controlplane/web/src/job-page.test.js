@@ -146,6 +146,14 @@ test("pr_ready stands out as Needs you, shows Run again and Cancel, and active j
       ],
     }],
   });
+  assert.doesNotMatch(heldShipping, /hold-badge/, "only a reason the job's own steps give is shown by the attempt");
+  const heldByStep = page({
+    ticket: { ...ticket, state: "done", pr_number: 13, pr_state: "merged", pr_state_at: now },
+    steps: [{ name: "check", agents: [] }],
+    runs: [{ id: "run_1", status: "succeeded", started_at: now, ended_at: now, stages: [{ name: "check", state: "failed", outcome: "continued", outputs: { hold_reason: "Checks failed" } }] }],
+  });
+  assert.match(heldByStep, /succeeded on [^<]*<\/span><span class="hold-badge"[^>]*>.*?<span>Checks failed<\/span>/, "the attempt keeps saying so after the merge");
+
   assert.match(heldShipping, /class="pill pill-warning"[^>]*>.*<span>Needs you<\/span><\/span>/);
   assert.match(heldShipping, /data-state="held"[^>]*>.*merge.*Held/);
   assert.match(heldShipping, />Run again<\/button>/);

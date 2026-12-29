@@ -345,6 +345,19 @@ export function prFix(ticket, state) {
   return { kind: ticket.pr_fix, ...prFixes[ticket.pr_fix] };
 }
 
+// holdReason is why the job's own steps hold its pull request for a person, or
+// empty when they do not. Once the pull request is merged or closed, nothing
+// holds it any more.
+export function holdReason(ticket) {
+  if (ticket?.state !== "pr_ready" || typeof ticket.shipping !== "string" || !ticket.shipping) return "";
+  try {
+    const reason = JSON.parse(ticket.shipping)?.hold_reason;
+    return typeof reason === "string" ? reason.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
 // blockerLink links to an issue or work item a job waits on, in the same
 // place as the job's own: its source link with the last number swapped. A job
 // from elsewhere has none.

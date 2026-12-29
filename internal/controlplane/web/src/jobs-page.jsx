@@ -7,11 +7,12 @@ import { AgentBadges } from "./agent-badge.jsx";
 import { api, SignedOutError } from "./api.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import {
-  boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, jobState, listPageSize,
+  boardColumns, boardDoneLimit, boardOf, filterJobs, formatDuration, holdReason, jobState, listPageSize,
   mergeGateRisk, newestFirst, orderSources, paginationOf, prFix, quickCounts, quickFilters, runningJobs,
   sourceLabel, sourcesOf, ticketsPath,
 } from "./jobs.js";
 import { PRChip } from "./pr-chip.jsx";
+import { HoldBadge } from "./hold-badge.jsx";
 import { PRFixBadge } from "./pr-fix-badge.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
 import { jobHref } from "./routes.js";
@@ -44,7 +45,7 @@ function JobRow({ ticket, running }) {
     <td className="job-detail job-preset">{ticket.pipeline || ticket.preset || ticket.agent}</td>
     <td className="job-pr"><PRChip ticket={ticket} /></td>
     <td className="job-risk"><RiskBadge ticket={ticket} /></td>
-    <td><span className="job-status"><State value={state} /><PRFixBadge ticket={ticket} state={state} /></span></td>
+    <td><span className="job-status"><State value={state} /><PRFixBadge ticket={ticket} state={state} /><HoldBadge reason={holdReason(ticket)} /></span></td>
     <td className="job-updated"><time dateTime={ticket.updated_at}>{relativeTime(ticket.updated_at)}</time></td>
   </tr>;
 }
@@ -99,7 +100,7 @@ function JobCard({ ticket, state, showState, progress, now }) {
   const isGate = state === "waiting";
   const pipelineName = ticket.pipeline || ticket.preset || ticket.agent;
   const hasPipeline = Boolean(pipelineName);
-  const hasFooter = showState || isGate || hasPipeline || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket)) || Boolean(prFix(ticket, state));
+  const hasFooter = showState || isGate || hasPipeline || Boolean(ticket.pr_number) || Boolean(mergeGateRisk(ticket)) || Boolean(prFix(ticket, state)) || Boolean(holdReason(ticket));
   return <li className="board-card" data-state={state}>
     <div className="board-card-top">
       <span className="board-card-repo"><Source source={ticket.source} compact /><span>{ticket.repo}</span></span>
@@ -111,6 +112,7 @@ function JobCard({ ticket, state, showState, progress, now }) {
       {showState && <State value={state} />}
       {isGate && <GateBadge ticket={ticket} />}
       <PRFixBadge ticket={ticket} state={state} />
+      <HoldBadge reason={holdReason(ticket)} />
       {hasPipeline && <span className="preset-badge" title={`Pipeline: ${pipelineName}`}>{pipelineName}</span>}
       <PRChip ticket={ticket} />
       <RiskBadge ticket={ticket} />
