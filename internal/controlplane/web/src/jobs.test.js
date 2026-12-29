@@ -315,3 +315,13 @@ test("A queued pull request fix says why it goes first", async () => {
   assert.equal(prFix({ pr_fix: "toString" }, "queued"), null);
   assert.equal(prFix({}, "queued"), null);
 });
+
+test("A job says why its own steps hold its pull request, while it waits", async () => {
+  const { holdReason } = await import("./jobs.js");
+  const shipping = '{"hold":"Checks failed","hold_reason":"Checks failed"}';
+  assert.equal(holdReason({ state: "pr_ready", shipping }), "Checks failed");
+  assert.equal(holdReason({ state: "done", shipping }), "");
+  assert.equal(holdReason({ state: "pr_ready", shipping: '{"hold":"auto-merge is off"}' }), "");
+  assert.equal(holdReason({ state: "pr_ready", shipping: "not JSON" }), "");
+  assert.equal(holdReason({ state: "pr_ready" }), "");
+});

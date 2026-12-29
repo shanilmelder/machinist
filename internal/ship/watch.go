@@ -65,6 +65,9 @@ type Watch struct {
 	// Hold says why the pull request must stay open once its checks pass, or
 	// is empty when it may merge.
 	Hold string `json:"hold,omitempty"`
+	// HoldReason is why the job's own steps hold the pull request, from their
+	// hold_reason output. Hold is set whenever it is.
+	HoldReason string `json:"hold_reason,omitempty"`
 	// Since is when the wait began for checks to appear, or for the branch
 	// update in OldHead to show.
 	Since time.Time `json:"since"`
@@ -105,10 +108,26 @@ func Parked(shipping string) bool {
 	return json.Unmarshal([]byte(shipping), &watch) == nil && watch.Parked
 }
 
+// HoldReason is why the job's own steps hold the pull request of shipping, a
+// job's stored Watch, or empty when they do not.
+func HoldReason(shipping string) string {
+	var watch Watch
+	if shipping == "" || json.Unmarshal([]byte(shipping), &watch) != nil {
+		return ""
+	}
+	return watch.HoldReason
+}
+
 // NewWatch starts watching a pull request a run handed over. autoMerge is
-// the control plane's github.auto_merge.
-func NewWatch(autoMerge bool, request protocol.Ship, now time.Time) Watch {
-	return Watch{Hold: Blocker(autoMerge, request), Since: now, Head: request.Head}
+// the control plane's github.auto_merge, and holdReason why the run's steps
+// hold the pull request, if they do.
+func NewWatch(autoMerge bool, request protocol.Ship, holdReason string, now time.Time) Watch {
+	watch := Watch{Hold: Blocker(autoMerge, request), HoldReason: holdReason, Since: now, Head: request.Head}
+	// That auto-merge is off says less than the reason a step gives.
+	if holdReason != "" && (watch.Hold == "" || watch.Hold == autoMergeOff) {
+		watch.Hold = holdReason
+	}
+	return watch
 }
 
 // The outcomes of one look.
@@ -268,7 +287,7 @@ func LookOnce(ctx context.Context, github PullRequestHost, watch Watch, now time
 		// The run's result already said why it stays open. Keep watching it
 		// for a conflict with its base branch, at the head a person will
 		// review.
-		parked := Watch{Hold: watch.Hold, Since: now, Head: pr.HeadRefOid, BaseBranch: watch.BaseBranch, Parked: true}
+		parked := Watch{Hold: watch.Hold, HoldReason: watch.HoldReason, Since: now, Head: pr.HeadRefOid, BaseBranch: watch.BaseBranch, Parked: true}
 		return Look{Outcome: Waiting, Watch: parked, Log: "checks passed; left open: " + watch.Hold}, nil
 	}
 	if watch.Head == "" {
@@ -338,7 +357,7 @@ func LookOnce(ctx context.Context, github PullRequestHost, watch Watch, now time
 		}
 		return leaveOpen(pr, updateDetail), nil
 	}
-	next := Watch{Hold: watch.Hold, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
+	next := Watch{Hold: watch.Hold, HoldReason: watch.HoldReason, Since: now, Seen: names, OldHead: pr.HeadRefOid, Updates: watch.Updates + 1, Head: watch.Head, BaseBranch: watch.BaseBranch}
 	return Look{Outcome: Waiting, Watch: next, Log: "updated the branch"}, nil
 }
 

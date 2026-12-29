@@ -6,12 +6,13 @@ import { AgentBadges } from "./agent-badge.jsx";
 import { harnessList, labelList, listOf, waitingForRunner } from "./agents.js";
 import { State, relativeTime, useNow } from "./display.jsx";
 import { blockerLink, blockerStateLabel, failureReason, formatDuration, formatWaitsOn, isFinished, jobState, linkParts, mergeGate, noPullRequest, prLink, prState, sourceLink, sourceLinkText, stateLabels, parseWaitsOn, waitedOnce } from "./jobs.js";
+import { HoldBadge } from "./hold-badge.jsx";
 import { PRFixBadge } from "./pr-fix-badge.jsx";
 import { RiskBadge } from "./risk-badge.jsx";
 import { projectsHref } from "./projects.js";
 import { jobHref, projectHref } from "./routes.js";
 import { Source } from "./source-mark.jsx";
-import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runSpend, spend, spendTitle, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
+import { executionDuration, gateDecisionNote, groupExecutions, latestAction, noStepsNote, pipeline, pollEvents, runHold, runSpend, spend, spendTitle, stepKey, stepTime, steps, stitchExecution } from "./step-log.js";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/ui/error-banner";
 import { teamName } from "./teams.js";
@@ -461,6 +462,7 @@ function Run({ runs, number, presetSteps, waitingFor, waitingForLabels = [], wai
     <div className="run-head">
       <h2>Attempt {number}</h2>
       <span>{statusText}</span>
+      {stitched.status === "succeeded" && <HoldBadge reason={runHold(allStages)} />}
       {firstRun.resume_from_step && <span>resumed from {firstRun.resume_from_step}</span>}
       {duration && <span>{duration}</span>}
       {runSpend(allStages) && <span title={spendTitle(allStages.some(stage => stage.cost_unknown))}>{runSpend(allStages)}</span>}

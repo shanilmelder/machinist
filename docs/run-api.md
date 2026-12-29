@@ -105,6 +105,7 @@ A job looks like this:
 | `cost_usd` | What the job's runs cost in US dollars, added up as runs end. `null` until a run reports a cost. Some harnesses report tokens but no cost |
 | `pr_number`, `pr_state` | The job's pull request, once it has one |
 | `pr_fix` | `merge_conflict` or `check_failed` while [PR Steward](factory.md#pr-steward) has the job fixing its open pull request. Such a job runs before other queued ones. Left out otherwise |
+| `hold_reason` | Why the job's own steps [hold its pull request](factory.md#conditions-outputs-and-early-stops) for a person, such as `Checks failed`. Left out otherwise |
 | `merge_gate_decision`, `merge_gate_risk`, `merge_gate_reason` | The merge gate's judgment (`approve` or `human_review`, risk `low`/`medium`/`high`, and reason), when a merge gate ran. Left out when no merge gate ran |
 | `created_by` | The token or source that started the job |
 | `created_at` | When the job was made |

@@ -1067,7 +1067,7 @@ func (e *Engine) Complete(ctx context.Context, runID string, completion protocol
 			transition.FirstPR = e.firstPR(ticket, pr.Number)
 		}
 		if transition.State == tickets.StatePRReady && completion.Ship != nil {
-			transition.Shipping = e.startWatch(*completion.Ship)
+			transition.Shipping = e.startWatch(*completion.Ship, completion.Stages)
 		}
 		if completion.Ship != nil && (transition.State == tickets.StatePRReady || transition.State == tickets.StateDone) {
 			transition.MergeGate = mergeGateOf(*completion.Ship)

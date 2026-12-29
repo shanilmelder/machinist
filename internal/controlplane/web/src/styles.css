@@ -231,6 +231,10 @@ a.source:hover span { text-decoration: underline; }
 .board-card[data-state="running"], .board-card[data-state="waiting_for_ci"] { border-color: color-mix(in srgb, var(--info) 36%, var(--border)); background: linear-gradient(180deg, color-mix(in srgb, var(--info) 6%, var(--surface)), var(--surface) 60%); }
 .board-card[data-state="needs_you"], .board-card[data-state="waiting"] { border-color: color-mix(in srgb, var(--warning) 40%, var(--border)); }
 .gate-badge { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; border-radius: 999px; background: var(--warning-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 28%, transparent); padding: 1px 8px 1px 6px; color: var(--warning); font-size: 11.5px; line-height: 17px; font-weight: 500; white-space: nowrap; }
+.hold-badge { display: inline-flex; min-width: 0; max-width: 320px; align-items: center; gap: 5px; border-radius: 999px; background: var(--warning-soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning) 28%, transparent); padding: 1px 8px 1px 6px; color: var(--warning); font-size: 11.5px; line-height: 17px; font-weight: 500; }
+.job-status .hold-badge { max-width: 128px; }
+.hold-badge svg { flex: none; }
+.hold-badge span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pr-fix-badge { display: inline-flex; flex-shrink: 0; align-items: center; gap: 5px; border-radius: 999px; background: color-mix(in srgb, var(--primary) 14%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 36%, transparent); padding: 1px 8px 1px 6px; color: var(--foreground); font-size: 11.5px; line-height: 17px; font-weight: 500; white-space: nowrap; }
 .job-status { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .preset-badge { display: inline-flex; flex-shrink: 0; align-items: center; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); padding: 1px 7px; color: var(--muted-foreground); font-family: var(--font-mono, ui-monospace, monospace); font-size: 11px; line-height: 17px; white-space: nowrap; }

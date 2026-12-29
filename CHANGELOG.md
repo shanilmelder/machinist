@@ -46,6 +46,10 @@ Every release of Machinist, newest first. `just release-notes vX.Y.Z` adds each 
 - `GET /api/v1/pipelines` no longer returns `updates`
 
 ### Features
+- A step can hold the job's pull request for a person and say why, with the output
+  `hold_reason`. The reason shows in amber next to "succeeded" on the job page, and on the job
+  in the list and on the board, so a job that went on after failed checks no longer looks as if
+  all went well. See [Conditions, outputs and early stops](docs/factory.md#conditions-outputs-and-early-stops)
 - Two-factor authentication with an authenticator app. On My Account, people scan a QR code
   with Google Authenticator, 1Password or any other app, and get ten one-time recovery codes.
   Then every sign-in (password, GitHub, Microsoft or a password reset link) asks for a code.

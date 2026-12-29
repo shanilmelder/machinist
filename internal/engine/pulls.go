@@ -199,9 +199,9 @@ func (e *Engine) checkPR(ctx context.Context, listed tickets.Ticket) error {
 // startWatch is what a job keeps while the control plane waits for the
 // checks of the pull request its run handed over. The run is over, so no
 // runner waits on CI.
-func (e *Engine) startWatch(request protocol.Ship) string {
+func (e *Engine) startWatch(request protocol.Ship, stages []protocol.StageResult) string {
 	// A Watch is strings, a time and numbers, so it always encodes.
-	body, _ := json.Marshal(ship.NewWatch(e.autoMerge(), request, e.now()))
+	body, _ := json.Marshal(ship.NewWatch(e.autoMerge(), request, protocol.HoldReason(stages), e.now()))
 	return string(body)
 }
 

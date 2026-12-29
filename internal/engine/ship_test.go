@@ -3,6 +3,7 @@ package engine
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
@@ -52,7 +53,7 @@ func (f *fakePull) UpdateBranch(context.Context) error {
 
 // handedOver runs a ticket whose run hands its pull request, #42, to the
 // control plane, as machinist merge does.
-func handedOver(t *testing.T, autoMerge bool, request *protocol.Ship) (*Engine, *fakePull, tickets.Ticket) {
+func handedOver(t *testing.T, autoMerge bool, request *protocol.Ship, stages ...protocol.StageResult) (*Engine, *fakePull, tickets.Ticket) {
 	t.Helper()
 	e := newEngine(t)
 	e.AutoMerge = autoMerge
@@ -71,6 +72,7 @@ func handedOver(t *testing.T, autoMerge bool, request *protocol.Ship) (*Engine, 
 	run := assignRun(t, e)
 	completion := succeed(protocol.OutcomeNoChange, "Merges once its checks pass: https://github.com/owner/repo/pull/42")
 	completion.Ship = request
+	completion.Stages = append(completion.Stages, stages...)
 	if err := e.Complete(t.Context(), run.RunID, completion); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +168,34 @@ func TestAHandedOverPullRequestStaysOpenWhenAutoMergeIsOff(t *testing.T) {
 	checkPRs(t, e)
 	if again := ticketOf(t, e, ticket.ID); again.Shipping != got.Shipping || len(pull.merged) != 0 || pull.updated != 0 {
 		t.Fatalf("ticket = %+v, merged %v, updated %d", again, pull.merged, pull.updated)
+	}
+}
+
+// A step's hold_reason keeps the pull request open though auto-merge is on and
+// the review accepted it, and says why in place of "auto-merge is off".
+func TestAStepsHoldReasonKeepsThePullRequestOpen(t *testing.T) {
+	check := protocol.StageResult{Name: "check", Kind: "command", State: "failed", Outcome: protocol.StageOutcomeContinued, Outputs: map[string]string{protocol.HoldReasonOutput: "Checks failed"}}
+	for name, test := range map[string]struct {
+		request protocol.Ship
+		hold    string
+	}{
+		"accepted":       {protocol.Ship{Verdict: ship.Accepted}, "Checks failed"},
+		"auto-merge off": {protocol.Ship{Verdict: ship.Accepted, Hold: "auto-merge is off"}, "Checks failed"},
+		"another hold":   {protocol.Ship{Hold: "review.json is not valid"}, "review.json is not valid"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, pull, ticket := handedOver(t, true, &test.request, check)
+			pull.checks = []ship.Check{{Name: "test", Bucket: "pass"}}
+			checkPRs(t, e)
+			got := ticketOf(t, e, ticket.ID)
+			var watch ship.Watch
+			if err := json.Unmarshal([]byte(got.Shipping), &watch); err != nil {
+				t.Fatal(err)
+			}
+			if got.State != tickets.StatePRReady || !watch.Parked || len(pull.merged) != 0 || watch.Hold != test.hold || ship.HoldReason(got.Shipping) != "Checks failed" {
+				t.Fatalf("ticket = %+v, watch %+v, merged %v", got, watch, pull.merged)
+			}
+		})
 	}
 }
 

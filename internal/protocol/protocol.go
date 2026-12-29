@@ -336,6 +336,27 @@ const (
 	StageKindLoop  = "loop"
 )
 
+// HoldReasonOutput is the output a step sets to keep the job's pull request
+// open for a person, saying why.
+const HoldReasonOutput = "hold_reason"
+
+// HoldReason is why the steps of a finished run hold its pull request for a
+// person, or empty when none does. A step that ran more than once counts as it
+// last ran, and the last step that holds wins.
+func HoldReason(stages []StageResult) string {
+	seen := map[string]bool{}
+	for _, stage := range slices.Backward(stages) {
+		if seen[stage.Name] || stage.State == StageSkipped && len(stage.Outputs) == 0 {
+			continue
+		}
+		seen[stage.Name] = true
+		if reason := strings.TrimSpace(stage.Outputs[HoldReasonOutput]); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
 // Agent names one of the factory's agents and what runs it. Model is empty
 // when the agent uses its harness's default.
 type Agent struct {
